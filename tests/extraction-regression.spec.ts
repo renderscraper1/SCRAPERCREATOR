@@ -24,6 +24,13 @@ test("extracts visible labelled EAN and filters generic/product breadcrumbs",asy
   expect(result.fields.category).toBe("Higiene");
   expect(result.fields.subcategory).toBe("Jabones Y Ducha");
 });
+test("extracts a GTIN from a JavaScript product variable with script provenance",async ({page})=>{
+  const html=await loadFixture(page,"product-script-gtin.html");
+  const result=extractData(html,new URL("https://fixture.example/producto/7791293046877-dove-original"));
+  expect(result.fields.ean).toBe("7791293046877");
+  expect(result.evidence.ean.method).toBe("script_variable");
+});
+
 test("keeps HTML data-attribute GTIN provenance distinct from script and visible text", async ({page})=>{
   const html=await loadFixture(page,"product-data-gtin-attribute.html");
   const result=extractData(html,new URL("https://fixture.example/producto/dove-original-90g"));
