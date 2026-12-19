@@ -6,7 +6,7 @@ A single Supabase Edge Function that extracts product identifiers and catalog fi
 
 - Accepts an individual product URL or up to 100 URLs for the background queue.
 - Detects common store stacks (WooCommerce, Shopify, PrestaShop, Magento, VTEX, Tienda Nube, Next.js/React, Nuxt/Vue, BigCommerce, OpenCart and custom sites).
-- Extracts GTIN/EAN, product name, brand, category, subcategory, image, price and currency from Schema.org JSON-LD, embedded JSON state, microdata, meta tags, scripts and visible HTML.
+- Extracts GTIN/EAN, product name, brand, category, subcategory, image, price and currency from Schema.org JSON-LD, embedded JSON state, microdata, meta tags, scripts, visible HTML and validated GTINs embedded in product URLs.
 - Validates GTIN-8/12/13/14 check digits before storing a barcode.
 - Uses Gemini only for missing required fields; it cannot invent an EAN because AI-returned EANs are accepted only when the exact valid code is also visible in the page text.
 - Stores evidence and confidence for each field, and separates complete from partial extraction.
@@ -35,7 +35,7 @@ Set Gemini's key as an Edge Function secret (never commit it):
 supabase secrets set GEMINI_API_KEY=YOUR_GEMINI_API_KEY --project-ref dqbutacrhqqdlvcaheuh
 ```
 
-The deployed function defaults to `gemini-3.5-flash-lite`. Optional settings:
+The deployed function defaults to `gemini-3.5-flash-lite`. **Live verification found that `GEMINI_API_KEY` is not currently present in the Edge Function environment** (`gemini_api_key_not_configured`); the AI fallback will remain disabled until this secret is added. Do not paste the key into GitHub or chat. Add it in Supabase Dashboard → Edge Functions → Secrets, or with the CLI command above. Optional settings:
 - `GEMINI_MODEL`
 - `GEMINI_DAILY_INPUT_TOKEN_BUDGET` (default 80,000)
 - `GEMINI_DAILY_OUTPUT_TOKEN_BUDGET` (default 10,000)
