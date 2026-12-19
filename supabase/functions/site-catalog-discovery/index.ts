@@ -808,26 +808,37 @@ async function processHome(job: Dict): Promise<Dict> {
 function productUrlKeys(products: Anchor[]): string[] {
   return [...new Set(products.map((item)=>productFingerprintUrl(item.url)))].slice(0,80);
 }
-async function findDuplicateCategory(domain: string, canonical: string, keys: string[]): Promise<Dict|null> {
-  if (keys.length < 6) return null;
-  const rows = await dbRows("site_categories?domain=eq."+encodeURIComponent(domain)+
+async function findCategoryRelations(domain:string,canonical:string,keys:string[]):Promise<{duplicate:Dict|null;related:Dict[]}>{
+  if(keys.length<6)return{duplicate:null,related:[]};
+  const rows=await dbRows("site_categories?domain=eq."+encodeURIComponent(domain)+
     "&select=id,canonical_url,name,signals&limit=250");
-  const candidateSet = new Set(keys.map(normalizeProductFingerprint).filter(Boolean));
-  for (const row of rows) {
-    if (String(row.canonical_url) === canonical) continue;
-    const stored = Array.isArray(row.signals?.product_url_keys) ? row.signals.product_url_keys : [];
-    // Normalize old signatures too, so existing stores benefit without recrawling.
-    const knownSet = new Set(stored.map(normalizeProductFingerprint).filter(Boolean));
-    if (candidateSet.size < 6 || knownSet.size < 6) continue;
-    let overlap = 0;
-    for (const key of candidateSet) if (knownSet.has(key)) overlap++;
-    const containment = overlap / Math.min(candidateSet.size,knownSet.size);
-    const jaccard = overlap / (candidateSet.size+knownSet.size-overlap);
-    if (containment >= 0.92 && jaccard >= 0.80) {
-      return { ...row, overlap, containment, jaccard };
+  const candidateSet=new Set(keys.map(normalizeProductFingerprint).filter(Boolean));
+  const related:Dict[]=[];
+  let duplicate:Dict|null=null;
+  for(const row of rows){
+    if(String(row.canonical_url)===canonical)continue;
+    const stored=Array.isArray(row.signals?.product_url_keys)?row.signals.product_url_keys:[];
+    const knownSet=new Set(stored.map(normalizeProductFingerprint).filter(Boolean));
+    if(candidateSet.size<6||knownSet.size<6)continue;
+    let overlap=0;
+    for(const key of candidateSet)if(knownSet.has(key))overlap++;
+    const containment=overlap/Math.min(candidateSet.size,knownSet.size);
+    const jaccard=overlap/(candidateSet.size+knownSet.size-overlap);
+    const match={category_id:String(row.id),canonical_url:String(row.canonical_url),
+      name:String(row.name||"Categoría"),overlap,
+      candidate_products:candidateSet.size,known_products:knownSet.size,
+      containment:Number(containment.toFixed(3)),jaccard:Number(jaccard.toFixed(3))};
+    if(containment>=0.92&&jaccard>=0.80){
+      if(!duplicate||jaccard>Number(duplicate.jaccard||0))duplicate={...row,...match};
+      continue;
+    }
+    // Partial overlap is recorded as a relationship, never rejected as a duplicate.
+    if(overlap>=6&&jaccard>=0.15&&containment>=0.35){
+      related.push({...match,relationship:"partial_product_overlap"});
     }
   }
-  return null;
+  related.sort((a,b)=>Number(b.jaccard)-Number(a.jaccard)||Number(b.overlap)-Number(a.overlap));
+  return{duplicate,related:related.slice(0,5)};
 }
 async function saveCategory(domain: string, canonical: string, name: string, score: number, signals: Dict): Promise<string> {
   const existing = await dbRows("site_categories?domain=eq."+encodeURIComponent(domain)+
@@ -960,7 +971,8 @@ async function processCategoryPage(pageJob: Dict): Promise<Dict> {
     }
     const normalizedName = humanize(title);
     const keys = productUrlKeys(products);
-    const duplicate = await findDuplicateCategory(domain,root,keys);
+    const categoryRelations = await findCategoryRelations(domain,root,keys);
+    const duplicate = categoryRelations.duplicate;
     if (duplicate) {
       await dbFetch("site_category_pages?id=eq."+encodeURIComponent(pageJob.id),{
         method:"PATCH",body:JSON.stringify({status:"ignored",category_id:duplicate.id,locked_at:null,
@@ -977,10 +989,14 @@ async function processCategoryPage(pageJob: Dict): Promise<Dict> {
     const categoryId = await saveCategory(domain,root,normalizedName,Math.min(1,score/8),{
       product_links:products.length,product_url_keys:keys,pagination_method:pagination.method,
       category_path_hint:pathHint,breadcrumb_count:crumbCount,product_card_markup:cardMarkup,
+      related_category_matches:categoryRelations.related,
     });
     const productCount = await enqueueProducts(domain,products,page.url.toString());
     await saveCandidate(domain,page.url,title,pageJob.discovered_from||"category_queue","category","accepted",
-      Math.min(1,score/8),"validated_product_listing",{product_links:products.length,pagination:pagination.items.length});
+      Math.min(1,score/8),"validated_product_listing",{
+        product_links:products.length,pagination:pagination.items.length,
+        related_category_matches:categoryRelations.related,
+      });
     await dbFetch("site_category_pages?id=eq."+encodeURIComponent(pageJob.id),{
       method:"PATCH",body:JSON.stringify({status:"completed",category_id:categoryId,locked_at:null,last_error:null,
         updated_at:new Date().toISOString()}),
@@ -1011,7 +1027,7 @@ async function processCategoryPage(pageJob: Dict): Promise<Dict> {
         updated_at:new Date().toISOString()}),
     });
     return {domain,url:page.url.toString(),status:"accepted",category:normalizedName,
-      product_urls_queued:productCount,pagination:strategy};
+      product_urls_queued:productCount,related_category_count:categoryRelations.related.length,pagination:strategy};
   } catch (error) {
     const reason = error instanceof Error ? error.message.slice(0,120) : "unknown_error";
     const attempts = Number(pageJob.attempts || 1);
