@@ -377,11 +377,15 @@ function findVtexCategoryPath(data:any,target:string):{ids:string[];name:string}
  };
  return visit(roots);
 }
-function categorySlugFromUrl(function pageUrlForNumber(input:URL,number:number):URL{
- const url=new URL(input.toString());
- const match=url.pathname.match(/^(.*\/(?:page|pagina|p)\/)\d+(\/?)$/i);
- if(match) url.pathname=match[1]+number+match[2]; else url.searchParams.set("page",String(number));
- return url;
+function categorySlugFromUrl(url:URL):string {
+  return (new URL(categoryRoot(url)).pathname.split("/").filter(Boolean).at(-1)||"").toLowerCase();
+}
+function pageUrlForNumber(input:URL,number:number):URL {
+  const url=new URL(input.toString());
+  const match=url.pathname.match(/^(.*\/(?:page|pagina|p)\/)\d+(\/?)$/i);
+  if(match) url.pathname=match[1]+number+match[2];
+  else url.searchParams.set("page",String(number));
+  return url;
 }
 function productAnchor(url:URL,title:string,adapter:string):Anchor{return{url,title,rel:"",classHints:"product-card "+adapter,parentHints:""};}
 function unwrapArray(data:any):any[]{if(Array.isArray(data))return data;if(Array.isArray(data?.products))return data.products;if(Array.isArray(data?.items))return data.items;return[];}
