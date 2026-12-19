@@ -155,7 +155,7 @@ function cleanText(value: unknown): string {
   if (value == null) return "";
   if (typeof value === "object") {
     const obj = value as Dict;
-    return cleanText(obj.name || obj.value || obj.text || "");
+    return cleanText(obj.name || obj.value || obj.text || obj.url || obj.contentUrl || obj["@id"] || "");
   }
   return decodeEntities(String(value).replace(/<[^>]*>/g, " "))
     .replace(/\s+/g, " ").trim().slice(0, 500);
@@ -426,6 +426,16 @@ function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict
     if (ean) {
       fields.ean = ean;
       evidence.ean = { method: "visible_labelled_barcode", confidence: 0.82 };
+    }
+  }
+
+  if (!fields.ean) {
+    // Some stores include a GTIN in the product URL/slug. Accept it only with a valid GS1 check digit.
+    const pathCodes = [...baseUrl.pathname.matchAll(/(?:^|[^0-9])(\d{8}|\d{12,14})(?=$|[^0-9])/g)]
+      .map((match) => validGtin(match[1])).filter(Boolean);
+    if (pathCodes.length) {
+      fields.ean = pathCodes.at(-1);
+      evidence.ean = { method: "product_url_gtin", confidence: 0.78 };
     }
   }
 
