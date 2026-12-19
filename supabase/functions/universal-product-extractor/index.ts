@@ -406,7 +406,7 @@ function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict
   }
 
   if (!fields.ean) {
-    const keyed = /(?:gtin(?:8|12|13|14)?|ean(?:8|12|13|14)?|barcode|bar_code)\s*["']?\s*[:=]\s*["']?(\d{8}|\d{12,14})/gi;
+    const keyed = /(?:gtin(?:8|12|13|14)?|ean(?:8|12|13|14)?|barcode|bar_code)\s*["']?\s*[:=]\s*["']?(\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/gi;
     let m: RegExpExecArray | null;
     while ((m = keyed.exec(scriptText + "\n" + html))) {
       const ean = validGtin(m[1]);
@@ -421,7 +421,7 @@ function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict
     const visible = html.replace(/<script\b[\s\S]*?<\/script\s*>/gi, " ")
       .replace(/<style\b[\s\S]*?<\/style\s*>/gi, " ")
       .replace(/<[^>]+>/g, " ");
-    const labelled = /(?:EAN(?:[-\s]?13)?|GTIN(?:[-\s]?(?:8|12|13|14))?|c[oó]digo\s+de\s+barras|barcode)\D{0,45}(\d{8}|\d{12,14})/i.exec(decodeEntities(visible));
+    const labelled = /(?:EAN(?:[-\s]?13)?|GTIN(?:[-\s]?(?:8|12|13|14))?|c[oó]digo\s+de\s+barras|barcode)\D{0,45}(\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/i.exec(decodeEntities(visible));
     const ean = validGtin(labelled?.[1]);
     if (ean) {
       fields.ean = ean;
@@ -431,7 +431,7 @@ function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict
 
   if (!fields.ean) {
     // Some stores include a GTIN in the product URL/slug. Accept it only with a valid GS1 check digit.
-    const pathCodes = [...baseUrl.pathname.matchAll(/(?:^|[^0-9])(\d{8}|\d{12,14})(?=$|[^0-9])/g)]
+    const pathCodes = [...baseUrl.pathname.matchAll(/(?:^|[^0-9])(\d{14}|\d{13}|\d{12}|\d{8})(?=$|[^0-9])/g)]
       .map((match) => validGtin(match[1])).filter(Boolean);
     if (pathCodes.length) {
       fields.ean = pathCodes.at(-1);
