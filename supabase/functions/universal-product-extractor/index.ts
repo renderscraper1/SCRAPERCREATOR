@@ -718,6 +718,17 @@ async function extractOne(inputUrl: string, useAi = true): Promise<Dict> {
     duration_ms: Date.now() - started,
     error_code: ai.error || null,
   };
+  try {
+    await dbFetch("rpc/record_site_profile_observation", {
+      method: "POST",
+      body: JSON.stringify({
+        p_domain: host,
+        p_platform: platform,
+        p_evidence: evidence,
+      }),
+    });
+  } catch { /* extraction remains valid if profile learning fails */ }
+
   const persisted = await saveExtraction(record, run);
   return {
     ...record,
