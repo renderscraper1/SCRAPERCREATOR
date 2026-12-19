@@ -758,6 +758,7 @@ async function processQueue(batchSize: number): Promise<Dict> {
   const jobs = Array.isArray(claimed) ? claimed : [];
   const results: Dict[] = [];
   for (const job of jobs) {
+    const startedAt = Date.now();
     try {
       const data = await extractOne(job.url, true);
       await dbFetch("product_extraction_queue?id=eq." + encodeURIComponent(job.id), {
@@ -767,6 +768,19 @@ async function processQueue(batchSize: number): Promise<Dict> {
       results.push({ id: job.id, status: "completed", url: job.url, fields_missing: data.missing_fields });
     } catch (error) {
       const code = error instanceof Error ? error.message.slice(0, 120) : "unknown_error";
+      let failedDomain = "";
+      try { failedDomain = new URL(job.url).hostname.toLowerCase().replace(/^www\\./, ""); } catch { /* invalid URL already logged below */ }
+      try {
+        await dbFetch("product_extraction_runs", {
+          method: "POST",
+          headers: { "Prefer": "return=minimal" },
+          body: JSON.stringify({
+            url: job.url, domain: failedDomain || "unknown", status: "failed",
+            platform: null, ai_used: false, ai_input_tokens: 0, ai_output_tokens: 0,
+            duration_ms: Date.now() - startedAt, error_code: code,
+          }),
+        });
+      } catch { /* queue state remains the source of truth for retries */ }
       const attempts = Number(job.attempts || 1);
       const nextStatus = attempts >= Number(job.max_attempts || 5) ? "failed" : "pending";
       const delayMinutes = Math.min(60, Math.pow(2, Math.max(0, attempts - 1)));
