@@ -421,7 +421,7 @@ function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict
     const visible = html.replace(/<script\b[\s\S]*?<\/script\s*>/gi, " ")
       .replace(/<style\b[\s\S]*?<\/style\s*>/gi, " ")
       .replace(/<[^>]+>/g, " ");
-    const labelled = /(?:EAN(?:[-\s]?13)?|GTIN(?:[-\s]?(?:8|12|13|14))?|c[oó]digo\s+de\s+barras|barcode)\D{0,45}(\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/i.exec(decodeEntities(visible));
+    const labelled = /(?:EAN(?:[-\s]?(?:8|12|13|14))?|GTIN(?:[-\s]?(?:8|12|13|14))?|c[oó]digo\s+de\s+barras|barcode)\D{0,45}(\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/i.exec(decodeEntities(visible));
     const ean = validGtin(labelled?.[1]);
     if (ean) {
       fields.ean = ean;
