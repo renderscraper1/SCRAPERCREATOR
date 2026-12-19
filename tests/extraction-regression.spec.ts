@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import { extractData, parsePriceValue, validGtin, validateUrl } from "../supabase/functions/universal-product-extractor/extraction-core.ts";
 import { isRobotsPathAllowed, parseRobotsText } from "../supabase/functions/_shared/robots-policy.ts";
-import { emptyResponseErrorCode, fetchBodyReadErrorCode, isEmptyResponseErrorCode } from "../supabase/functions/_shared/fetch-diagnostics.ts";
+import { emptyResponseErrorCode, fetchBodyReadErrorCode, isEmptyResponseErrorCode, readLimitedResponseBody } from "../supabase/functions/_shared/fetch-diagnostics.ts";
 const fixtureDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
 async function loadFixture(page: any, name: string): Promise<string> {
   const html = await readFile(path.join(fixtureDir,name),"utf8");
@@ -172,6 +172,51 @@ test("keeps detailed empty-response codes under the existing retry-once classifi
   expect(isEmptyResponseErrorCode("empty_response_whitespace_only_http_200_application_json")).toBe(true);
   expect(isEmptyResponseErrorCode("http_403")).toBe(false);
   expect(isEmptyResponseErrorCode("fetch_failed")).toBe(false);
+});
+
+
+test("aborts a pending body read after response headers have arrived", async () => {
+  const controller = new AbortController();
+  let notifySecondPull!: () => void;
+  const secondPull = new Promise<void>((resolve) => { notifySecondPull = resolve; });
+  let pullCount = 0;
+  let cancelCount = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(stream) {
+      pullCount += 1;
+      if (pullCount === 1) stream.enqueue(new TextEncoder().encode("first chunk"));
+      else notifySecondPull();
+    },
+    cancel() { cancelCount += 1; },
+  });
+
+  const pendingRead = readLimitedResponseBody(body, 100, controller.signal);
+  await secondPull;
+  controller.abort();
+
+  await expect(pendingRead).rejects.toThrow("fetch_timeout");
+  expect(cancelCount).toBe(1);
+});
+
+test("reads response bodies across chunks and cancels bodies exceeding the byte limit", async () => {
+  const controller = new AbortController();
+  const body = new ReadableStream<Uint8Array>({
+    start(stream) {
+      stream.enqueue(new TextEncoder().encode("first "));
+      stream.enqueue(new TextEncoder().encode("second"));
+      stream.close();
+    },
+  });
+  const bytes = await readLimitedResponseBody(body, 100, controller.signal);
+  expect(new TextDecoder().decode(bytes)).toBe("first second");
+
+  let cancelled = false;
+  const oversized = new ReadableStream<Uint8Array>({
+    start(stream) { stream.enqueue(new Uint8Array([1, 2, 3, 4])); },
+    cancel() { cancelled = true; },
+  });
+  await expect(readLimitedResponseBody(oversized, 3, controller.signal)).rejects.toThrow("page_too_large");
+  expect(cancelled).toBe(true);
 });
 
 test("maps aborted body streams to fetch_timeout and preserves non-timeout body errors",()=>{
