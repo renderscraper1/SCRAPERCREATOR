@@ -1,5 +1,6 @@
 import { robotsAllowed as sharedRobotsAllowed } from "../_shared/robots-policy.ts";
 import { readLimitedResponseBody } from "../_shared/fetch-diagnostics.ts";
+import { getBrandFacetKeys } from "../_shared/catalog-classification.ts";
 // Site Catalog Discovery Worker
 // Discovers real catalog categories, pagination and product URLs.
 // Deterministic only: no Gemini calls, no CAPTCHA/access-control bypass.
@@ -165,7 +166,7 @@ function productScore(url: URL, classHints = "", title = ""): number {
   return score;
 }
 function categoryScore(url: URL, title: string, classHints = ""): number {
-  if (isPromo(url, title) || isUtility(url)) return -10;
+  if (isPromo(url, title) || isUtility(url) || getBrandFacetKeys(url).length > 0) return -10;
   if (categoryPathHint(url)) return 5;
   const navigationEvidence = /\b(nav|menu|category|categor|depart|collection|rubro|mega-menu|sidebar-category)\b/i.test(classHints);
   if (navigationEvidence && pathDepth(url) >= 1 && pathDepth(url) <= 4 &&
@@ -693,6 +694,9 @@ async function discoverSitemap(home: URL, domain: string): Promise<{products:num
           "seasonal_or_promotional",{source:"sitemap"}));
       } else if (isLikelyProduct(url,"")) {
         productLinks.push({url,title:"",hints:""});
+      } else if (getBrandFacetKeys(url).length > 0) {
+        candidateRows.push(candidateRow(domain,url,label,sitemapUrl.toString(),"facet","rejected",0,
+          "filtered_brand_facet",{source:"sitemap",brand_filter_keys:getBrandFacetKeys(url)}));
       } else if (categoryPathHint(url) && !isUtility(url) && categoryRows.length < 120) {
         categoryRows.push(categoryPageRow(domain,url,sitemapUrl.toString()));
         candidateRows.push(candidateRow(domain,url,label,sitemapUrl.toString(),"category","pending",0.7,
@@ -745,6 +749,12 @@ async function processHome(job: Dict): Promise<Dict> {
       }
       if (isLikelyProduct(link.url,link.title,hints)) {
         productLinks.push({url:link.url,title:link.title,hints});
+        continue;
+      }
+      const brandFilterKeys = getBrandFacetKeys(link.url);
+      if (brandFilterKeys.length) {
+        candidateRows.push(candidateRow(domain,link.url,link.title,page.url.toString(),"facet","rejected",0,
+          "filtered_brand_facet",{brand_filter_keys:brandFilterKeys}));
         continue;
       }
       const score = categoryScore(link.url,link.title,hints);
@@ -859,6 +869,17 @@ async function processCategoryPage(pageJob: Dict): Promise<Dict> {
   const domain = normalizeDomain(String(pageJob.domain || ""));
   const url = new URL(String(pageJob.page_url));
   try {
+    const brandFilterKeys = getBrandFacetKeys(url);
+    if (brandFilterKeys.length) {
+      await dbFetch("site_category_pages?id=eq."+encodeURIComponent(pageJob.id),{
+        method:"PATCH",body:JSON.stringify({status:"ignored",locked_at:null,last_error:"filtered_brand_facet",
+          updated_at:new Date().toISOString()}),
+      });
+      await saveCandidate(domain,url,String(pageJob.category_url||""),pageJob.discovered_from||"category_queue",
+        "facet","rejected",0,"filtered_brand_facet",{brand_filter_keys:brandFilterKeys});
+      return {domain,url:url.toString(),status:"ignored",reason:"filtered_brand_facet",
+        brand_filter_keys:brandFilterKeys};
+    }
     if (!(await sharedRobotsAllowed(url, USER_AGENT))) {
       await dbFetch("site_category_pages?id=eq."+encodeURIComponent(pageJob.id),{
         method:"PATCH",body:JSON.stringify({status:"ignored",locked_at:null,last_error:"robots_disallow",
