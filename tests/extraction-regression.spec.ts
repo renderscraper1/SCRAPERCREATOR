@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import { extractData, parsePriceValue, splitCategory, validGtin, validateUrl } from "../supabase/functions/universal-product-extractor/extraction-core.ts";
 import { isRobotsPathAllowed, parseRobotsText } from "../supabase/functions/_shared/robots-policy.ts";
+import { getBrandFacetKeys } from "../supabase/functions/_shared/catalog-classification.ts";
 import { emptyResponseErrorCode, fetchBodyReadErrorCode, isEmptyResponseErrorCode, readLimitedResponseBody } from "../supabase/functions/_shared/fetch-diagnostics.ts";
 import { buildEvidenceAwareEnrichmentContext, estimateGeminiInputTokenReservation, missingProductFields } from "../supabase/functions/_shared/enrichment-planning.ts";
 const fixtureDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
@@ -12,6 +13,23 @@ async function loadFixture(page: any, name: string): Promise<string> {
   await page.setContent(html,{waitUntil:"domcontentloaded"});
   return page.content();
 }
+test("identifies brand-filtered catalog facets without rejecting pagination or product query parameters", () => {
+  expect(getBrandFacetKeys(new URL("https://bazartotal.com.ar/catalogo?marca=nadir")))
+    .toEqual(["marca"]);
+  expect(getBrandFacetKeys(new URL("https://shop.example/catalog?brand=acer&sort=price")))
+    .toEqual(["brand"]);
+  expect(getBrandFacetKeys(new URL("https://shop.example/search?manufacturer_id=42")))
+    .toEqual(["manufacturer_id"]);
+  expect(getBrandFacetKeys(new URL("https://shop.example/catalog?fq=B%3ATramontina&map=brand")))
+    .toEqual(["fq", "map"]);
+  expect(getBrandFacetKeys(new URL("https://shop.example/catalog?map=category&fq=C%2F12")))
+    .toEqual([]);
+  expect(getBrandFacetKeys(new URL("https://shop.example/catalog?page=2&sort=price")))
+    .toEqual([]);
+  expect(getBrandFacetKeys(new URL("https://shop.example/product/dove?sku=123")))
+    .toEqual([]);
+});
+
 test("splits common category hierarchy separators into the final two levels", () => {
   expect(splitCategory("Higiene | Jabones y ducha"))
     .toEqual({ category: "Higiene", subcategory: "Jabones y ducha" });
