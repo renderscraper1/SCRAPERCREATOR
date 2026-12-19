@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths:
       - "supabase/functions/universal-product-extractor/**"
+      - "supabase/functions/site-catalog-discovery/**"
+      - "supabase/functions/_shared/**"
       - "supabase/migrations/**"
       - "scripts/**"
       - "tests/**"
@@ -39,8 +41,10 @@ jobs:
       - uses: denoland/setup-deno@v2
         with:
           deno-version: 2.9.9
-      - name: Type-check the Supabase Edge Function with Deno
-        run: deno check supabase/functions/universal-product-extractor/index.ts
+      - name: Type-check the Supabase Edge Functions with Deno
+        run: |
+          deno check supabase/functions/universal-product-extractor/index.ts
+          deno check supabase/functions/site-catalog-discovery/index.ts
       - run: npm install --ignore-scripts --no-package-lock --no-audit --no-fund
       - run: npx playwright install --with-deps chromium
       - run: npm test
