@@ -1,5 +1,5 @@
 import { robotsAllowed as sharedRobotsAllowed } from "../_shared/robots-policy.ts";
-import { emptyResponseErrorCode, isEmptyResponseErrorCode } from "../_shared/fetch-diagnostics.ts";
+import { emptyResponseErrorCode, fetchBodyReadErrorCode, isEmptyResponseErrorCode } from "../_shared/fetch-diagnostics.ts";
 import {
   validateUrl, decodeEntities, cleanText, parsePriceValue, validGtin,
   deriveUrlFallbackData, firstValue, firstStructuredValue, walk, productType,
@@ -82,21 +82,21 @@ async function fetchHtml(start: URL): Promise<{ html: string; finalUrl: URL; sta
       clearTimeout(timer);
       throw new Error(error instanceof Error && error.name === "AbortError" ? "fetch_timeout" : "fetch_failed");
     }
-    clearTimeout(timer);
-
     if ([301, 302, 303, 307, 308].includes(response.status)) {
+      clearTimeout(timer);
       const location = response.headers.get("location");
       if (!location || hop === 4) throw new Error("redirect_limit");
       current = validateUrl(location, current);
       continue;
     }
-    if (!response.ok) throw new Error("http_" + response.status);
+    if (!response.ok) { clearTimeout(timer); throw new Error("http_" + response.status); }
     const contentType = response.headers.get("content-type") || "";
     if (!/text\/html|application\/xhtml\+xml|application\/json/i.test(contentType)) {
+      clearTimeout(timer);
       throw new Error("not_html_content");
     }
     const reader = response.body?.getReader();
-    if (!reader) throw new Error(emptyResponseErrorCode("no_body_stream", response.status, contentType));
+    if (!reader) { clearTimeout(timer); throw new Error(emptyResponseErrorCode("no_body_stream", response.status, contentType)); }
     const chunks: Uint8Array[] = [];
     let total = 0;
     try {
@@ -110,7 +110,10 @@ async function fetchHtml(start: URL): Promise<{ html: string; finalUrl: URL; sta
         }
         chunks.push(part.value);
       }
+    } catch (error) {
+      throw new Error(fetchBodyReadErrorCode(error, controller.signal));
     } finally {
+      clearTimeout(timer);
       try { reader.releaseLock(); } catch { /* ignored */ }
     }
     if (total === 0) throw new Error(emptyResponseErrorCode("zero_bytes", response.status, contentType));

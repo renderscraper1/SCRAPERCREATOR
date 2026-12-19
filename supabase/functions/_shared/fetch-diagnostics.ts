@@ -25,3 +25,9 @@ export function isEmptyResponseErrorCode(code: string): boolean {
   return code === "empty_response" ||
     /^empty_response_(?:no_body_stream|zero_bytes|whitespace_only)_http_(?:\d{3}|unknown)_(?:text_html|application_xhtml_xml|application_json|other)$/.test(code);
 }
+
+export function fetchBodyReadErrorCode(error: unknown, signal: AbortSignal): "fetch_timeout" | "page_too_large" | "fetch_body_failed" {
+  if (signal.aborted || (error instanceof Error && error.name === "AbortError")) return "fetch_timeout";
+  if (error instanceof Error && error.message === "page_too_large") return "page_too_large";
+  return "fetch_body_failed";
+}

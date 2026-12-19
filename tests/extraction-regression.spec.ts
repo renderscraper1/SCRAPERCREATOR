@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import { extractData, parsePriceValue, validGtin, validateUrl } from "../supabase/functions/universal-product-extractor/extraction-core.ts";
 import { isRobotsPathAllowed, parseRobotsText } from "../supabase/functions/_shared/robots-policy.ts";
-import { emptyResponseErrorCode, isEmptyResponseErrorCode } from "../supabase/functions/_shared/fetch-diagnostics.ts";
+import { emptyResponseErrorCode, fetchBodyReadErrorCode, isEmptyResponseErrorCode } from "../supabase/functions/_shared/fetch-diagnostics.ts";
 const fixtureDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
 async function loadFixture(page: any, name: string): Promise<string> {
   const html = await readFile(path.join(fixtureDir,name),"utf8");
@@ -172,4 +172,14 @@ test("keeps detailed empty-response codes under the existing retry-once classifi
   expect(isEmptyResponseErrorCode("empty_response_whitespace_only_http_200_application_json")).toBe(true);
   expect(isEmptyResponseErrorCode("http_403")).toBe(false);
   expect(isEmptyResponseErrorCode("fetch_failed")).toBe(false);
+});
+
+test("maps aborted body streams to fetch_timeout and preserves non-timeout body errors",()=>{
+  const controller=new AbortController();
+  controller.abort();
+  expect(fetchBodyReadErrorCode(new Error("stream closed"),controller.signal)).toBe("fetch_timeout");
+  const openController=new AbortController();
+  expect(fetchBodyReadErrorCode(new Error("page_too_large"),openController.signal)).toBe("page_too_large");
+  expect(fetchBodyReadErrorCode(new Error("socket reset"),openController.signal)).toBe("fetch_body_failed");
+  expect(fetchBodyReadErrorCode(new DOMException("Aborted","AbortError"),openController.signal)).toBe("fetch_timeout");
 });

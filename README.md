@@ -258,3 +258,7 @@ This supports VTEX storefronts that render `vtex-breadcrumb-*` anchor classes wi
 ## Empty-response diagnostics
 
 The product extractor distinguishes three empty-body outcomes: no readable response stream, a response body containing zero bytes, and a body containing only whitespace. The persisted `error_code` includes the HTTP status and a normalized MIME class (HTML, XHTML, JSON, or other), not the body contents. All detailed empty-response codes use the existing retry-once policy, so observability improves without increasing request volume or changing retry cadence.
+
+## Full-response fetch deadlines
+
+The extractor and catalog-discovery request timers remain active until the complete response body is consumed, not just until response headers arrive. Body-stream aborts are recorded as `fetch_timeout`; other stream failures become `fetch_body_failed`; `page_too_large` remains distinct. The existing byte limits, per-request timeout values and queue retry rules are unchanged.
