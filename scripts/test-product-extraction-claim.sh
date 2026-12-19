@@ -46,7 +46,7 @@ trap cleanup EXIT
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -q >"$LOCKER_LOG" 2>&1 <<SQL &
 BEGIN;
 SELECT id FROM public.product_extraction_queue WHERE id='$LOCKED_ID' FOR UPDATE;
-\\! touch "$LOCK_READY"
+\! touch "$LOCK_READY"
 SELECT pg_sleep(2);
 COMMIT;
 SQL
