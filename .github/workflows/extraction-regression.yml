@@ -82,6 +82,20 @@ jobs:
           fi
           cp supabase/migration-templates/domain_aware_category_page_claim.sql "$migration_file"
           echo "Generated migration through Supabase CLI: $migration_file"
+      - name: Generate the product extraction claim migration with the Supabase CLI
+        shell: bash
+        run: |
+          migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_domain_aware_product_extraction_claim.sql' -print -quit)"
+          if [[ -z "$migration_file" ]]; then
+            supabase migration new domain_aware_product_extraction_claim
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_domain_aware_product_extraction_claim.sql' -print -quit)"
+          fi
+          if [[ -z "$migration_file" ]]; then
+            echo "Supabase CLI did not create the expected product extraction claim migration" >&2
+            exit 1
+          fi
+          cp supabase/migration-templates/domain_aware_product_extraction_claim.sql "$migration_file"
+          echo "Generated product extraction migration through Supabase CLI: $migration_file"
       - name: Install PostgreSQL client
         run: |
           sudo apt-get update
@@ -90,6 +104,10 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
         run: bash scripts/test-category-page-claim.sh
+      - name: Test domain-aware product extraction claims on isolated PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
+        run: bash scripts/test-product-extraction-claim.sh
       - name: Upload Playwright report
         if: always()
         uses: actions/upload-artifact@v5
