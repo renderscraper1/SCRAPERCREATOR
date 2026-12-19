@@ -6,6 +6,8 @@ on:
       - "supabase/functions/universal-product-extractor/**"
       - "supabase/functions/site-catalog-discovery/**"
       - "supabase/functions/_shared/**"
+      - "supabase/functions/site-catalog-discovery/**"
+      - "supabase/functions/_shared/**"
       - "supabase/migrations/**"
       - "scripts/**"
       - "tests/**"
@@ -18,6 +20,8 @@ on:
     paths:
       - "supabase/migrations/**"
       - "supabase/functions/universal-product-extractor/**"
+      - "supabase/functions/site-catalog-discovery/**"
+      - "supabase/functions/_shared/**"
       - "scripts/**"
       - "tests/**"
       - "playwright.config.ts"
