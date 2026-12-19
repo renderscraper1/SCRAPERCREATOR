@@ -70,11 +70,13 @@ The separate `site-catalog-discovery` Edge Function runs every minute through it
 Discovery is deterministic-first and does not spend Gemini tokens. It:
 - identifies catalog links from category-specific URL patterns and navigation evidence;
 - recognizes next/numbered pagination links and common page query/path parameters;
-- stores the category's canonical URL and observed pagination strategy;
-- excludes seasonal/promotional pages (for example Christmas, offers, sales, brochures), utility/institutional pages and duplicate URL variants;
+- stores the category's canonical URL and observed pagination strategy; pagination page numbers in query strings and paths remain distinct during deduplication;
+- rejects seasonal/promotional pages (for example Christmas, offers, sales and brochures) and utility/institutional routes before category validation;
+- identifies product links using platform and page evidence, including common VTEX `/slug/p` and Magento product routes;
+- compares normalized product URL sets across categories to flag near-identical listings as duplicates, while keeping the original category;
 - queues product URLs only when a product URL or product-card pattern provides sufficient evidence.
 
-It checks each site's robots.txt and records disallowed or HTTP 401/403 pages as blocked/ignored. It does not bypass CAPTCHA, authentication, robots restrictions or anti-bot controls. Pagination is capped at 50 pages per category as a safety bound.
+It checks each site's robots.txt and records disallowed or HTTP 401/403 pages as blocked/ignored. It does not bypass CAPTCHA, authentication, robots restrictions or anti-bot controls. Pagination is capped at 50 pages per category as a safety bound. Category validation and duplicate comparison are deterministic and do not call Gemini.
 
 The initial discovery queue is seeded from known `site_profiles` domains. Progress and decisions are available in `site_crawl_jobs`, `site_categories`, `site_category_pages` and `site_crawl_candidates`.
 
