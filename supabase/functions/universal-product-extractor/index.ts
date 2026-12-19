@@ -166,6 +166,18 @@ function cleanText(value: unknown): string {
 function parsePriceValue(value: unknown, currency?: unknown): number | null {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
   if (value == null) return null;
+  if (typeof value === "object") {
+    const objectValue = value as Dict;
+    const nestedValue = firstValue(objectValue, [
+      "amount", "value", "price", "currentPrice", "finalPrice",
+      "priceAmount", "price_amount",
+    ]);
+    const nestedCurrency = currency || firstValue(objectValue, [
+      "priceCurrency", "currencyCode", "currency",
+    ]);
+    if (nestedValue == null || typeof nestedValue === "object") return null;
+    return parsePriceValue(nestedValue, nestedCurrency);
+  }
   const source = String(value).trim().replace(/\u00a0/g, " ");
   if (/[–—]|\bto\b/i.test(source) || /\d\s*-\s*\d/.test(source)) return null;
   let raw = source.replace(/[^\d,.\-]/g, "");
@@ -239,6 +251,30 @@ function firstValue(obj: Dict, keys: string[], depth = 0): unknown {
   return undefined;
 }
 
+function firstStructuredValue(obj: unknown, keys: string[], depth = 0): unknown {
+  if (!obj || typeof obj !== "object" || depth > 8) return undefined;
+  if (Array.isArray(obj)) {
+    for (const item of obj) {
+      const found = firstStructuredValue(item, keys, depth + 1);
+      if (found != null) return found;
+    }
+    return undefined;
+  }
+  const record = obj as Dict;
+  for (const key of keys) {
+    if (Object.prototype.hasOwnProperty.call(record, key) && record[key] != null) {
+      return record[key];
+    }
+  }
+  for (const child of Object.values(record)) {
+    if (child && typeof child === "object") {
+      const found = firstStructuredValue(child, keys, depth + 1);
+      if (found != null) return found;
+    }
+  }
+  return undefined;
+}
+
 function walk(value: unknown, visit: (obj: Dict) => void, depth = 0, budget = { n: 0 }) {
   if (!value || typeof value !== "object" || depth > 13 || budget.n > 45_000) return;
   budget.n++;
@@ -278,9 +314,9 @@ function parseScripts(html: string): { jsonLd: unknown[]; states: unknown[]; scr
 }
 
 function fromProductObject(obj: Dict): Dict {
-  const offer = obj.offers || {};
+  const offer = obj.offers || obj.offer || obj.priceSpecification || obj.price_specification || {};
   const image = Array.isArray(obj.image) ? obj.image[0] : obj.image;
-  const brand = obj.brand;
+  const brand = obj.brand || obj.manufacturer || obj.vendor;
   const identifiers = Array.isArray(obj.identifier) ? obj.identifier : [obj.identifier];
   let identifier = "";
   for (const item of identifiers) {
@@ -291,13 +327,20 @@ function fromProductObject(obj: Dict): Dict {
     }
   }
   const ean = validGtin(firstValue(obj, ["gtin13","gtin12","gtin14","gtin8","ean13","ean","barcode","bar_code"]) || identifier);
-  const price = firstValue(offer, ["price","lowPrice"]);
-  const currency = firstValue(offer, ["priceCurrency"]);
+  const priceKeys = [
+    "price", "priceAmount", "price_amount", "finalPrice", "final_price",
+    "currentPrice", "current_price", "salePrice", "sellingPrice",
+    "lowPrice", "unitPrice", "unit_price", "regularPrice", "regular_price",
+    "priceValue", "price_value",
+  ];
+  const price = firstStructuredValue(offer, priceKeys) ?? firstStructuredValue(obj, priceKeys);
+  const currency = firstValue(offer, ["priceCurrency","currencyCode","currency"]) ??
+    firstValue(obj, ["priceCurrency","currencyCode","currency"]);
   return {
     ean,
-    name: cleanText(obj.name),
+    name: cleanText(obj.name || obj.productName || obj.product_name || obj.title),
     brand: cleanText(brand),
-    category: cleanText(obj.category),
+    category: cleanText(obj.category || obj.productType || obj.product_type),
     image_url: cleanText(image),
     price: parsePriceValue(price, currency),
     currency: cleanText(currency),
@@ -379,8 +422,23 @@ function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict
   for (const root of states) {
     walk(root, (obj) => {
       const hasName = Boolean(obj.name || obj.productName || obj.product_name || obj.title);
-      const code = firstValue(obj, ["gtin13","gtin12","gtin14","gtin8","ean13","ean","barcode","bar_code"]);
-      if (hasName && code) products.push(obj);
+      const identifier = firstValue(obj, [
+        "gtin13","gtin12","gtin14","gtin8","ean13","ean","barcode","bar_code",
+        "sku","productId","productID","product_id","productCode",
+      ]);
+      const priceSignal = firstStructuredValue(obj, [
+        "price","priceAmount","price_amount","finalPrice","final_price",
+        "currentPrice","current_price","salePrice","sellingPrice","lowPrice",
+        "unitPrice","unit_price","regularPrice","regular_price",
+      ]);
+      const offerSignal = Boolean(obj.offers || obj.offer || obj.priceSpecification || obj.price_specification);
+      const variantSignal = Boolean(obj.variants || obj.productVariants || obj.product_variants);
+      // Embedded product states frequently omit GTIN. Accept them only when a
+      // product name is accompanied by pricing, an offer, a SKU/product ID,
+      // or an explicit variant collection; never scrape generic page text.
+      if (hasName && (identifier || priceSignal != null || offerSignal || variantSignal)) {
+        products.push(obj);
+      }
     });
   }
 
