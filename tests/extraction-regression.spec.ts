@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
-import { extractData, parsePriceValue, splitCategory, validGtin, validIsbn, validateUrl } from "../supabase/functions/universal-product-extractor/extraction-core.ts";
+import { deriveUrlFallbackData, extractData, parsePriceValue, splitCategory, validGtin, validIsbn, validateUrl } from "../supabase/functions/universal-product-extractor/extraction-core.ts";
 import { isRobotsPathAllowed, parseRobotsText } from "../supabase/functions/_shared/robots-policy.ts";
 import { getBrandFacetKeys, isProductDetailUrl } from "../supabase/functions/_shared/catalog-classification.ts";
 import { emptyResponseErrorCode, fetchBodyReadErrorCode, isEmptyResponseErrorCode, readLimitedResponseBody } from "../supabase/functions/_shared/fetch-diagnostics.ts";
@@ -95,6 +95,25 @@ test("keeps a real visible product brand after filtering out catalog controls", 
 
   expect(result.fields.brand).toBe("ADLER");
   expect(result.evidence.brand).toMatchObject({ method: "visible_labelled_brand" });
+});
+
+test("uses the descriptive slug before a terminal UUID in URL-only product fallback", () => {
+  expect(deriveUrlFallbackData(
+    "https://hogarytecnologia.com.ar/p/smart-tv-lg-oled-55-4k-ai-thinq/0d488131-2e73-47fb-9e44-976fb6312a3a",
+  )).toEqual({
+    name: "Smart Tv Lg Oled 55 4k Ai Thinq",
+    ean: "",
+  });
+
+  expect(deriveUrlFallbackData(
+    "https://hogarytecnologia.com.ar/p/0d488131-2e73-47fb-9e44-976fb6312a3a",
+  )).toEqual({ name: "", ean: "" });
+});
+
+test("preserves product slugs and verified GTINs when no terminal UUID is present", () => {
+  expect(deriveUrlFallbackData(
+    "https://fixture.example/producto/dove-original-7791293046877",
+  )).toEqual({ name: "Dove Original", ean: "7791293046877" });
 });
 
 test("normalizes valid ISBN-10 and ISBN-13 to a verified GTIN-13", () => {
