@@ -6,7 +6,10 @@ SELECT
   lower(regexp_replace(split_part(q.url, '/', 3), '^www\.', '')) AS domain,
   count(*) AS pending_jobs_missing_category_id,
   count(*) FILTER (
-    WHERE public.resolve_site_product_category_id(q.domain, q.url) IS NOT NULL
+    WHERE public.resolve_site_product_category_id(
+      lower(regexp_replace(split_part(q.url, '/', 3), '^www\\.', '')),
+      q.url
+    ) IS NOT NULL
   ) AS pending_jobs_with_unique_category_match
 FROM public.product_extraction_queue q
 WHERE q.status = 'pending'
