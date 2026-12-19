@@ -116,7 +116,7 @@ Verified GTINs let the catalog reuse attributes learned from other stores, while
 - A unique category from another store is exposed as a `gtin_single_store_hint` when category evidence confidence is at least 0.80. Conflicting categories remain unresolved. Category hints that repeat the product title or match generic placeholders are rejected because store taxonomies are not universally consistent.
 - The raw `product_extractions.brand` and `product_extractions.category` values are never overwritten. Consumers can distinguish directly observed data from GTIN consensus, name-corroborated brand resolution and single-store category suggestions using the source/status columns.
 
-The initial live verification filled 19 missing-brand rows and 24 missing-category rows in the enriched view, and corrected six conflicting source-brand labels using name-corroborated GTIN evidence. These are derived view values, not mutations of the extracted source records.
+The initial live verification filled 19 missing-brand rows and 24 missing-category rows in the enriched view, and corrected seven conflicting source-brand labels using name-corroborated GTIN evidence. These are derived view values, not mutations of the extracted source records.
 
 ## Price quality, anomaly review and refresh
 
