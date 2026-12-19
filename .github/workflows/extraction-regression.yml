@@ -11,6 +11,7 @@ on:
       - ".github/workflows/extraction-regression.yml"
       - "urls_con_ean_verificado (1).json"
   push:
+    branches: [main]
     paths:
       - "supabase/functions/universal-product-extractor/**"
       - "scripts/**"
