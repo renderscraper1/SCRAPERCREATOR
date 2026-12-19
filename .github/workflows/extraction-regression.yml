@@ -34,6 +34,11 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 22
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: 2.9.9
+      - name: Type-check the Supabase Edge Function with Deno
+        run: deno check supabase/functions/universal-product-extractor/index.ts
       - run: npm install --ignore-scripts --no-package-lock --no-audit --no-fund
       - run: npx playwright install --with-deps chromium
       - run: npm test
