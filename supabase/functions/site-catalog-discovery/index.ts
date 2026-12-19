@@ -409,13 +409,13 @@ async function fetchAdapterProductPage(pageUrl:URL,html:string,domain:string,pag
   if(!/^\d+$/.test(clusterId))return null;
   const from=(page-1)*50,to=from+49;
   const apiUrl=new URL("/api/catalog_system/pub/products/search",pageUrl.origin);
-  apiUrl.searchParams.set("fq","productClusterIds:"+clusterId);apiUrl.searchParams.set("_from",String(from));apiUrl.searchParams.set("_to",String(to));
+  apiUrl.searchParams.set("fq","H:"+clusterId);apiUrl.searchParams.set("_from",String(from));apiUrl.searchParams.set("_to",String(to));
   const response=await fetchPublicJson(apiUrl,domain);if(!response)return null;
   const raw=unwrapArray(response.data),products:Anchor[]=[];
   for(const item of raw){const link=String(item?.link||item?.linkText||"").trim();if(!link)continue;
    try{products.push(productAnchor(safeUrl(link,pageUrl,domain),String(item?.productName||item?.name||""),adapter));}catch{/* skip external links */}}
   return{adapter,products,hasMore:raw.length>=50&&page<50,pageSize:50,page,
-   strategy:{endpoint:"/api/catalog_system/pub/products/search",filter:"productClusterIds:"+clusterId,from_parameter:"_from",to_parameter:"_to",page_size:50},totalPages:null};
+   strategy:{endpoint:"/api/catalog_system/pub/products/search",filter:"H:"+clusterId,from_parameter:"_from",to_parameter:"_to",page_size:50},totalPages:null};
  }
  return null;
 }
