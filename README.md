@@ -29,7 +29,7 @@ This is deliberately deterministic-first. A site that blocks server requests, re
 - `global_products`: confirmed cross-store identities keyed by checksum-valid 12–14 digit GTIN;
 - `product_identity_candidates`: provisional exact normalized brand + full-name groups; these are deliberately not treated as confirmed product merges.
 - `global_product_offers`: one row per store listing linked to a confirmed global GTIN identity;
-- `global_product_price_summary`: minimum, maximum and average observed price grouped by GTIN and currency;
+- `global_product_price_summary`: minimum, maximum and average observed price, absolute spread and percentage spread grouped by GTIN and currency;
 - `global_product_identity_audit`: review view for cross-store GTIN groups whose brand or name fields disagree.
 - `product_extraction_queue`: bounded deterministic URL extraction queue.
 - `site_crawl_candidates`: discovered product URLs wait here until a service-only admission function moves them into the extraction queue below its 10,000-job high-water mark.
