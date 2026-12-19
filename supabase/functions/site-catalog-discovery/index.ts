@@ -980,7 +980,7 @@ async function processCategoryPage(pageJob: Dict): Promise<Dict> {
       category_path_hint:pathHint,breadcrumb_count:crumbCount,breadcrumb_path,breadcrumb_source,
       product_card_markup:cardMarkup,related_category_matches:categoryRelations.related,
     });
-    const productCount = await enqueueProducts(domain,products,page.url.toString());
+    const productCount = await enqueueProducts(domain,products.map((item)=>({url:item.url,title:item.title,hints:item.classHints+" "+item.parentHints})),page.url.toString());
     await saveCandidate(domain,page.url,title,pageJob.discovered_from||"category_queue","category","accepted",
       Math.min(1,score/8),"validated_product_listing",{
         product_links:products.length,pagination:pagination.items.length,
@@ -1007,7 +1007,7 @@ async function processCategoryPage(pageJob: Dict): Promise<Dict> {
       api:apiPage ? {...apiPage.strategy,adapter:apiPage.adapter,page:apiPage.page,total_pages:apiPage.totalPages} : null,
     };
     if(apiPage&&apiPage.products.length>0){
-      await saveCatalogProfile(domain,adapterPlatform(apiPage.adapter),apiPage.adapter,true,strategy.api,{
+      await saveCatalogProfile(domain,adapterPlatform(apiPage.adapter),apiPage.adapter,true,strategy.api || {},{
         source:"category_api",category_url:root,products_found:apiPage.products.length,
       });
     }
