@@ -97,7 +97,7 @@ The initial discovery queue is seeded from known `site_profiles` domains. Progre
 
 A database trigger maintains identity links whenever a product extraction is inserted or its EAN, verification flag, name or brand changes:
 
-- A checksum-valid 12–14 digit GTIN links the source record to `global_products`. Multiple stores with the same GTIN share one global identity while each store's URL, price and other source-specific fields remain in `product_extractions`.
+- A checksum-valid 12–14 digit GTIN is zero-padded to a canonical GTIN-14 identity key in `global_products`. This links equivalent GTIN-12/13/14 representations while preserving the GTIN-14 indicator digit; each store's original EAN, URL, price and other source-specific fields remain in `product_extractions`.
 - When no reliable 12–14 digit GTIN is available, an exact normalized brand + full product-name match is recorded in `product_identity_candidates`. This is provisional only: numeric model, size and pack tokens are preserved, and candidate groups are never silently promoted into confirmed products.
 - GTIN-8 values are still extracted and stored, but are not used as confirmed cross-store keys in this version. This guard prevents a truncated prefix of a longer barcode from merging unrelated items. The extractor's script/visible-label patterns now prefer 14/13/12 digits and require a digit boundary; when a valid 12–14 digit GTIN in the product URL starts with the same 8-digit value, the complete URL GTIN takes precedence. Legacy 8-digit records are requeued for deterministic revalidation.
 
