@@ -23,6 +23,8 @@ This is deliberately deterministic-first. A site that blocks server requests, re
 ## Supabase objects
 
 - `site_profiles`: initial domain/platform profiles learned from the supplied JSON corpus; successful visits add evidence and update platform observations.
+- `private.site_field_strategy_stats`: private, read-only evidence ledger grouped by domain, field and extraction method, with sample counts, non-AI observations, confidence and verified-EAN counts.
+- `private.site_field_strategy_recommendations`: conservative preferred method per domain/field, requiring at least three non-AI observations (and three checksum-verified EANs for the EAN field) with average confidence >= 0.75. These are advisory only; the extractor does not yet change parser precedence from them.
 - `site_crawl_jobs`: one homepage discovery job per known domain.
 - `site_categories`: validated product-listing categories and learned pagination strategy;
 - `site_catalog_profiles`: persistent per-store platform/API profile, with a bounded `evidence.api_observations` ledger that retains each category's last successful strategy and most recent failure so known WooCommerce/VTEX category IDs and paths can be reused without repeating discovery.
