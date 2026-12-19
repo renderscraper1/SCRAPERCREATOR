@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import { extractData, parsePriceValue, validGtin, validateUrl } from "../supabase/functions/universal-product-extractor/extraction-core.ts";
 import { isRobotsPathAllowed, parseRobotsText } from "../supabase/functions/_shared/robots-policy.ts";
+import { emptyResponseErrorCode, isEmptyResponseErrorCode } from "../supabase/functions/_shared/fetch-diagnostics.ts";
 const fixtureDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
 async function loadFixture(page: any, name: string): Promise<string> {
   const html = await readFile(path.join(fixtureDir,name),"utf8");
@@ -154,4 +155,21 @@ test("defaults to allowed when no robots rules match and ignores empty Disallow"
     "Sitemap: https://fixture.example/sitemap.xml",
   ].join("\n"),"UniversalProductExtractor");
   expect(isRobotsPathAllowed("/product/123",rules)).toBe(true);
+});
+
+test("distinguishes empty body stream, zero bytes and whitespace-only body with HTTP/MIME context",()=>{
+  expect(emptyResponseErrorCode("no_body_stream",200,"text/html; charset=utf-8"))
+    .toBe("empty_response_no_body_stream_http_200_text_html");
+  expect(emptyResponseErrorCode("zero_bytes",204,"application/xhtml+xml"))
+    .toBe("empty_response_zero_bytes_http_204_application_xhtml_xml");
+  expect(emptyResponseErrorCode("whitespace_only",200,"application/json; charset=utf-8"))
+    .toBe("empty_response_whitespace_only_http_200_application_json");
+});
+
+test("keeps detailed empty-response codes under the existing retry-once classifier",()=>{
+  expect(isEmptyResponseErrorCode("empty_response")).toBe(true);
+  expect(isEmptyResponseErrorCode("empty_response_zero_bytes_http_200_text_html")).toBe(true);
+  expect(isEmptyResponseErrorCode("empty_response_whitespace_only_http_200_application_json")).toBe(true);
+  expect(isEmptyResponseErrorCode("http_403")).toBe(false);
+  expect(isEmptyResponseErrorCode("fetch_failed")).toBe(false);
 });

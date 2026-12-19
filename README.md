@@ -255,3 +255,6 @@ The deterministic extractor reads Schema.org `BreadcrumbList` first, then falls 
 
 This supports VTEX storefronts that render `vtex-breadcrumb-*` anchor classes without JSON-LD breadcrumb data. The regression fixtures cover a VTEX-style path, unrelated navigation rejection, and Schema.org precedence. Tests remain offline and do not request retailer pages.
 
+## Empty-response diagnostics
+
+The product extractor distinguishes three empty-body outcomes: no readable response stream, a response body containing zero bytes, and a body containing only whitespace. The persisted `error_code` includes the HTTP status and a normalized MIME class (HTML, XHTML, JSON, or other), not the body contents. All detailed empty-response codes use the existing retry-once policy, so observability improves without increasing request volume or changing retry cadence.
