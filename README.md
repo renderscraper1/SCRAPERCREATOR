@@ -10,7 +10,8 @@ A single Supabase Edge Function that extracts product identifiers and catalog fi
 - Validates GTIN-8/12/13/14 check digits before storing a barcode.
 - Uses Gemini only for missing required fields; it cannot invent an EAN because AI-returned EANs are accepted only when the exact valid code is also visible in the page text.
 - Stores evidence and confidence for each field, and separates complete from partial extraction.
-- Runs product extraction continuously using pg_cron + pg_net. Failed jobs are retried with exponential backoff; expired worker leases are recovered.
+- Runs deterministic product extraction continuously with three coordinated pg_cron + pg_net workers. They claim distinct jobs with `FOR UPDATE SKIP LOCKED`; failed page fetches are retried with exponential backoff and expired worker leases are recovered.
+- Saves deterministic partial product records immediately and sends only missing fields plus a bounded visible-text excerpt to a separate `product_enrichment_queue`. Gemini budget exhaustion no longer causes the original product page to be downloaded and parsed again. One dedicated enrichment lane respects the existing daily token budget.
 - Discovers store catalog categories, recognizes common pagination patterns, filters seasonal/promotional and utility pages, deduplicates canonical URLs, and queues product links it finds.
 - Uses a daily atomic Gemini token reservation limit to bound spend.
 
@@ -24,7 +25,8 @@ This is deliberately deterministic-first. A site that blocks server requests, re
 - `site_category_pages`: category pages and discovered pagination pages awaiting or completing analysis.
 - `site_crawl_candidates`: auditable accepted/rejected/duplicate/product URL candidates and their reasons.
 - `product_extractions`: normalized product data and evidence.
-- `product_extraction_queue`: URL work queue.
+- `product_extraction_queue`: deterministic URL extraction queue.
+- `product_enrichment_queue`: delayed AI-only completion queue, linked to already persisted product records.
 - `product_extraction_runs`: execution and token diagnostics.
 - `gemini_daily_budget`: daily reserved-token ceiling.
 - `universal-product-extractor`: Edge Function.
@@ -110,7 +112,7 @@ For the queue:
 }
 ```
 
-The enqueue API accepts at most 100 distinct URLs per request. The worker processes up to two URLs per minute by default. Adjust the batch size/schedule only after measuring the site's rate limits and Supabase usage.
+The enqueue API accepts at most 100 distinct URLs per request. The deterministic extraction worker runs three parallel batches of three URLs per minute by default. A single enrichment lane processes up to one AI job per minute, bounded by the daily Gemini token budget. Adjust batch sizes only after measuring site rate limits and Supabase usage.
 
 ## Result shape
 
