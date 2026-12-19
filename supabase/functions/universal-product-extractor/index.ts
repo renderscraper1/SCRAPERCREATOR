@@ -131,10 +131,13 @@ async function fetchHtml(start: URL): Promise<{ html: string; finalUrl: URL; sta
     } finally {
       try { reader.releaseLock(); } catch { /* ignored */ }
     }
+    if (total === 0) throw new Error("empty_response");
     const merged = new Uint8Array(total);
     let offset = 0;
     for (const chunk of chunks) { merged.set(chunk, offset); offset += chunk.byteLength; }
-    return { html: new TextDecoder("utf-8", { fatal: false }).decode(merged), finalUrl: current, status: response.status, contentType };
+    const html = new TextDecoder("utf-8", { fatal: false }).decode(merged);
+    if (!html.trim()) throw new Error("empty_response");
+    return { html, finalUrl: current, status: response.status, contentType };
   }
   throw new Error("redirect_limit");
 }
