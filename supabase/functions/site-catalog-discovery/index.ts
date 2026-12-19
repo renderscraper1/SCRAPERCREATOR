@@ -1,4 +1,5 @@
 import { robotsAllowed as sharedRobotsAllowed } from "../_shared/robots-policy.ts";
+import { fetchBodyReadErrorCode } from "../_shared/fetch-diagnostics.ts";
 // Site Catalog Discovery Worker
 // Discovers real catalog categories, pagination and product URLs.
 // Deterministic only: no Gemini calls, no CAPTCHA/access-control bypass.
@@ -205,18 +206,18 @@ async function fetchPage(input: URL, domain: string): Promise<{html:string; url:
       clearTimeout(timer);
       throw new Error(e instanceof Error && e.name === "AbortError" ? "fetch_timeout" : "fetch_failed");
     }
-    clearTimeout(timer);
     if ([301,302,303,307,308].includes(response.status)) {
+      clearTimeout(timer);
       const location = response.headers.get("location");
       if (!location || hop === 4) throw new Error("redirect_limit");
       current = safeUrl(location, current, domain);
       continue;
     }
-    if (!response.ok) throw new Error("http_" + response.status);
+    if (!response.ok) { clearTimeout(timer); throw new Error("http_" + response.status); }
     const contentType = response.headers.get("content-type") || "";
     if (!/(text\/html|xhtml|xml|text\/plain|application\/json|\+json)/i.test(contentType)) throw new Error("not_html_content");
     const reader = response.body?.getReader();
-    if (!reader) throw new Error("empty_response");
+    if (!reader) { clearTimeout(timer); throw new Error("empty_response"); }
     const chunks: Uint8Array[] = [];
     let total = 0;
     try {
@@ -227,7 +228,12 @@ async function fetchPage(input: URL, domain: string): Promise<{html:string; url:
         if (total > MAX_BYTES) { await reader.cancel(); throw new Error("page_too_large"); }
         chunks.push(part.value);
       }
-    } finally { try { reader.releaseLock(); } catch { /* ignored */ } }
+    } catch (error) {
+      throw new Error(fetchBodyReadErrorCode(error, controller.signal));
+    } finally {
+      clearTimeout(timer);
+      try { reader.releaseLock(); } catch { /* ignored */ }
+    }
     const merged = new Uint8Array(total);
     let offset = 0;
     for (const chunk of chunks) { merged.set(chunk, offset); offset += chunk.byteLength; }
