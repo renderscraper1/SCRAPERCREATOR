@@ -92,6 +92,7 @@ async function fetchHtml(start: URL): Promise<{ html: string; finalUrl: URL; sta
     if (!response.ok) { clearTimeout(timer); throw new Error("http_" + response.status); }
     const contentType = response.headers.get("content-type") || "";
     if (!/text\/html|application\/xhtml\+xml|application\/json/i.test(contentType)) {
+      clearTimeout(timer);
       throw new Error("not_html_content");
     }
     const reader = response.body?.getReader();
