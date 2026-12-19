@@ -83,7 +83,7 @@ function attrs(raw: string): Dict {
 function normalizeUrl(input: URL): string {
   const url = new URL(input.toString());
   url.hash = "";
-  url.hostname = url.hostname.toLowerCase();
+  url.hostname = url.hostname.toLowerCase().replace(/^www\./, "");
   if ((url.protocol === "https:" && url.port === "443") || (url.protocol === "http:" && url.port === "80")) url.port = "";
   for (const key of [...url.searchParams.keys()]) {
     const k = key.toLowerCase();
