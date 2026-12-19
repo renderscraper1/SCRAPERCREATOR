@@ -241,3 +241,11 @@ The private view `private.site_extraction_health` summarizes extraction attempts
 
 The view is diagnostic only: it does not pause domains, alter retry behavior, change extraction-method precedence, or bypass site access controls. It is private and grants SELECT to `service_role` only; `anon` and `authenticated` are explicitly denied.
 
+## Unique catalog-membership category context
+
+Candidate admission can now attach a previously validated `site_categories.id` when a product URL appears in exactly one category's stored `signals.product_url_keys`. Exact product URL membership is preferred. A category-route suffix is accepted only for the explicit `/producto/<slug>/<category-slug>` form and only when that suffix matches the category's own canonical URL slug. If more than one category matches, the resolver returns `NULL` and leaves the job unassigned.
+
+The migration backfills only pending extraction queue rows with unique matches. It does not rewrite completed queue history or `product_extractions`, does not invent subcategories, and does not change retry, worker throughput, Gemini usage, or site-access behavior. The extractor continues to fill category context only when product-page category fields are absent.
+
+For a read-only post-migration audit, run `scripts/validate-category-membership-resolution.sql`.
+
