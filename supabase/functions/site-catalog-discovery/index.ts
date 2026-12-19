@@ -412,8 +412,8 @@ async function fetchAdapterProductPage(pageUrl:URL,html:string,domain:string,pag
   apiUrl.searchParams.set("limit","250");apiUrl.searchParams.set("page",String(page));
   const apiResult=await fetchPublicJsonDetailed(apiUrl,domain);
   if(!apiResult.ok){
-   pageJob.adapter_diagnostic={adapter,stage:"category_product_search",...apiResult,
-    filter,request_url:apiUrl.toString(),vtex_strategy:vtexStrategy};
+   pageJob.adapter_diagnostic={adapter,stage:"shopify_collection_json",...apiResult,
+    request_url:apiUrl.toString(),collection_handle:match[2]};
    return null;
   }
   const response=apiResult;
@@ -459,6 +459,12 @@ async function fetchAdapterProductPage(pageUrl:URL,html:string,domain:string,pag
   const clusterId=/^\d+$/.test(pathId)&&/productclusterids/i.test(mapValue)?pathId:String(pageUrl.searchParams.get("productClusterIds")||"");
   let filter="";
   let vtexStrategy:Dict={};
+  const categoryLabel=String(pageUrl.searchParams.get("categoria")||pageUrl.searchParams.get("category")||"").trim();
+  if(!/^\d+$/.test(clusterId)&&!categoryLabel){
+   pageJob.adapter_diagnostic={adapter,stage:"category_identification",reason:"collection_or_category_identifier_missing",
+    path:pageUrl.pathname,query:Object.fromEntries(pageUrl.searchParams.entries()),path_id:pathId,map:mapValue};
+   return null;
+  }
   if(/^\d+$/.test(clusterId)){
    filter="H:"+clusterId;
    vtexStrategy={filter,collection_id:clusterId,filter_type:"collection"};
@@ -500,7 +506,13 @@ async function fetchAdapterProductPage(pageUrl:URL,html:string,domain:string,pag
   const apiUrl=new URL("/api/catalog_system/pub/products/search",pageUrl.origin);
   apiUrl.searchParams.set("fq",filter);
   apiUrl.searchParams.set("_from",String(from));apiUrl.searchParams.set("_to",String(to));
-  const response=await fetchPublicJson(apiUrl,domain);if(!response)return null;
+  const apiResult=await fetchPublicJsonDetailed(apiUrl,domain);
+  if(!apiResult.ok){
+   pageJob.adapter_diagnostic={adapter,stage:"category_product_search",...apiResult,
+    filter,request_url:apiUrl.toString(),vtex_strategy:vtexStrategy};
+   return null;
+  }
+  const response=apiResult;
   const raw=unwrapArray(response.data),products:Anchor[]=[];
   for(const item of raw){const link=String(item?.link||item?.linkText||"").trim();if(!link)continue;
    try{products.push(productAnchor(safeUrl(link,pageUrl,domain),String(item?.productName||item?.name||""),adapter));}catch{/* skip external links */}}
