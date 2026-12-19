@@ -694,9 +694,11 @@ async function discoverSitemap(home: URL, domain: string): Promise<{products:num
           "seasonal_or_promotional",{source:"sitemap"}));
       } else if (isLikelyProduct(url,"")) {
         productLinks.push({url,title:"",hints:""});
-      } else if (getBrandFacetKeys(url).length > 0) {
-        candidateRows.push(candidateRow(domain,url,label,sitemapUrl.toString(),"category","rejected",0,
-          "filtered_brand_facet",{source:"sitemap",brand_filter_keys:getBrandFacetKeys(url)}));
+      } else if (getBrandFacetKeys(url).length > 0 && categoryRows.length < 120) {
+        const brandFilterKeys = getBrandFacetKeys(url);
+        categoryRows.push(categoryPageRow(domain,url,sitemapUrl.toString()));
+        candidateRows.push(candidateRow(domain,url,label,sitemapUrl.toString(),"category","pending",0.82,
+          "brand_facet_product_source",{source:"sitemap",brand_filter_keys:brandFilterKeys}));
       } else if (categoryPathHint(url) && !isUtility(url) && categoryRows.length < 120) {
         categoryRows.push(categoryPageRow(domain,url,sitemapUrl.toString()));
         candidateRows.push(candidateRow(domain,url,label,sitemapUrl.toString(),"category","pending",0.7,
@@ -753,8 +755,9 @@ async function processHome(job: Dict): Promise<Dict> {
       }
       const brandFilterKeys = getBrandFacetKeys(link.url);
       if (brandFilterKeys.length) {
-        candidateRows.push(candidateRow(domain,link.url,link.title,page.url.toString(),"category","rejected",0,
-          "filtered_brand_facet",{brand_filter_keys:brandFilterKeys}));
+        categoryRows.push(categoryPageRow(domain,link.url,page.url.toString()));
+        candidateRows.push(candidateRow(domain,link.url,link.title,page.url.toString(),"category","pending",0.82,
+          "brand_facet_product_source",{brand_filter_keys:brandFilterKeys}));
         continue;
       }
       const score = categoryScore(link.url,link.title,hints);
@@ -869,17 +872,6 @@ async function processCategoryPage(pageJob: Dict): Promise<Dict> {
   const domain = normalizeDomain(String(pageJob.domain || ""));
   const url = new URL(String(pageJob.page_url));
   try {
-    const brandFilterKeys = getBrandFacetKeys(url);
-    if (brandFilterKeys.length) {
-      await dbFetch("site_category_pages?id=eq."+encodeURIComponent(pageJob.id),{
-        method:"PATCH",body:JSON.stringify({status:"ignored",locked_at:null,last_error:"filtered_brand_facet",
-          updated_at:new Date().toISOString()}),
-      });
-      await saveCandidate(domain,url,String(pageJob.category_url||""),pageJob.discovered_from||"category_queue",
-        "category","rejected",0,"filtered_brand_facet",{brand_filter_keys:brandFilterKeys});
-      return {domain,url:url.toString(),status:"ignored",reason:"filtered_brand_facet",
-        brand_filter_keys:brandFilterKeys};
-    }
     if (!(await sharedRobotsAllowed(url, USER_AGENT))) {
       await dbFetch("site_category_pages?id=eq."+encodeURIComponent(pageJob.id),{
         method:"PATCH",body:JSON.stringify({status:"ignored",locked_at:null,last_error:"robots_disallow",
@@ -887,6 +879,7 @@ async function processCategoryPage(pageJob: Dict): Promise<Dict> {
       });
       return {domain,url:url.toString(),status:"ignored",reason:"robots_disallow"};
     }
+    const brandFilterKeys = getBrandFacetKeys(url);
     const page = await fetchPage(url,domain);
     const title = pageTitle(page.html) || String(pageJob.category_url).split("/").filter(Boolean).at(-1) || "";
     if (isUtility(page.url,title)) {
@@ -974,32 +967,48 @@ async function processCategoryPage(pageJob: Dict): Promise<Dict> {
     }
     const normalizedName = humanize(title);
     const keys = productUrlKeys(products);
-    const categoryRelations = await findCategoryRelations(domain,root,keys);
-    const duplicate = categoryRelations.duplicate;
-    if (duplicate) {
-      await dbFetch("site_category_pages?id=eq."+encodeURIComponent(pageJob.id),{
-        method:"PATCH",body:JSON.stringify({status:"ignored",category_id:duplicate.id,locked_at:null,
-          last_error:"duplicate_category",updated_at:new Date().toISOString()}),
-      });
-      await saveCandidate(domain,page.url,title,pageJob.discovered_from||"category_queue","category","duplicate",
-        Math.min(1,score/8),"duplicate_product_listing",{
-          duplicate_of:duplicate.canonical_url,duplicate_name:duplicate.name,
-          product_overlap:duplicate.overlap,jaccard:duplicate.jaccard,product_links:products.length,
+    let categoryId: string | null = null;
+    let relatedCategoryMatches: Dict[] = [];
+    if (!brandFilterKeys.length) {
+      const categoryRelations = await findCategoryRelations(domain,root,keys);
+      const duplicate = categoryRelations.duplicate;
+      if (duplicate) {
+        await dbFetch("site_category_pages?id=eq."+encodeURIComponent(pageJob.id),{
+          method:"PATCH",body:JSON.stringify({status:"ignored",category_id:duplicate.id,locked_at:null,
+            last_error:"duplicate_category",updated_at:new Date().toISOString()}),
         });
-      return {domain,url:page.url.toString(),status:"duplicate",duplicate_of:duplicate.canonical_url,
-        category:duplicate.name,product_overlap:duplicate.overlap};
-    }
-    const categoryId = await saveCategory(domain,root,normalizedName,Math.min(1,score/8),{
-      product_links:products.length,product_url_keys:keys,pagination_method:pagination.method,
-      category_path_hint:pathHint,breadcrumb_count:crumbCount,breadcrumb_path,breadcrumb_source,
-      product_card_markup:cardMarkup,related_category_matches:categoryRelations.related,
-    });
-    const productCount = await enqueueProducts(domain,products.map((item)=>({url:item.url,title:item.title,hints:item.classHints+" "+item.parentHints})),page.url.toString());
-    await saveCandidate(domain,page.url,title,pageJob.discovered_from||"category_queue","category","accepted",
-      Math.min(1,score/8),"validated_product_listing",{
-        product_links:products.length,pagination:pagination.items.length,
-        related_category_matches:categoryRelations.related,
+        await saveCandidate(domain,page.url,title,pageJob.discovered_from||"category_queue","category","duplicate",
+          Math.min(1,score/8),"duplicate_product_listing",{
+            duplicate_of:duplicate.canonical_url,duplicate_name:duplicate.name,
+            product_overlap:duplicate.overlap,jaccard:duplicate.jaccard,product_links:products.length,
+          });
+        return {domain,url:page.url.toString(),status:"duplicate",duplicate_of:duplicate.canonical_url,
+          category:duplicate.name,product_overlap:duplicate.overlap};
+      }
+      relatedCategoryMatches = categoryRelations.related;
+      categoryId = await saveCategory(domain,root,normalizedName,Math.min(1,score/8),{
+        product_links:products.length,product_url_keys:keys,pagination_method:pagination.method,
+        category_path_hint:pathHint,breadcrumb_count:crumbCount,breadcrumb_path,breadcrumb_source,
+        product_card_markup:cardMarkup,related_category_matches:relatedCategoryMatches,
       });
+    }
+
+    // Always enqueue product URLs from a validated listing, including brand facets.
+    // Facets enrich product coverage but must not create pseudo-category nodes.
+    const productCount = await enqueueProducts(domain,products.map((item)=>({url:item.url,title:item.title,hints:item.classHints+" "+item.parentHints})),page.url.toString());
+    if (brandFilterKeys.length) {
+      await saveCandidate(domain,page.url,title,pageJob.discovered_from||"category_queue","category","rejected",
+        Math.min(1,score/8),"filtered_brand_facet_product_source",{
+          brand_filter_keys:brandFilterKeys,product_links:products.length,product_url_keys:keys,
+          pagination_pages:pagination.items.map((item)=>item.number),
+        });
+    } else {
+      await saveCandidate(domain,page.url,title,pageJob.discovered_from||"category_queue","category","accepted",
+        Math.min(1,score/8),"validated_product_listing",{
+          product_links:products.length,pagination:pagination.items.length,
+          related_category_matches:relatedCategoryMatches,
+        });
+    }
     await dbFetch("site_category_pages?id=eq."+encodeURIComponent(pageJob.id),{
       method:"PATCH",body:JSON.stringify({status:"completed",category_id:categoryId,locked_at:null,last_error:null,
         updated_at:new Date().toISOString()}),
@@ -1025,12 +1034,16 @@ async function processCategoryPage(pageJob: Dict): Promise<Dict> {
         source:"category_api",category_url:root,products_found:apiPage.products.length,
       });
     }
-    await dbFetch("site_categories?id=eq."+encodeURIComponent(categoryId),{
-      method:"PATCH",body:JSON.stringify({pagination_strategy:strategy,last_crawled_at:new Date().toISOString(),
-        updated_at:new Date().toISOString()}),
-    });
-    return {domain,url:page.url.toString(),status:"accepted",category:normalizedName,
-      product_urls_queued:productCount,related_category_count:categoryRelations.related.length,pagination:strategy};
+    if (categoryId) {
+      await dbFetch("site_categories?id=eq."+encodeURIComponent(categoryId),{
+        method:"PATCH",body:JSON.stringify({pagination_strategy:strategy,last_crawled_at:new Date().toISOString(),
+          updated_at:new Date().toISOString()}),
+      });
+    }
+    return {domain,url:page.url.toString(),status:brandFilterKeys.length ? "completed" : "accepted",
+      category:brandFilterKeys.length ? null : normalizedName,brand_facet_product_source:brandFilterKeys.length > 0,
+      brand_filter_keys:brandFilterKeys,product_urls_queued:productCount,
+      related_category_count:relatedCategoryMatches.length,pagination:strategy};
   } catch (error) {
     const reason = error instanceof Error ? error.message.slice(0,120) : "unknown_error";
     const attempts = Number(pageJob.attempts || 1);
