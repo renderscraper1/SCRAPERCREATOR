@@ -913,7 +913,7 @@ async function processQueue(batchSize: number, enrichmentBatchSize = 1): Promise
   const size = Math.max(1, Math.min(5, Math.trunc(batchSize || 2)));
   const admissionResponse = await dbFetch("rpc/admit_site_product_candidates", {
     method: "POST",
-    body: JSON.stringify({ p_limit: 100, p_backlog_limit: 1_000 }),
+    body: JSON.stringify({ p_limit: 100, p_backlog_limit: 10_000 }),
   });
   if (!admissionResponse.ok) throw new Error("product_candidate_admission_failed_" + admissionResponse.status);
   const admitted = Number(await admissionResponse.json()) || 0;
