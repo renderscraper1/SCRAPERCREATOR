@@ -616,6 +616,20 @@ function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict
     }
   }
 
+  // Some wholesale stores intentionally publish "Consultar" instead of a
+  // numeric price. Detect this only near the product heading and only when
+  // no positive price was extracted, so footer/menu text cannot trigger it.
+  const productHeadingIndex = html.search(/<h1\b/i);
+  const productRegion = productHeadingIndex >= 0
+    ? html.slice(productHeadingIndex, productHeadingIndex + 8_000)
+    : "";
+  const quoteRequired = productRegion.length > 0 &&
+    /\bconsultar\b/i.test(visibleText(productRegion));
+  if (quoteRequired && (fields.price == null || Number(fields.price) <= 0)) {
+    fields.price = null;
+    evidence.price = { method: "quote_required", confidence: 0.92 };
+  }
+
   // Keep the discovered URL only if it is absolute and safe to render as a link.
   if (fields.image_url && !/^https?:\/\//i.test(fields.image_url)) {
     try { fields.image_url = new URL(fields.image_url, baseUrl).toString(); }
@@ -885,7 +899,10 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
     image_url: fields.image_url || null,
     price: fields.price ?? null,
     price_observed_at: fields.price != null && Number(fields.price) > 0 ? fetchedAt : null,
-    price_observation_status: fields.price == null ? "missing" : Number(fields.price) > 0 ? "observed" : "nonpositive",
+    price_observation_status: fields.price != null && Number(fields.price) > 0
+      ? "observed"
+      : evidence.price?.method === "quote_required" ? "quote_required"
+      : fields.price == null ? "missing" : "nonpositive",
     currency: fields.currency || null,
     status,
     confidence,
