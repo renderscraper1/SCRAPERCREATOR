@@ -69,8 +69,14 @@ BEGIN
   )
     AND name ~* '^[0-9a-f]{8} [0-9a-f]{4} [0-9a-f]{4} [0-9a-f]{4} [0-9a-f]{12}$';
 
-  IF untouched_count <> 4 THEN
-    RAISE EXCEPTION 'expected four out-of-scope rows to remain unchanged, got %', untouched_count;
+  IF untouched_count <> 3 THEN
+    RAISE EXCEPTION 'expected three out-of-scope UUID rows to remain unchanged, got %', untouched_count;
+  END IF;
+
+  IF (SELECT name FROM public.product_extractions
+      WHERE url='https://hogarytecnologia.com.ar/p/tostadora-2-rebanadas/5be843f0-1111-4222-8333-aabbccddeefd')
+     <> 'Tostadora 2 Rebanadas' THEN
+    RAISE EXCEPTION 'a pre-existing descriptive product name must remain unchanged';
   END IF;
 END;
 $test$;
