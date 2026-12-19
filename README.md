@@ -28,7 +28,9 @@ This is deliberately deterministic-first. A site that blocks server requests, re
 - `product_extractions`: normalized source-store product data and evidence, with links to confirmed global products or provisional identity candidates;
 - `global_products`: confirmed cross-store identities keyed by checksum-valid 12–14 digit GTIN;
 - `product_identity_candidates`: provisional exact normalized brand + full-name groups; these are deliberately not treated as confirmed product merges.
-- `global_product_offers`: one row per store listing linked to a confirmed global GTIN identity;
+- `global_product_offers`: one row per store listing linked to a confirmed global GTIN identity, including raw and derived brand/category fields;
+- `global_product_attribute_consensus`: per-GTIN candidate brands/categories, source-store support, conflict state and provenance;
+- `product_extractions_enriched`: source rows joined to evidence-backed effective brand/category fields without changing raw extracted columns;
 - `global_product_price_summary`: minimum, maximum and average observed price, absolute spread and percentage spread grouped by GTIN and currency;
 - `global_product_identity_audit`: review view for cross-store GTIN groups whose brand or name fields disagree.
 - `product_identity_candidate_matches`: review view for exact normalized brand+full-name candidates found in more than one store; it never promotes a candidate to a confirmed identity.
@@ -103,7 +105,18 @@ A database trigger maintains identity links whenever a product extraction is ins
 
 The source record exposes `global_product_id`, `identity_candidate_id`, `identity_status` and `identity_confidence`. New identity tables have RLS enabled and are restricted to the service role.
 
-For read-only catalog queries, `global_product_offers` exposes each store's URL and observed price without overwriting source data. `global_product_price_summary` groups offers by both GTIN and currency, so ARS, USD and EUR prices are never combined. `global_product_identity_audit` surfaces source-name/brand discrepancies for review. All three views use `security_invoker = true` and grant SELECT only to `service_role`.
+For read-only catalog queries, `global_product_offers` exposes each store's URL, observed price, raw store brand, and derived effective brand/category. `global_product_price_summary` groups offers by both GTIN and currency, so ARS, USD and EUR prices are never combined. `global_product_identity_audit` surfaces source-name/brand discrepancies for review. All catalog views use `security_invoker = true` and grant SELECT only to `service_role`.
+
+## GTIN-shared brand and category enrichment
+
+Verified GTINs let the catalog reuse attributes learned from other stores, while preserving each store's original extraction:
+- `global_product_attribute_consensus` aggregates brand/category candidates per checksum-verified 12–14 digit GTIN and shows supporting store domains, record counts and conflicts.
+- `product_extractions_enriched` exposes `effective_brand`, `effective_category`, `effective_brand_source`, `effective_category_source`, candidate lists and resolution statuses. `global_product_offers` includes those derived fields for downstream offer queries.
+- A brand is shared when at least two distinct stores agree on the normalized value. When source brands conflict, the catalog may resolve the brand only if exactly one candidate is corroborated by the product name and its captured brand evidence has confidence of at least 0.75. This can correct retailer or parent-company labels when the GTIN and product title support the actual product brand.
+- A unique category from another store is exposed as a `gtin_single_store_hint` when category evidence confidence is at least 0.80. Conflicting categories remain unresolved. Category hints that repeat the product title or match generic placeholders are rejected because store taxonomies are not universally consistent.
+- The raw `product_extractions.brand` and `product_extractions.category` values are never overwritten. Consumers can distinguish directly observed data from GTIN consensus, name-corroborated brand resolution and single-store category suggestions using the source/status columns.
+
+The initial live verification filled 19 missing-brand rows and 24 missing-category rows in the enriched view, and corrected six conflicting source-brand labels using name-corroborated GTIN evidence. These are derived view values, not mutations of the extracted source records.
 
 ## Price quality, anomaly review and refresh
 
