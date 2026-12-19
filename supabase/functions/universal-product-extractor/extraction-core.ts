@@ -123,6 +123,25 @@ export function validGtin(value: unknown): string {
   return ((10 - (sum % 10)) % 10) === check ? code : "";
 }
 
+/** Validate ISBN-10 / ISBN-13 and return its equivalent verified GTIN-13. */
+export function validIsbn(value: unknown): string {
+  const isbn = String(value ?? "").toUpperCase().replace(/[\s-]/g, "");
+  if (/^(?:978|979)\d{10}$/.test(isbn)) return validGtin(isbn);
+
+  if (!/^\d{9}[\dX]$/.test(isbn)) return "";
+  let isbn10Sum = 0;
+  for (let i = 0; i < 9; i++) isbn10Sum += Number(isbn[i]) * (10 - i);
+  const isbn10Check = (11 - (isbn10Sum % 11)) % 11;
+  const expectedCheck = isbn10Check === 10 ? "X" : String(isbn10Check);
+  if (isbn[9] !== expectedCheck) return "";
+
+  const stem = "978" + isbn.slice(0, 9);
+  let gtinSum = 0;
+  for (let i = 0; i < stem.length; i++) gtinSum += Number(stem[i]) * (i % 2 === 0 ? 1 : 3);
+  const gtinCheck = String((10 - (gtinSum % 10)) % 10);
+  return validGtin(stem + gtinCheck);
+}
+
 
 export function deriveUrlFallbackData(inputUrl: string): { name: string; ean: string } {
   let url: URL;
@@ -204,7 +223,7 @@ export function walk(value: unknown, visit: (obj: Dict) => void, depth = 0, budg
 
 export function productType(obj: Dict): boolean {
   const types = Array.isArray(obj["@type"]) ? obj["@type"] : [obj["@type"]];
-  return types.some((x) => /^(Product|ProductModel)$/i.test(String(x || "").split("/").pop() ?? ""));
+  return types.some((x) => /^(Product|ProductModel|Book)$/i.test(String(x || "").split("/").pop() ?? ""));
 }
 
 export function parseScripts(html: string): { jsonLd: unknown[]; states: unknown[]; scriptText: string } {
@@ -218,7 +237,7 @@ export function parseScripts(html: string): { jsonLd: unknown[]; states: unknown
     const type = String(at.type || "").toLowerCase();
     const id = String(at.id || "").toLowerCase();
     if (body.length > 1_000_000) continue;
-    if (/ean|gtin|barcode|product/i.test(body.slice(0, 4000))) scriptChunks.push(body.slice(0, 250_000));
+    if (/ean|gtin|barcode|product|isbn/i.test(body.slice(0, 4000))) scriptChunks.push(body.slice(0, 250_000));
     if (type.includes("ld+json") || /application\/ld\+json/i.test(match[1])) {
       try { jsonLd.push(JSON.parse(body.trim())); } catch { /* malformed JSON-LD is ignored */ }
     } else if (type.includes("application/json") || /__next_data__|__nuxt__|product|initial-state|preloaded-state|apollo/i.test(id)) {
@@ -231,17 +250,34 @@ export function parseScripts(html: string): { jsonLd: unknown[]; states: unknown
 export function fromProductObject(obj: Dict): Dict {
   const offer = obj.offers || obj.offer || obj.priceSpecification || obj.price_specification || {};
   const image = Array.isArray(obj.image) ? obj.image[0] : obj.image;
-  const brand = obj.brand || obj.manufacturer || obj.vendor;
+  const directBrand = obj.brand || obj.manufacturer || obj.vendor;
+  const publisher = obj.publisher || obj.publisherName || obj.publisher_name || obj.imprint;
+  const brand = directBrand || publisher;
+  const brandMethod = directBrand ? "json_ld_or_embedded_product" : publisher ? "json_ld_publisher" : "";
   const identifiers = Array.isArray(obj.identifier) ? obj.identifier : [obj.identifier];
   let identifier = "";
+  let identifierIsbn = false;
   for (const item of identifiers) {
-    if (item && typeof item === "object" &&
-        /gtin|ean|barcode/i.test(String(item.propertyID || item.name || ""))) {
-      identifier = cleanText((item as Dict).value);
-      break;
+    if (item && typeof item === "object") {
+      const identifierType = String(item.propertyID || item.name || item.type || "");
+      if (/gtin|ean|barcode/i.test(identifierType)) {
+        identifier = cleanText((item as Dict).value);
+        identifierIsbn = false;
+        break;
+      }
+      if (/isbn/i.test(identifierType)) {
+        identifier = cleanText((item as Dict).value);
+        identifierIsbn = true;
+        break;
+      }
     }
   }
-  const ean = validGtin(firstValue(obj, ["gtin13","gtin12","gtin14","gtin8","ean13","ean","barcode","bar_code"]) || identifier);
+  const rawGtin = firstValue(obj, ["gtin13","gtin12","gtin14","gtin8","ean13","ean","barcode","bar_code"]);
+  const rawIsbn = firstValue(obj, ["isbn","isbn13","isbn_13","isbn10","isbn_10"]);
+  const validGtinValue = validGtin(rawGtin) || (identifier && !identifierIsbn ? validGtin(identifier) : "");
+  const validIsbnValue = validIsbn(rawIsbn) || (identifierIsbn ? validIsbn(identifier) : "");
+  const ean = validGtinValue || validIsbnValue;
+  const eanMethod = validIsbnValue && !validGtinValue ? "json_ld_isbn" : "json_ld_or_embedded_product";
   const priceKeys = [
     "price", "priceAmount", "price_amount", "finalPrice", "final_price",
     "currentPrice", "current_price", "salePrice", "sellingPrice",
@@ -253,8 +289,10 @@ export function fromProductObject(obj: Dict): Dict {
     firstValue(obj, ["priceCurrency","currencyCode","currency"]);
   return {
     ean,
+    ean_method: ean ? eanMethod : "",
     name: cleanText(obj.name || obj.productName || obj.product_name || obj.title),
     brand: cleanText(brand),
+    brand_method: brandMethod,
     category: cleanText(obj.category || obj.productType || obj.product_type),
     image_url: cleanText(image),
     price: parsePriceValue(price, currency),
@@ -489,6 +527,7 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
       const hasName = Boolean(obj.name || obj.productName || obj.product_name || obj.title);
       const identifier = firstValue(obj, [
         "gtin13","gtin12","gtin14","gtin8","ean13","ean","barcode","bar_code",
+        "isbn","isbn13","isbn_13","isbn10","isbn_10",
         "sku","productId","productID","product_id","productCode",
       ]);
       const priceSignal = firstStructuredValue(obj, [
@@ -517,7 +556,8 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
     for (const key of ["ean","name","brand","category","image_url","price","currency"]) {
       if ((fields[key] == null || fields[key] === "") && mapped[key] != null && mapped[key] !== "") {
         fields[key] = mapped[key];
-        evidence[key] = { method: "json_ld_or_embedded_product", confidence: 0.98 };
+        const method = key === "ean" ? mapped.ean_method : key === "brand" ? mapped.brand_method : "";
+        evidence[key] = { method: method || "json_ld_or_embedded_product", confidence: key === "brand" && method === "json_ld_publisher" ? 0.87 : 0.98 };
       }
     }
     if (fields.category && !fields.subcategory) {
@@ -547,6 +587,15 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
     evidence.ean = { method: "microdata_gtin", confidence: 0.96 };
   }
 
+  if (!fields.ean) {
+    const metaIsbn = validIsbn(meta["isbn"] || meta["book:isbn"] || meta["isbn13"] ||
+      itemprops.isbn || itemprops.isbn13);
+    if (metaIsbn) {
+      fields.ean = metaIsbn;
+      evidence.ean = { method: "book_isbn_metadata", confidence: 0.96 };
+    }
+  }
+
   if (!fields.name) {
     const name = itemprops.name || meta["og:title"] || meta["twitter:title"];
     if (name) {
@@ -570,24 +619,25 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
   }
 
   if (!fields.ean) {
-    const keyed = /(?:gtin(?:8|12|13|14)?|ean(?:8|12|13|14)?|barcode|bar_code)\s*["']?\s*[:=]\s*["']?(\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/gi;
+    const keyed = /\b(isbn(?:10|13)?|gtin(?:8|12|13|14)?|ean(?:8|12|13|14)?|barcode|bar_code)\s*["']?\s*[:=]\s*["']?([0-9Xx][0-9Xx\s-]{8,16}[0-9Xx]|\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/gi;
     let m: RegExpExecArray | null = keyed.exec(scriptText);
     let identifierMethod = "script_variable";
     let identifierConfidence = 0.90;
     if (!m) {
       // Keep provenance accurate: inspect identifier-bearing HTML tags only,
       // not visible page text (handled by the labelled-field extraction below).
-      const identifierAttributes = [...html.matchAll(/<[^>]+\b(?:gtin(?:8|12|13|14)?|ean(?:8|12|13|14)?|barcode|bar_code)\b[^>]*>/gi)]
+      const identifierAttributes = [...html.matchAll(/<[^>]+\b(?:isbn(?:10|13)?|gtin(?:8|12|13|14)?|ean(?:8|12|13|14)?|barcode|bar_code)\b[^>]*>/gi)]
         .map((match) => match[0]).join(" ");
       m = keyed.exec(identifierAttributes);
       identifierMethod = "html_attribute_identifier";
       identifierConfidence = 0.86;
     }
     if (m) {
-      const ean = validGtin(m[1]);
+      const isIsbn = /^isbn/i.test(m[1]);
+      const ean = isIsbn ? validIsbn(m[2]) : validGtin(m[2]);
       if (ean) {
         fields.ean = ean;
-        evidence.ean = { method: identifierMethod, confidence: identifierConfidence };
+        evidence.ean = { method: isIsbn ? "script_or_attribute_isbn" : identifierMethod, confidence: isIsbn ? 0.94 : identifierConfidence };
       }
     }
   }
@@ -596,11 +646,19 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
     const visible = html.replace(/<script\b[\s\S]*?<\/script\s*>/gi, " ")
       .replace(/<style\b[\s\S]*?<\/style\s*>/gi, " ")
       .replace(/<[^>]+>/g, " ");
-    const labelled = /(?:EAN(?:[-\s]?(?:8|12|13|14))?|GTIN(?:[-\s]?(?:8|12|13|14))?|c[oó]digo\s+de\s+barras|barcode)\D{0,45}(\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/i.exec(decodeEntities(visible));
-    const ean = validGtin(labelled?.[1]);
-    if (ean) {
-      fields.ean = ean;
-      evidence.ean = { method: "visible_labelled_barcode", confidence: 0.82 };
+    const visibleTextValue = decodeEntities(visible);
+    const labelledIsbn = /\bISBN(?:[-\s]?(?:10|13))?\s*[:#]?\s*([0-9Xx][0-9Xx\s-]{8,16}[0-9Xx])/i.exec(visibleTextValue);
+    const isbn = validIsbn(labelledIsbn?.[1]);
+    if (isbn) {
+      fields.ean = isbn;
+      evidence.ean = { method: "visible_labelled_isbn", confidence: 0.94 };
+    } else {
+      const labelled = /(?:EAN(?:[-\s]?(?:8|12|13|14))?|GTIN(?:[-\s]?(?:8|12|13|14))?|c[oó]digo\s+de\s+barras|barcode)\D{0,45}(\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/i.exec(visibleTextValue);
+      const ean = validGtin(labelled?.[1]);
+      if (ean) {
+        fields.ean = ean;
+        evidence.ean = { method: "visible_labelled_barcode", confidence: 0.82 };
+      }
     }
   }
 
@@ -741,12 +799,38 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
       }
     }
     if (!fields.brand) {
-      const visibleBrand = /(?:^|\s)(?:marca|brand|fabricante|manufacturer|vendor)\s*:\s*(.{1,80}?)(?=\s+(?:(?:sku|ean|gtin|c[oó]digo(?:\s+de\s+barras?)?|categor[ií]as?|category|etiquetas?|tags?|modelo|descripci[oó]n|informaci[oó]n adicional)\s*:|open filters\b|barra lateral\b|mi cuenta\b|carrito\b|empresa\b|compra online\b|m[eé]todos de pago\b|redes sociales\b)|$)/i.exec(productMetadataText);
+      const visibleBrand = /(?:^|\s)(?:marca|brand|fabricante|manufacturer|vendor)\s*:\s*(.{1,80}?)(?=\s+(?:(?:sku|ean|gtin|isbn|c[oó]digo(?:\s+de\s+barras?)?|categor[ií]as?|category|etiquetas?|tags?|modelo|descripci[oó]n|informaci[oó]n adicional)\s*:|open filters\b|barra lateral\b|mi cuenta\b|carrito\b|empresa\b|compra online\b|m[eé]todos de pago\b|redes sociales\b)|$)/i.exec(productMetadataText);
       const rawBrandLink = /(?:marca|brand|fabricante|manufacturer|vendor)\s*:\s*(?:<\/?(?:span|strong|b|a)\b[^>]*>\s*)*<a\b[^>]*>([\s\S]{1,200}?)<\/a>/i.exec(productMetadataWindow);
       const candidate = cleanText(rawBrandLink?.[1] || visibleBrand?.[1]).replace(/[,:;|]+$/g, "").trim();
       if (candidate && candidate.length <= 80 && !/^(?:no disponible|sin marca|ver m[aá]s)$/i.test(candidate)) {
         fields.brand = candidate;
         evidence.brand = { method: "visible_labelled_brand", confidence: 0.88 };
+      }
+    }
+    if (!fields.brand) {
+      const visiblePublisher = /(?:^|\s)(?:editorial|publisher|publishing house|imprint)\s*[:#]\s*(.{1,80}?)(?=\s+(?:(?:isbn(?:[-\s]?(?:10|13))?|categor[ií]a|category|subcategor[ií]a|subcategory|fecha(?:\s+de\s+publicaci[oó]n)?|autor|author|especificaciones|specifications|sinopsis|descripci[oó]n|description)\b)|$)/i.exec(productMetadataText);
+      const publisherLink = /(?:editorial|publisher|publishing house|imprint)\s*[:#]\s*(?:<\/?(?:span|strong|b)\b[^>]*>\s*)*<a\b[^>]*>([\s\S]{1,200}?)<\/a>/i.exec(productMetadataWindow);
+      const candidate = cleanText(publisherLink?.[1] || visiblePublisher?.[1]).replace(/[,:;|]+$/g, "").trim();
+      if (candidate && candidate.length <= 80 && !/^(?:no disponible|sin editorial|ver m[aá]s|filtrar por editorial)$/i.test(candidate)) {
+        fields.brand = candidate;
+        evidence.brand = { method: "visible_labelled_publisher", confidence: 0.86 };
+      }
+    }
+    if (!fields.category) {
+      const visibleCategory = /(?:^|\s)(?:categor[ií]a|category)\s*[:#]\s*(.{2,120}?)(?=\s+(?:(?:subcategor[ií]a|subcategory|editorial|publisher|isbn(?:[-\s]?(?:10|13))?|autor|author|fecha(?:\s+de\s+publicaci[oó]n)?|especificaciones|specifications|descripci[oó]n|description)\b)|$)/i.exec(productMetadataText);
+      if (visibleCategory) {
+        const split = splitCategory(cleanText(visibleCategory[1]));
+        fields.category = split.category;
+        if (!fields.subcategory && split.subcategory) fields.subcategory = split.subcategory;
+        evidence.category = { method: "visible_labelled_category", confidence: 0.88 };
+        if (split.subcategory) evidence.subcategory = { method: "visible_labelled_category", confidence: 0.86 };
+      }
+    }
+    if (!fields.subcategory) {
+      const visibleSubcategory = /(?:^|\s)(?:subcategor[ií]a|subcategory)\s*[:#]\s*(.{2,100}?)(?=\s+(?:(?:editorial|publisher|isbn(?:[-\s]?(?:10|13))?|categor[ií]a|category|fecha(?:\s+de\s+publicaci[oó]n)?|autor|author|especificaciones|descripci[oó]n|description)\b)|$)/i.exec(productMetadataText);
+      if (visibleSubcategory) {
+        fields.subcategory = cleanText(visibleSubcategory[1]).replace(/[,:;|]+$/g, "").trim();
+        evidence.subcategory = { method: "visible_labelled_subcategory", confidence: 0.86 };
       }
     }
   }
