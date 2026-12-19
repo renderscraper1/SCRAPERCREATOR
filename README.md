@@ -231,6 +231,6 @@ npx playwright install chromium
 npm test
 ```
 
-The suite runs the existing verified-EAN corpus check and offline Chromium fixture tests for Schema.org Product JSON-LD, visible labelled GTINs, HTML identifier attributes, breadcrumb filtering, locale-aware price parsing, GTIN check digits, and URL safety. It does not call live retailer sites, invoke Gemini, consume production queues, or mutate Supabase.
+The suite runs the existing verified-EAN corpus check and offline Chromium fixture tests for Schema.org Product JSON-LD, script GTINs, visible labelled GTINs, HTML identifier attributes, breadcrumb filtering, locale-aware price parsing, GTIN check digits, and URL safety. It does not call live retailer sites, invoke Gemini, consume production queues, or mutate Supabase.
 
 GitHub Actions runs the suite on relevant pushes and pull requests to `main`; failed runs retain a Playwright HTML report and traces for diagnosis.
