@@ -120,7 +120,10 @@ GRANT EXECUTE ON FUNCTION public.resolve_site_product_category_id(text, text)
 WITH resolved AS (
   SELECT
     q.id,
-    public.resolve_site_product_category_id(q.domain, q.url) AS category_id
+    public.resolve_site_product_category_id(
+      lower(regexp_replace(split_part(q.url, '/', 3), '^www\\.', '')),
+      q.url
+    ) AS category_id
   FROM public.product_extraction_queue q
   WHERE q.status = 'pending'
     AND q.category_id IS NULL
