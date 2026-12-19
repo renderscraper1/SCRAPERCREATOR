@@ -990,6 +990,15 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
   const fields = extracted.fields;
   const platform = detectPlatform(fetched.html, new Headers(), profile?.platform);
   const evidence = extracted.evidence;
+  const urlFallback = deriveUrlFallbackData(finalUrl.toString());
+  if (!fields.name && urlFallback.name) {
+    fields.name = urlFallback.name;
+    evidence.name = { method: "product_url_slug", confidence: 0.62 };
+  }
+  if (!fields.ean && urlFallback.ean) {
+    fields.ean = urlFallback.ean;
+    evidence.ean = { method: "product_url_gtin", confidence: 0.93 };
+  }
   const excerpt = visibleText(fetched.html);
   const needsAi = ["ean","name","brand","category","subcategory"].some((key) => !fields[key]);
   const ai = useAi && needsAi
