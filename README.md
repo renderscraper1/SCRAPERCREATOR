@@ -105,6 +105,22 @@ The source record exposes `global_product_id`, `identity_candidate_id`, `identit
 
 For read-only catalog queries, `global_product_offers` exposes each store's URL and observed price without overwriting source data. `global_product_price_summary` groups offers by both GTIN and currency, so ARS, USD and EUR prices are never combined. `global_product_identity_audit` surfaces source-name/brand discrepancies for review. All three views use `security_invoker = true` and grant SELECT only to `service_role`.
 
+## Price quality, anomaly review and refresh
+
+Price tracking separates the latest successful page fetch from the last confirmed positive price:
+- `product_extractions.price_observed_at` records when a positive price was actually observed.
+- `product_extractions.price_observation_status` distinguishes `observed`, `missing` and `nonpositive`.
+- If a later fetch cannot extract a positive price, a database trigger preserves the previous positive price, currency and original observation timestamp. The latest parse status still records the missing/nonpositive result, so stale data is visible instead of silently erased.
+- `global_product_quality_flags` surfaces missing names/brands/prices/currencies, partial records, low confidence, unverified identifiers, price observations older than 24 hours, product fetches older than seven days, and extraction/enrichment errors. Flags are diagnostic and do not rewrite source data.
+- `global_product_price_anomalies` flags price spreads of at least 50% only when the confirmed product identity, currency and at least two stores match. This is a review signal, not proof of a bad price: pack sizes, wholesale units, promotions, shipping and product variants can explain large differences.
+- `global_product_price_summary` includes the latest price-observation timestamp and count of offers marked as observed.
+
+A scheduled `product-price-refresh-worker` checks every 15 minutes and can requeue up to 50 of the oldest completed product URLs whose last fetch is at least 24 hours old. It prioritizes records without a positive price. To protect new discovery work, it does nothing while the main extraction backlog is at or above 5,000 pending/processing jobs. The existing three extraction workers continue to process refreshed URLs through the normal queue and retry rules.
+
+These views are restricted to `service_role` and use `security_invoker = true`. Identity, price-spread and quality alerts are review surfaces; the pipeline does not auto-merge conflicting product records or overwrite prices based on a comparison heuristic.
+
+Example of why an anomaly needs review: GTIN `7795184119787` appears as a single 454 g jar at one store and a 12-unit case at another. The observed spread is therefore not necessarily a like-for-like price difference.
+
 ## API
 
 Endpoint:
@@ -171,6 +187,8 @@ Run the lightweight corpus check:
 node scripts/check-ean-corpus.mjs "urls_con_ean_verificado (1).json"
 ```
 
-## Known limitation observed during live test
+## Known limitations observed during live tests
 
-A test URL from the source corpus at `super-uno.com.ar` returned HTTP 403 from the Edge Function's network fetch. The queue recorded that response and scheduled a retry. This is a site-side access restriction, not a parser failure. The extractor reports this accurately instead of claiming a successful scrape or attempting to bypass the site's controls.
+Some stores refuse automated page access. For example, a test URL at `super-uno.com.ar` returned HTTP 403. HTTP 401/403/404 responses are now marked terminal in the extraction queue instead of being retried repeatedly. This is a site-side access restriction or missing page, not a parser failure. The extractor reports it accurately and does not attempt to bypass authentication, robots restrictions, CAPTCHA or anti-bot controls.
+
+Product pages may not expose a price in machine-readable markup, even when the product itself is valid. Such records remain visible in `global_product_quality_flags`; the system does not invent prices. A previous positive price is retained with its original `price_observed_at` when a later parse returns no positive price, and is explicitly marked as not confirmed by the latest fetch.
