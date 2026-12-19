@@ -629,7 +629,7 @@ export function detectPlatform(html: string, headers: Headers, profilePlatform?:
 }
 
 export function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict; platformHints: Dict } {
-  const { jsonLd, states, scriptChunks } = parseScripts(html);
+  const { jsonLd, states, scriptText, scriptChunks } = parseScripts(html);
   const meta = extractMeta(html);
   const itemprops = extractItemprops(html);
   const products: Dict[] = [];
