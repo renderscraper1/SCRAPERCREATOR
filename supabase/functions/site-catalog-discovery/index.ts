@@ -121,8 +121,12 @@ function isPromo(url: URL, title: string): boolean {
   const value = decode(url.pathname + " " + title).toLowerCase().replace(/[_-]+/g, " ");
   return /(^|[\s/])(navidad|christmas|promociones?|promos?|ofertas?|rebajas|liquidaci[oó]n|outlet|cyber(?:monday)?|black friday|hot sale|temporada|regalos?|gift cards?|sale|landing|banners?|folletos?)(?=$|[\s/])/i.test(value);
 }
-function isUtility(url: URL): boolean {
-  return /(^|\/)(carrito|cart|checkout|login|logout|account|cuenta|contacto?|blog|search|buscar|faq|ayuda|politicas?|envios?|devoluciones?|wishlist|favoritos|marcas?|brands?|medios?-pago|medios?-de-pago|metodos?-de-pago|pagos?|institucional|nosotros|about|company|preguntas-frecuentes|como-comprar|formas-de-entrega|formas-de-pago|sucursales|terminos|privacidad|legales)(\/|$)/i.test(url.pathname);
+function isUtility(url: URL, title = ""): boolean {
+  const pathMatch = /(^|\/)(carrito|cart|checkout|login|logout|account|cuenta|contacto?|blog|search|buscar|faq|ayuda|politicas?|envios?|devoluciones?|wishlist|favoritos|marcas?|brands?|descargas?|downloads?|app-download|medios?-pago|medios?-de-pago|metodos?-de-pago|pagos?|institucional|nosotros|about|company|preguntas-frecuentes|como-comprar|formas-de-entrega|formas-de-pago|sucursales|terminos|privacidad|legales)(\/|$)/i.test(url.pathname);
+  const titleText = decode(title).toLowerCase().replace(/[^\p{L}\p{N}\s]/gu," ").replace(/\s+/g," ").trim();
+  const titleMatch = /^(mi carrito|carrito|descargar app(?: .*)?|descargas?|download(?: the)? app|medios de pago|formas de pago|mi cuenta|iniciar sesion|iniciar sesión)$/.test(titleText);
+  const utilityQuery = ["carrito","cart","checkout","logout","login"].some((key)=>url.searchParams.has(key));
+  return pathMatch || titleMatch || utilityQuery;
 }
 function pathDepth(url: URL): number { return url.pathname.split("/").filter(Boolean).length; }
 function categoryPathHint(url: URL): boolean {
@@ -567,7 +571,7 @@ async function processHome(job: Dict): Promise<Dict> {
           "seasonal_or_promotional"));
         continue;
       }
-      if (isUtility(link.url)) {
+      if (isUtility(link.url,link.title)) {
         utilityRows.push(candidateRow(domain,link.url,link.title,page.url.toString(),"utility","rejected",0,
           "utility_or_non_catalog_page"));
         continue;
@@ -677,7 +681,7 @@ async function processCategoryPage(pageJob: Dict): Promise<Dict> {
     }
     const page = await fetchPage(url,domain);
     const title = pageTitle(page.html) || String(pageJob.category_url).split("/").filter(Boolean).at(-1) || "";
-    if (isUtility(page.url)) {
+    if (isUtility(page.url,title)) {
       await dbFetch("site_category_pages?id=eq."+encodeURIComponent(pageJob.id),{
         method:"PATCH",body:JSON.stringify({status:"ignored",locked_at:null,last_error:"utility_or_non_catalog_page",
           updated_at:new Date().toISOString()}),
