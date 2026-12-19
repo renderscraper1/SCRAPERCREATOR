@@ -847,7 +847,7 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
       }
     }
     if (!fields.subcategory) {
-      const visibleSubcategory = /(?:^|\s)(?:subcategor[ií]a|subcategory)\s*[:#]\s*(.{2,100}?)(?=\s+(?:(?:editorial|publisher|isbn(?:[-\s]?(?:10|13))?|categor[ií]a|category|fecha(?:\s+de\s+publicaci[oó]n)?|autor|author|especificaciones|descripci[oó]n|description)\b)|$)/i.exec(productMetadataText);
+      const visibleSubcategory = /(?:^|\s)(?:subcategor[ií]a|subcategory)\s*[:#]\s*(.{2,100}?)(?=\s+(?:(?:editorial|publisher|isbn(?:[-\s]?(?:10|13))?|categor[ií]a|category|fecha(?:\s+de\s+publicaci[oó]n)?|autor|author|especificaciones|descripci[oó]n|description)\b|(?:libros?|books?)\s*\/)|$)/i.exec(productMetadataText);
       if (visibleSubcategory) {
         fields.subcategory = cleanText(visibleSubcategory[1]).replace(/[,:;|]+$/g, "").trim();
         evidence.subcategory = { method: "visible_labelled_subcategory", confidence: 0.86 };
