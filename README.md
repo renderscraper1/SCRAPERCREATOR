@@ -17,7 +17,7 @@ This is deliberately deterministic-first. A site that blocks server requests, re
 
 ## Supabase objects
 
-- `site_profiles`: 992 initial domain/platform profiles learned from the supplied JSON corpus.
+- `site_profiles`: 992 initial domain/platform profiles learned from the supplied JSON corpus; successful future visits add evidence and update platform observations.
 - `product_extractions`: normalized product data and evidence.
 - `product_extraction_queue`: URL work queue.
 - `product_extraction_runs`: execution and token diagnostics.
