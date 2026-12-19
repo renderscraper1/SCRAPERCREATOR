@@ -163,7 +163,7 @@ function cleanText(value: unknown): string {
 
 // Parse only structured price values. Locale separators are normalized, while
 // ambiguous ranges are rejected rather than turned into a fabricated amount.
-function parsePriceValue(value: unknown): number | null {
+function parsePriceValue(value: unknown, currency?: unknown): number | null {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
   if (value == null) return null;
   const source = String(value).trim().replace(/\u00a0/g, " ");
@@ -173,6 +173,8 @@ function parsePriceValue(value: unknown): number | null {
 
   const comma = raw.lastIndexOf(",");
   const dot = raw.lastIndexOf(".");
+  const threeDecimalCurrencies = new Set(["BHD","IQD","JOD","KWD","LYD","OMR","TND"]);
+  const hasThreeMinorUnits = threeDecimalCurrencies.has(String(currency || "").toUpperCase());
   if (comma >= 0 && dot >= 0) {
     raw = comma > dot ? raw.replace(/\./g, "").replace(",", ".") : raw.replace(/,/g, "");
   } else if (comma >= 0 || dot >= 0) {
@@ -180,12 +182,12 @@ function parsePriceValue(value: unknown): number | null {
     const pieces = raw.split(separator);
     if (pieces.length > 2) {
       const fraction = pieces[pieces.length - 1];
-      raw = fraction.length > 0 && fraction.length <= 2
+      raw = fraction.length > 0 && (fraction.length <= 2 || (fraction.length === 3 && hasThreeMinorUnits))
         ? pieces.slice(0, -1).join("") + "." + fraction
         : pieces.join("");
     } else {
       const fraction = pieces[1] || "";
-      raw = fraction.length === 3
+      raw = fraction.length === 3 && !hasThreeMinorUnits
         ? pieces.join("")
         : pieces[0] + "." + fraction;
     }
@@ -297,7 +299,7 @@ function fromProductObject(obj: Dict): Dict {
     brand: cleanText(brand),
     category: cleanText(obj.category),
     image_url: cleanText(image),
-    price: parsePriceValue(price),
+    price: parsePriceValue(price, currency),
     currency: cleanText(currency),
   };
 }
@@ -503,10 +505,16 @@ function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict
   }
   // extractMeta/itemprops are attribute-order independent and cover both
   // Schema.org itemprop and Open Graph product-price metadata.
+  if (!fields.currency) {
+    fields.currency = itemprops.pricecurrency ||
+      meta["pricecurrency"] ||
+      meta["product:price:currency"] ||
+      meta["og:price:currency"] || "";
+  }
   const priceCandidate = itemprops.price || meta["price"] ||
     meta["product:price:amount"] || meta["og:price:amount"];
   if (fields.price == null && priceCandidate != null) {
-    const parsedPrice = parsePriceValue(priceCandidate);
+    const parsedPrice = parsePriceValue(priceCandidate, fields.currency);
     if (parsedPrice != null) {
       fields.price = parsedPrice;
       evidence.price = {
@@ -514,12 +522,6 @@ function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict
         confidence: 0.87,
       };
     }
-  }
-  if (!fields.currency) {
-    fields.currency = itemprops.pricecurrency ||
-      meta["pricecurrency"] ||
-      meta["product:price:currency"] ||
-      meta["og:price:currency"] || "";
   }
 
   // Keep the discovered URL only if it is absolute and safe to render as a link.
