@@ -79,9 +79,9 @@ Discovery is deterministic-first and does not spend Gemini tokens. It:
 - compares normalized product URL sets across categories to flag near-identical listings as duplicates, while keeping the original category;
 - queues product URLs only when a product URL or product-card pattern provides sufficient evidence.
 
-It uses public catalog adapters where a store exposes them: WooCommerce Store API, Shopify storefront collection JSON and VTEX public catalog search (collection filters and category-tree resolution). API results are still verified against the store domain and are fed into the same deduplicated product queue. It checks each site's robots.txt and records disallowed or HTTP 401/403 pages as blocked/ignored. It does not bypass CAPTCHA, authentication, robots restrictions or anti-bot controls. Pagination is capped at 50 pages per category as a safety bound. Category validation and duplicate comparison are deterministic and do not call Gemini.
+It uses public catalog adapters where a store exposes them: WooCommerce Store API, Shopify storefront collection JSON and VTEX public catalog search (collection filters and category-tree resolution; still awaiting a live API success on a store that permits those endpoints). API results are still verified against the store domain and are fed into the same deduplicated product queue. It checks each site's robots.txt and records disallowed or HTTP 401/403 pages as blocked/ignored. It does not bypass CAPTCHA, authentication, robots restrictions or anti-bot controls. Pagination is capped at 50 pages per category as a safety bound. Category validation and duplicate comparison are deterministic and do not call Gemini.
 
-VTEX category pages can resolve a category name through the public category tree and build the hierarchical `C:/.../` filter; collection pages use `H:<collectionId>`. This adapter is still being validated against different VTEX storefront configurations.
+VTEX category pages can resolve a category name through the public category tree and build the hierarchical `C:/.../` filter; collection pages use `H:<collectionId>`. The two VTEX stores tested so far disallow the corresponding API endpoints in `robots.txt`, so the worker records the restriction and does not mark VTEX API support as verified for them.
 
 The initial discovery queue is seeded from known `site_profiles` domains. Progress and decisions are available in `site_crawl_jobs`, `site_categories`, `site_category_pages` and `site_crawl_candidates`.
 
@@ -115,7 +115,7 @@ For the queue:
 }
 ```
 
-The enqueue API accepts at most 100 distinct URLs per request. The deterministic extraction worker runs three parallel batches of five URLs per minute by default. A single enrichment lane processes up to one AI job per minute, bounded by the daily Gemini token budget. Adjust batch sizes only after measuring site rate limits and Supabase usage.
+The enqueue API accepts at most 100 distinct URLs per request. The deterministic extraction worker runs three parallel workers with batches of five URLs per minute by default; each worker stages no more product candidates than it can claim in that cycle, under a 10,000 active-job high-water mark. A single enrichment lane processes up to one AI job per minute, bounded by the daily Gemini token budget. Adjust batch sizes only after measuring site rate limits and Supabase usage.
 
 ## Result shape
 
