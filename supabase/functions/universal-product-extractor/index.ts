@@ -654,7 +654,16 @@ async function saveExtraction(record: Dict, run: Dict): Promise<boolean> {
     headers: { "Prefer": "resolution=merge-duplicates,return=minimal" },
     body: JSON.stringify(record),
   });
-  if (!response.ok) throw new Error("persist_product_failed_" + response.status);
+  if (!response.ok) {
+    let detailCode = "unknown";
+    try {
+      const payload = await response.json();
+      if (typeof payload?.code === "string" && /^[0-9A-Z_]{3,20}$/i.test(payload.code)) {
+        detailCode = payload.code;
+      }
+    } catch { /* status remains sufficient when response body is not JSON */ }
+    throw new Error("persist_product_failed_" + response.status + "_" + detailCode);
+  }
   try {
     await dbFetch("product_extraction_runs", {
       method: "POST",
@@ -961,7 +970,10 @@ async function processQueue(batchSize: number, enrichmentBatchSize = 1): Promise
         });
       } catch { /* queue state remains the source of truth */ }
       const attempts=Number(job.attempts||1);
-      const nextStatus=attempts>=Number(job.max_attempts||5)?"failed":"pending";
+      // Access-denied and not-found responses are terminal; do not repeatedly
+      // hit stores that block scraping or product URLs that no longer exist.
+      const permanentHttpFailure=/^http_(401|403|404)(?:$|_)/i.test(code);
+      const nextStatus=(permanentHttpFailure||attempts>=Number(job.max_attempts||5))?"failed":"pending";
       const delayMinutes=Math.min(60,Math.pow(2,Math.max(0,attempts-1)));
       await dbFetch("product_extraction_queue?id=eq."+encodeURIComponent(job.id),{
         method:"PATCH",body:JSON.stringify({status:nextStatus,locked_at:null,last_error:code,
