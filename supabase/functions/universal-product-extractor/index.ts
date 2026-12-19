@@ -232,6 +232,27 @@ function validGtin(value: unknown): string {
   return ((10 - (sum % 10)) % 10) === check ? code : "";
 }
 
+
+function deriveUrlFallbackData(inputUrl: string): { name: string; ean: string } {
+  let url: URL;
+  try { url = validateUrl(inputUrl); } catch { return { name: "", ean: "" }; }
+  const pathCodes = [...url.pathname.matchAll(/(?:^|[^0-9])(\d{14}|\d{13}|\d{12}|\d{8})(?=$|[^0-9])/g)]
+    .map((match) => validGtin(match[1])).filter(Boolean);
+  const ean = pathCodes.at(-1) || "";
+  let segment = url.pathname.split("/").filter(Boolean).at(-1) || "";
+  try { segment = decodeURIComponent(segment); } catch { /* keep raw segment */ }
+  segment = segment.replace(/\.(?:html?|php|aspx?)$/i, "");
+  if (ean) segment = segment.replace(new RegExp("[-_]?" + ean + "$", "i"), "");
+  segment = segment.replace(/^\d{3,10}[-_]/, "").replace(/^[-_]+|[-_]+$/g, "");
+  const words = segment.split(/[-_]+/).filter(Boolean);
+  const meaningful = words.filter((word) => /[a-záéíóúñ]/i.test(word));
+  const genericOnly = /^(?:product|producto|productos|item|p|default|index)$/i.test(segment);
+  const name = meaningful.length >= 2 && !genericOnly
+    ? words.map((word) => /^\d/.test(word) ? word : word.charAt(0).toUpperCase() + word.slice(1)).join(" ").slice(0, 220)
+    : "";
+  return { name, ean };
+}
+
 function firstValue(obj: Dict, keys: string[], depth = 0): unknown {
   if (!obj || typeof obj !== "object" || depth > 7) return undefined;
   for (const key of keys) {
@@ -623,7 +644,29 @@ function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict
   const productRegion = productHeadingIndex >= 0
     ? html.slice(Math.max(0, productHeadingIndex - 3_000), productHeadingIndex + 35_000)
     : "";
+
   const productRegionText = productRegion ? visibleText(productRegion, 20_000) : "";
+
+  // WooCommerce and other storefronts may expose these only in visible product metadata.
+  // A SKU is accepted as a GTIN only when its GS1 check digit is valid.
+  if (productRegionText) {
+    if (!fields.ean) {
+      const skuOrBarcode = /(?:^|\s)(?:EAN(?:[-\s]?(?:8|12|13|14))?|GTIN(?:[-\s]?(?:8|12|13|14))?|SKU|c[oó]digo(?:\s+de\s+barras?)?)\s*[:#]\s*(\d{8}|\d{12}|\d{13}|\d{14})(?!\d)/i.exec(productRegionText);
+      const verifiedSkuGtin = validGtin(skuOrBarcode?.[1]);
+      if (verifiedSkuGtin) {
+        fields.ean = verifiedSkuGtin;
+        evidence.ean = { method: "visible_labelled_sku_gtin", confidence: 0.90 };
+      }
+    }
+    if (!fields.brand) {
+      const visibleBrand = /(?:^|\s)(?:marca|brand|fabricante|manufacturer|vendor)\s*:\s*(.{1,80}?)(?=\s+(?:(?:sku|ean|gtin|c[oó]digo(?:\s+de\s+barras?)?|categor[ií]as?|category|etiquetas?|tags?|modelo|descripci[oó]n|informaci[oó]n adicional)\s*:|open filters\b|barra lateral\b|mi cuenta\b|carrito\b|empresa\b|compra online\b|m[eé]todos de pago\b|redes sociales\b)|$)/i.exec(productRegionText);
+      const candidate = cleanText(visibleBrand?.[1]).replace(/[,:;|]+$/g, "").trim();
+      if (candidate && candidate.length <= 80 && !/^(?:no disponible|sin marca|ver m[aá]s)$/i.test(candidate)) {
+        fields.brand = candidate;
+        evidence.brand = { method: "visible_labelled_brand", confidence: 0.88 };
+      }
+    }
+  }
   const outOfStock = /\bSIN\s+STOCK\b|\bAGOTADO\b|\bNO\s+DISPONIBLE\b/i.test(productRegionText);
   const quoteRequired = !outOfStock && productRegion.length > 0 &&
     /\bconsultar\b/i.test(productRegionText);
@@ -875,6 +918,65 @@ async function saveExtraction(record: Dict, run: Dict): Promise<boolean> {
     });
   } catch { /* extraction data is already saved */ }
   return true;
+}
+
+
+async function persistUrlFallback(inputUrl: string, errorCode: string): Promise<boolean> {
+  const url = validateUrl(inputUrl);
+  const domain = url.hostname.toLowerCase().replace(/^www\./, "");
+  const fallback = deriveUrlFallbackData(url.toString());
+  if (!fallback.name && !fallback.ean) return false;
+  const existingResponse = await dbFetch(
+    "product_extractions?url=eq." + encodeURIComponent(url.toString()) + "&select=ean,name,status,evidence&limit=1"
+  );
+  if (!existingResponse.ok) throw new Error("url_fallback_read_" + existingResponse.status);
+  const existingRows = await existingResponse.json();
+  const now = new Date().toISOString();
+  if (Array.isArray(existingRows) && existingRows[0]) {
+    const existing = existingRows[0] as Dict;
+    const evidence = existing.evidence && typeof existing.evidence === "object" ? { ...existing.evidence } : {};
+    const patch: Dict = { evidence, updated_at: now };
+    let changed = false;
+    if (!existing.name && fallback.name) {
+      patch.name = fallback.name;
+      evidence.name = { method: "product_url_slug", confidence: 0.62 };
+      changed = true;
+    }
+    if (!existing.ean && fallback.ean) {
+      patch.ean = fallback.ean;
+      patch.ean_verified = true;
+      evidence.ean = { method: "product_url_gtin", confidence: 0.93 };
+      changed = true;
+    }
+    if (changed) {
+      evidence.page_fetch_failure = { method: errorCode, source: "url_only_fallback" };
+      patch.confidence = confidenceScore(evidence);
+      patch.status = existing.status === "complete" ? "complete" : "partial";
+      const update = await dbFetch("product_extractions?url=eq." + encodeURIComponent(url.toString()), {
+        method: "PATCH", body: JSON.stringify(patch),
+      });
+      if (!update.ok) throw new Error("url_fallback_update_" + update.status);
+    }
+    return changed;
+  }
+  const evidence: Dict = { page_fetch_failure: { method: errorCode, source: "url_only_fallback" } };
+  if (fallback.name) evidence.name = { method: "product_url_slug", confidence: 0.62 };
+  if (fallback.ean) evidence.ean = { method: "product_url_gtin", confidence: 0.93 };
+  const record = {
+    url: url.toString(), domain, platform: null,
+    ean: fallback.ean || null, ean_verified: Boolean(fallback.ean),
+    name: fallback.name || null, brand: null, category: null, subcategory: null,
+    image_url: null, price: null, price_observed_at: null,
+    price_observation_status: "missing", currency: null, status: "partial",
+    confidence: confidenceScore(evidence), evidence, ai_used: false, ai_model: null,
+    ai_input_tokens: 0, ai_output_tokens: 0, last_error: errorCode,
+    fetched_at: now, updated_at: now,
+  };
+  const run = {
+    url: url.toString(), domain, status: "partial", platform: null, ai_used: false,
+    ai_input_tokens: 0, ai_output_tokens: 0, duration_ms: 0, error_code: errorCode,
+  };
+  return await saveExtraction(record, run);
 }
 
 async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcerpt = false): Promise<Dict> {
@@ -1171,6 +1273,8 @@ async function processQueue(batchSize: number, enrichmentBatchSize = 1): Promise
         diagnostics:data.diagnostics||{}});
     } catch (error) {
       const code = error instanceof Error ? error.message.slice(0,120) : "unknown_error";
+      // Persist only product identifiers/name explicitly encoded in the URL when fetching fails.
+      try { await persistUrlFallback(job.url, code); } catch { /* preserve the worker retry path */ }
       let failedDomain = "";
       try { failedDomain = new URL(job.url).hostname.toLowerCase().replace(/^www\\./, ""); } catch { /* invalid URL already logged below */ }
       try {
