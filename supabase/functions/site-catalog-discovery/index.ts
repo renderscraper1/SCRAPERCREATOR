@@ -695,7 +695,7 @@ async function discoverSitemap(home: URL, domain: string): Promise<{products:num
       } else if (isLikelyProduct(url,"")) {
         productLinks.push({url,title:"",hints:""});
       } else if (getBrandFacetKeys(url).length > 0) {
-        candidateRows.push(candidateRow(domain,url,label,sitemapUrl.toString(),"facet","rejected",0,
+        candidateRows.push(candidateRow(domain,url,label,sitemapUrl.toString(),"category","rejected",0,
           "filtered_brand_facet",{source:"sitemap",brand_filter_keys:getBrandFacetKeys(url)}));
       } else if (categoryPathHint(url) && !isUtility(url) && categoryRows.length < 120) {
         categoryRows.push(categoryPageRow(domain,url,sitemapUrl.toString()));
@@ -753,7 +753,7 @@ async function processHome(job: Dict): Promise<Dict> {
       }
       const brandFilterKeys = getBrandFacetKeys(link.url);
       if (brandFilterKeys.length) {
-        candidateRows.push(candidateRow(domain,link.url,link.title,page.url.toString(),"facet","rejected",0,
+        candidateRows.push(candidateRow(domain,link.url,link.title,page.url.toString(),"category","rejected",0,
           "filtered_brand_facet",{brand_filter_keys:brandFilterKeys}));
         continue;
       }
@@ -876,7 +876,7 @@ async function processCategoryPage(pageJob: Dict): Promise<Dict> {
           updated_at:new Date().toISOString()}),
       });
       await saveCandidate(domain,url,String(pageJob.category_url||""),pageJob.discovered_from||"category_queue",
-        "facet","rejected",0,"filtered_brand_facet",{brand_filter_keys:brandFilterKeys});
+        "category","rejected",0,"filtered_brand_facet",{brand_filter_keys:brandFilterKeys});
       return {domain,url:url.toString(),status:"ignored",reason:"filtered_brand_facet",
         brand_filter_keys:brandFilterKeys};
     }
