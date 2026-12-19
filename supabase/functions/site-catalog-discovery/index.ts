@@ -102,7 +102,7 @@ function productFingerprintUrl(input: URL | string): string {
   // product detail page, not a different product listing.
   const variantKeys = new Set([
     "seller", "skuid", "sku_id", "sc", "affiliateid", "affiliate_id",
-    "variant", "variant_id", "store", "store_id",
+    "variant", "variant_id", "store", "store_id", "entry_category_id", "entry_path",
   ]);
   for (const key of [...url.searchParams.keys()]) {
     if (variantKeys.has(key.toLowerCase())) url.searchParams.delete(key);
