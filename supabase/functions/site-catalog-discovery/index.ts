@@ -122,7 +122,7 @@ function isPromo(url: URL, title: string): boolean {
   return /(^|[\s/])(navidad|christmas|promociones?|promos?|ofertas?|rebajas|liquidaci[oó]n|outlet|cyber(?:monday)?|black friday|hot sale|temporada|regalos?|gift cards?|sale|landing|banners?|folletos?)(?=$|[\s/])/i.test(value);
 }
 function isUtility(url: URL): boolean {
-  return /(^|\/)(carrito|cart|checkout|login|logout|account|cuenta|contacto?|blog|search|buscar|faq|ayuda|politicas?|envios?|devoluciones?|wishlist|favoritos|marcas?|brands?|institucional|nosotros|about|company|preguntas-frecuentes|como-comprar|formas-de-entrega|formas-de-pago|sucursales|terminos|privacidad|legales)(\/|$)/i.test(url.pathname);
+  return /(^|\/)(carrito|cart|checkout|login|logout|account|cuenta|contacto?|blog|search|buscar|faq|ayuda|politicas?|envios?|devoluciones?|wishlist|favoritos|marcas?|brands?|medios?-pago|medios?-de-pago|metodos?-de-pago|pagos?|institucional|nosotros|about|company|preguntas-frecuentes|como-comprar|formas-de-entrega|formas-de-pago|sucursales|terminos|privacidad|legales)(\/|$)/i.test(url.pathname);
 }
 function pathDepth(url: URL): number { return url.pathname.split("/").filter(Boolean).length; }
 function categoryPathHint(url: URL): boolean {
@@ -356,8 +356,12 @@ function categoryPageRow(domain: string, url: URL, source: string): Dict {
 }
 async function saveCandidate(domain: string, url: URL, title: string, source: string,
   type: string, status: string, score: number, reason: string, evidence: Dict = {}): Promise<void> {
-  await insertRows("site_crawl_candidates",[candidateRow(domain,url,title,source,type,status,score,reason,evidence)],
-    "domain,normalized_url");
+  const row = candidateRow(domain,url,title,source,type,status,score,reason,evidence);
+  const response = await dbFetch("site_crawl_candidates?on_conflict=domain,normalized_url",{
+    method:"POST",headers:{"Prefer":"resolution=merge-duplicates,return=minimal"},
+    body:JSON.stringify([row]),
+  });
+  if (!response.ok) throw new Error("candidate_upsert_"+response.status);
 }
 async function addCategoryPage(domain: string, url: URL, title: string, source: string): Promise<void> {
   await insertRows("site_category_pages",[categoryPageRow(domain,url,source)],"domain,normalized_url");
@@ -493,16 +497,45 @@ async function processHome(job: Dict): Promise<Dict> {
     return {domain,status:blocked?"blocked":terminal?"failed":"pending",error:reason};
   }
 }
+function productUrlKeys(products: Anchor[]): string[] {
+  return [...new Set(products.map((item)=>normalizeUrl(item.url)))].slice(0,80);
+}
+async function findDuplicateCategory(domain: string, canonical: string, keys: string[]): Promise<Dict|null> {
+  if (keys.length < 6) return null;
+  const rows = await dbRows("site_categories?domain=eq."+encodeURIComponent(domain)+
+    "&select=id,canonical_url,name,signals&limit=250");
+  const candidateSet = new Set(keys);
+  for (const row of rows) {
+    if (String(row.canonical_url) === canonical) continue;
+    const known = Array.isArray(row.signals?.product_url_keys) ? row.signals.product_url_keys.map(String) : [];
+    if (known.length < 6) continue;
+    const knownSet = new Set(known);
+    let overlap = 0;
+    for (const key of candidateSet) if (knownSet.has(key)) overlap++;
+    const containment = overlap / Math.min(candidateSet.size,knownSet.size);
+    const jaccard = overlap / (candidateSet.size+knownSet.size-overlap);
+    if (containment >= 0.92 && jaccard >= 0.80) {
+      return { ...row, overlap, containment, jaccard };
+    }
+  }
+  return null;
+}
 async function saveCategory(domain: string, canonical: string, name: string, score: number, signals: Dict): Promise<string> {
   const existing = await dbRows("site_categories?domain=eq."+encodeURIComponent(domain)+
-    "&canonical_url=eq."+encodeURIComponent(canonical)+"&select=id,pages_seen,product_urls_discovered&limit=1");
+    "&canonical_url=eq."+encodeURIComponent(canonical)+"&select=id,pages_seen,product_urls_discovered,signals&limit=1");
   const now = new Date().toISOString();
   if (existing.length) {
     const row = existing[0];
+    const oldSignals = row.signals && typeof row.signals === "object" ? row.signals : {};
+    const productKeys = [...new Set([
+      ...(Array.isArray(oldSignals.product_url_keys)?oldSignals.product_url_keys:[]),
+      ...(Array.isArray(signals.product_url_keys)?signals.product_url_keys:[]),
+    ])].slice(0,120);
+    const mergedSignals = { ...oldSignals, ...signals, product_url_keys:productKeys };
     await dbFetch("site_categories?id=eq."+encodeURIComponent(row.id),{
       method:"PATCH",body:JSON.stringify({name:name||"Categoría",pages_seen:Number(row.pages_seen||0)+1,
         product_urls_discovered:Number(row.product_urls_discovered||0)+Number(signals.product_links||0),
-        confidence:score,signals,last_crawled_at:now,updated_at:now}),
+        confidence:score,signals:mergedSignals,last_crawled_at:now,updated_at:now}),
     });
     return String(row.id);
   }
@@ -533,12 +566,22 @@ async function processCategoryPage(pageJob: Dict): Promise<Dict> {
     }
     const page = await fetchPage(url,domain);
     const title = pageTitle(page.html) || String(pageJob.category_url).split("/").filter(Boolean).at(-1) || "";
+    if (isUtility(page.url)) {
+      await dbFetch("site_category_pages?id=eq."+encodeURIComponent(pageJob.id),{
+        method:"PATCH",body:JSON.stringify({status:"ignored",locked_at:null,last_error:"utility_or_non_catalog_page",
+          updated_at:new Date().toISOString()}),
+      });
+      await saveCandidate(domain,page.url,title,pageJob.discovered_from||"category_queue","utility","rejected",0,
+        "utility_or_non_catalog_page");
+      return {domain,url:page.url.toString(),status:"ignored",reason:"utility_or_non_catalog_page"};
+    }
     if (isPromo(page.url,title)) {
       await dbFetch("site_category_pages?id=eq."+encodeURIComponent(pageJob.id),{
         method:"PATCH",body:JSON.stringify({status:"ignored",locked_at:null,last_error:"seasonal_or_promotional",
           updated_at:new Date().toISOString()}),
       });
-      await saveCandidate(domain,page.url,title,pageJob.discovered_from||"category_queue","promo","rejected",0,"seasonal_or_promotional");
+      await saveCandidate(domain,page.url,title,pageJob.discovered_from||"category_queue","promo","rejected",0,
+        "seasonal_or_promotional");
       return {domain,url:page.url.toString(),status:"ignored",reason:"seasonal_or_promotional"};
     }
     const list = anchors(page.html,page.url,domain);
@@ -567,9 +610,24 @@ async function processCategoryPage(pageJob: Dict): Promise<Dict> {
         product_links:products.length,score};
     }
     const normalizedName = humanize(title);
+    const keys = productUrlKeys(products);
+    const duplicate = await findDuplicateCategory(domain,root,keys);
+    if (duplicate) {
+      await dbFetch("site_category_pages?id=eq."+encodeURIComponent(pageJob.id),{
+        method:"PATCH",body:JSON.stringify({status:"ignored",category_id:duplicate.id,locked_at:null,
+          last_error:"duplicate_category",updated_at:new Date().toISOString()}),
+      });
+      await saveCandidate(domain,page.url,title,pageJob.discovered_from||"category_queue","category","duplicate",
+        Math.min(1,score/8),"duplicate_product_listing",{
+          duplicate_of:duplicate.canonical_url,duplicate_name:duplicate.name,
+          product_overlap:duplicate.overlap,jaccard:duplicate.jaccard,product_links:products.length,
+        });
+      return {domain,url:page.url.toString(),status:"duplicate",duplicate_of:duplicate.canonical_url,
+        category:duplicate.name,product_overlap:duplicate.overlap};
+    }
     const categoryId = await saveCategory(domain,root,normalizedName,Math.min(1,score/8),{
-      product_links:products.length,pagination_method:pagination.method,category_path_hint:pathHint,
-      breadcrumb_count:crumbCount,product_card_markup:cardMarkup,
+      product_links:products.length,product_url_keys:keys,pagination_method:pagination.method,
+      category_path_hint:pathHint,breadcrumb_count:crumbCount,product_card_markup:cardMarkup,
     });
     const productCount = await enqueueProducts(domain,products,page.url.toString());
     await saveCandidate(domain,page.url,title,pageJob.discovered_from||"category_queue","category","accepted",
