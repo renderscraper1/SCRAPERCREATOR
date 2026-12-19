@@ -96,6 +96,25 @@ function normalizeUrl(input: URL): string {
   url.searchParams.sort();
   return url.toString();
 }
+function productFingerprintUrl(input: URL | string): string {
+  const url = new URL(input instanceof URL ? input.toString() : input);
+  // Seller/SKU/variant parameters often identify an offer or variant of the same
+  // product detail page, not a different product listing.
+  const variantKeys = new Set([
+    "seller", "skuid", "sku_id", "sc", "affiliateid", "affiliate_id",
+    "variant", "variant_id", "store", "store_id",
+  ]);
+  for (const key of [...url.searchParams.keys()]) {
+    if (variantKeys.has(key.toLowerCase())) url.searchParams.delete(key);
+  }
+  return normalizeUrl(url);
+}
+function normalizeProductFingerprint(value: unknown): string {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  try { return productFingerprintUrl(new URL(raw)); }
+  catch { return raw; }
+}
 function pageNumber(url: URL): number {
   const path = url.pathname.match(/\/(?:page|pagina|p)\/(\d+)(?:\/|$)/i);
   if (path) return Number(path[1]);
@@ -722,18 +741,19 @@ async function processHome(job: Dict): Promise<Dict> {
   }
 }
 function productUrlKeys(products: Anchor[]): string[] {
-  return [...new Set(products.map((item)=>normalizeUrl(item.url)))].slice(0,80);
+  return [...new Set(products.map((item)=>productFingerprintUrl(item.url)))].slice(0,80);
 }
 async function findDuplicateCategory(domain: string, canonical: string, keys: string[]): Promise<Dict|null> {
   if (keys.length < 6) return null;
   const rows = await dbRows("site_categories?domain=eq."+encodeURIComponent(domain)+
     "&select=id,canonical_url,name,signals&limit=250");
-  const candidateSet = new Set(keys);
+  const candidateSet = new Set(keys.map(normalizeProductFingerprint).filter(Boolean));
   for (const row of rows) {
     if (String(row.canonical_url) === canonical) continue;
-    const known = Array.isArray(row.signals?.product_url_keys) ? row.signals.product_url_keys.map(String) : [];
-    if (known.length < 6) continue;
-    const knownSet = new Set(known);
+    const stored = Array.isArray(row.signals?.product_url_keys) ? row.signals.product_url_keys : [];
+    // Normalize old signatures too, so existing stores benefit without recrawling.
+    const knownSet = new Set(stored.map(normalizeProductFingerprint).filter(Boolean));
+    if (candidateSet.size < 6 || knownSet.size < 6) continue;
     let overlap = 0;
     for (const key of candidateSet) if (knownSet.has(key)) overlap++;
     const containment = overlap / Math.min(candidateSet.size,knownSet.size);
@@ -754,8 +774,10 @@ async function saveCategory(domain: string, canonical: string, name: string, sco
     const productKeys = [...new Set([
       ...(Array.isArray(oldSignals.product_url_keys)?oldSignals.product_url_keys:[]),
       ...(Array.isArray(signals.product_url_keys)?signals.product_url_keys:[]),
-    ])].slice(0,120);
-    const mergedSignals = { ...oldSignals, ...signals, product_url_keys:productKeys };
+    ].map(normalizeProductFingerprint).filter(Boolean))].slice(0,120);
+    const mergedSignals = { ...oldSignals, ...signals, product_url_keys:productKeys,
+      product_url_keys_version:2,
+      product_url_fingerprint:"product_path_without_seller_sku_variant_parameters" };
     await dbFetch("site_categories?id=eq."+encodeURIComponent(row.id),{
       method:"PATCH",body:JSON.stringify({name:name||"Categoría",pages_seen:Number(row.pages_seen||0)+1,
         product_urls_discovered:Number(row.product_urls_discovered||0)+Number(signals.product_links||0),
