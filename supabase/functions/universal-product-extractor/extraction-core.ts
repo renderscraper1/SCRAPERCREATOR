@@ -1,0 +1,680 @@
+// Pure deterministic extraction helpers shared by the Supabase Edge Function and regression tests.
+// Network access, persistence, queue handling and AI orchestration remain in index.ts.
+type Dict = Record<string, any>;
+const MAX_AI_CHARS = 7_000;
+
+function isPrivateIPv4(host: string): boolean {
+  const parts = host.split(".").map(Number);
+  if (parts.length !== 4 || parts.some((x) => !Number.isInteger(x) || x < 0 || x > 255)) return false;
+  const a = parts[0], b = parts[1];
+  return a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) ||
+    (a === 198 && (b === 18 || b === 19));
+}
+
+export function validateUrl(input: string, base?: URL): URL {
+  let url: URL;
+  try { url = base ? new URL(input, base) : new URL(input); }
+  catch { throw new Error("invalid_url"); }
+  if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("unsupported_protocol");
+  if (url.username || url.password) throw new Error("url_credentials_not_allowed");
+  if (url.port && url.port !== "80" && url.port !== "443") throw new Error("nonstandard_port_not_allowed");
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host || host === "localhost" || host.endsWith(".localhost") ||
+      host.endsWith(".local") || host.endsWith(".internal") ||
+      host.endsWith(".test") || host.endsWith(".invalid") ||
+      host === "metadata.google.internal" || host === "169.254.169.254") {
+    throw new Error("private_host_not_allowed");
+  }
+  if (host.includes(":")) throw new Error("ipv6_literal_not_allowed");
+  if (isPrivateIPv4(host)) throw new Error("private_host_not_allowed");
+  url.hash = "";
+  return url;
+}
+
+export function decodeEntities(value: string): string {
+  return value
+    .replace(/&nbsp;|&#160;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&#x([0-9a-f]+);/gi, (_m, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(parseInt(n, 10)));
+}
+
+export function cleanText(value: unknown): string {
+  if (value == null) return "";
+  if (typeof value === "object") {
+    const obj = value as Dict;
+    return cleanText(obj.name || obj.value || obj.text || obj.url || obj.contentUrl || obj["@id"] || "");
+  }
+  return decodeEntities(String(value).replace(/<[^>]*>/g, " "))
+    .replace(/\s+/g, " ").trim().slice(0, 500);
+}
+
+// Parse only structured price values. Locale separators are normalized, while
+// ambiguous ranges are rejected rather than turned into a fabricated amount.
+export function parsePriceValue(value: unknown, currency?: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (value == null) return null;
+  if (typeof value === "object") {
+    const objectValue = value as Dict;
+    const nestedValue = firstValue(objectValue, [
+      "amount", "value", "price", "currentPrice", "finalPrice",
+      "priceAmount", "price_amount",
+    ]);
+    const nestedCurrency = currency || firstValue(objectValue, [
+      "priceCurrency", "currencyCode", "currency",
+    ]);
+    if (nestedValue == null || typeof nestedValue === "object") return null;
+    return parsePriceValue(nestedValue, nestedCurrency);
+  }
+  const source = String(value).trim().replace(/\u00a0/g, " ");
+  if (/[–—]|\bto\b/i.test(source) || /\d\s*-\s*\d/.test(source)) return null;
+  let raw = source.replace(/[^\d,.\-]/g, "");
+  if (!/\d/.test(raw)) return null;
+
+  const comma = raw.lastIndexOf(",");
+  const dot = raw.lastIndexOf(".");
+  const threeDecimalCurrencies = new Set(["BHD","IQD","JOD","KWD","LYD","OMR","TND"]);
+  const hasThreeMinorUnits = threeDecimalCurrencies.has(String(currency || "").toUpperCase());
+  if (comma >= 0 && dot >= 0) {
+    raw = comma > dot ? raw.replace(/\./g, "").replace(",", ".") : raw.replace(/,/g, "");
+  } else if (comma >= 0 || dot >= 0) {
+    const separator = comma >= 0 ? "," : ".";
+    const pieces = raw.split(separator);
+    if (pieces.length > 2) {
+      const fraction = pieces[pieces.length - 1];
+      raw = fraction.length > 0 && (fraction.length <= 2 || (fraction.length === 3 && hasThreeMinorUnits))
+        ? pieces.slice(0, -1).join("") + "." + fraction
+        : pieces.join("");
+    } else {
+      const fraction = pieces[1] || "";
+      raw = fraction.length === 3 && !hasThreeMinorUnits
+        ? pieces.join("")
+        : pieces[0] + "." + fraction;
+    }
+  }
+
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function attrs(tag: string): Dict {
+  const out: Dict = {};
+  const re = /([a-zA-Z_:][a-zA-Z0-9_:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(tag))) out[match[1].toLowerCase()] = decodeEntities(match[2] ?? match[3] ?? match[4] ?? "");
+  return out;
+}
+
+export function validGtin(value: unknown): string {
+  const code = String(value ?? "").replace(/\D/g, "");
+  if (!/^(?:\d{8}|\d{12}|\d{13}|\d{14})$/.test(code)) return "";
+  const check = Number(code.at(-1));
+  let sum = 0, weight = 3;
+  for (let i = code.length - 2; i >= 0; i--) {
+    sum += Number(code[i]) * weight;
+    weight = weight === 3 ? 1 : 3;
+  }
+  return ((10 - (sum % 10)) % 10) === check ? code : "";
+}
+
+
+export function deriveUrlFallbackData(inputUrl: string): { name: string; ean: string } {
+  let url: URL;
+  try { url = validateUrl(inputUrl); } catch { return { name: "", ean: "" }; }
+  const pathCodes = [...url.pathname.matchAll(/(?:^|[^0-9])(\d{14}|\d{13}|\d{12}|\d{8})(?=$|[^0-9])/g)]
+    .map((match) => validGtin(match[1])).filter(Boolean);
+  const ean = pathCodes.at(-1) || "";
+  let segment = url.pathname.split("/").filter(Boolean).at(-1) || "";
+  try { segment = decodeURIComponent(segment); } catch { /* keep raw segment */ }
+  segment = segment.replace(/\.(?:html?|php|aspx?)$/i, "");
+  if (ean) segment = segment.replace(new RegExp("[-_]?" + ean + "$", "i"), "");
+  segment = segment.replace(/^\d{3,10}[-_]/, "").replace(/^[-_]+|[-_]+$/g, "");
+  const words = segment.split(/[-_]+/).filter(Boolean);
+  const meaningful = words.filter((word) => /[a-záéíóúñ]/i.test(word));
+  const genericOnly = /^(?:product|producto|productos|item|p|default|index)$/i.test(segment);
+  const name = meaningful.length >= 2 && !genericOnly
+    ? words.map((word) => /^\d/.test(word) ? word : word.charAt(0).toUpperCase() + word.slice(1)).join(" ").slice(0, 220)
+    : "";
+  return { name, ean };
+}
+
+export function firstValue(obj: Dict, keys: string[], depth = 0): unknown {
+  if (!obj || typeof obj !== "object" || depth > 7) return undefined;
+  for (const key of keys) {
+    if (Object.prototype.hasOwnProperty.call(obj, key) && obj[key] != null &&
+        (typeof obj[key] !== "object" || Array.isArray(obj[key]))) return obj[key];
+  }
+  for (const value of Object.values(obj)) {
+    if (value && typeof value === "object") {
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          const found = firstValue(item, keys, depth + 1);
+          if (found != null) return found;
+        }
+      } else {
+        const found = firstValue(value, keys, depth + 1);
+        if (found != null) return found;
+      }
+    }
+  }
+  return undefined;
+}
+
+export function firstStructuredValue(obj: unknown, keys: string[], depth = 0): unknown {
+  if (!obj || typeof obj !== "object" || depth > 8) return undefined;
+  if (Array.isArray(obj)) {
+    for (const item of obj) {
+      const found = firstStructuredValue(item, keys, depth + 1);
+      if (found != null) return found;
+    }
+    return undefined;
+  }
+  const record = obj as Dict;
+  for (const key of keys) {
+    if (Object.prototype.hasOwnProperty.call(record, key) && record[key] != null) {
+      return record[key];
+    }
+  }
+  for (const child of Object.values(record)) {
+    if (child && typeof child === "object") {
+      const found = firstStructuredValue(child, keys, depth + 1);
+      if (found != null) return found;
+    }
+  }
+  return undefined;
+}
+
+export function walk(value: unknown, visit: (obj: Dict) => void, depth = 0, budget = { n: 0 }) {
+  if (!value || typeof value !== "object" || depth > 13 || budget.n > 45_000) return;
+  budget.n++;
+  if (Array.isArray(value)) {
+    for (const item of value) walk(item, visit, depth + 1, budget);
+    return;
+  }
+  const obj = value as Dict;
+  visit(obj);
+  for (const child of Object.values(obj)) walk(child, visit, depth + 1, budget);
+}
+
+export function productType(obj: Dict): boolean {
+  const types = Array.isArray(obj["@type"]) ? obj["@type"] : [obj["@type"]];
+  return types.some((x) => /^(Product|ProductModel)$/i.test(String(x || "").split("/").pop()));
+}
+
+export function parseScripts(html: string): { jsonLd: unknown[]; states: unknown[]; scriptText: string } {
+  const jsonLd: unknown[] = [], states: unknown[] = [];
+  const scriptChunks: string[] = [];
+  const re = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(html))) {
+    const at = attrs(match[1]);
+    const body = match[2];
+    const type = String(at.type || "").toLowerCase();
+    const id = String(at.id || "").toLowerCase();
+    if (body.length > 1_000_000) continue;
+    if (/ean|gtin|barcode|product/i.test(body.slice(0, 4000))) scriptChunks.push(body.slice(0, 250_000));
+    if (type.includes("ld+json") || /application\/ld\+json/i.test(match[1])) {
+      try { jsonLd.push(JSON.parse(body.trim())); } catch { /* malformed JSON-LD is ignored */ }
+    } else if (type.includes("application/json") || /__next_data__|__nuxt__|product|initial-state|preloaded-state|apollo/i.test(id)) {
+      try { states.push(JSON.parse(body.trim())); } catch { /* non-JSON script ignored */ }
+    }
+  }
+  return { jsonLd, states, scriptText: scriptChunks.join("\n") };
+}
+
+export function fromProductObject(obj: Dict): Dict {
+  const offer = obj.offers || obj.offer || obj.priceSpecification || obj.price_specification || {};
+  const image = Array.isArray(obj.image) ? obj.image[0] : obj.image;
+  const brand = obj.brand || obj.manufacturer || obj.vendor;
+  const identifiers = Array.isArray(obj.identifier) ? obj.identifier : [obj.identifier];
+  let identifier = "";
+  for (const item of identifiers) {
+    if (item && typeof item === "object" &&
+        /gtin|ean|barcode/i.test(String(item.propertyID || item.name || ""))) {
+      identifier = cleanText((item as Dict).value);
+      break;
+    }
+  }
+  const ean = validGtin(firstValue(obj, ["gtin13","gtin12","gtin14","gtin8","ean13","ean","barcode","bar_code"]) || identifier);
+  const priceKeys = [
+    "price", "priceAmount", "price_amount", "finalPrice", "final_price",
+    "currentPrice", "current_price", "salePrice", "sellingPrice",
+    "lowPrice", "unitPrice", "unit_price", "regularPrice", "regular_price",
+    "priceValue", "price_value",
+  ];
+  const price = firstStructuredValue(offer, priceKeys) ?? firstStructuredValue(obj, priceKeys);
+  const currency = firstValue(offer, ["priceCurrency","currencyCode","currency"]) ??
+    firstValue(obj, ["priceCurrency","currencyCode","currency"]);
+  return {
+    ean,
+    name: cleanText(obj.name || obj.productName || obj.product_name || obj.title),
+    brand: cleanText(brand),
+    category: cleanText(obj.category || obj.productType || obj.product_type),
+    image_url: cleanText(image),
+    price: parsePriceValue(price, currency),
+    currency: cleanText(currency),
+  };
+}
+
+export function extractMeta(html: string): Dict {
+  const meta: Dict = {};
+  const re = /<(?:meta|link)\b[^>]*>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(html))) {
+    const a = attrs(match[0]);
+    const key = String(a.property || a.name || a.itemprop || a.rel || "").toLowerCase();
+    const value = a.content || a.href || a.value || "";
+    if (key && value) meta[key] = decodeEntities(value).trim();
+  }
+  return meta;
+}
+
+export function extractItemprops(html: string): Dict {
+  const out: Dict = {};
+  const re = /<(meta|span|div|link|data|input)\b([^>]*?)>(?:([\s\S]*?)<\/\1\s*>)?/gi;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(html))) {
+    const a = attrs(match[2] || "");
+    const key = String(a.itemprop || "").toLowerCase();
+    if (!key) continue;
+    const value = a.content || a.value || a.href || cleanText(match[3] || "");
+    if (value) out[key] = value;
+  }
+  return out;
+}
+
+export function breadcrumbPath(value: unknown, pageUrl?: URL, productName = ""): string[] {
+  const found: Array<{ name: string; itemUrl: string }> = [];
+  walk(value, (obj) => {
+    if (!String(obj["@type"] || "").endsWith("ListItem")) return;
+    const item = obj.item;
+    const name = cleanText(obj.name || (item && typeof item === "object" ? item.name : ""));
+    const itemUrl = typeof item === "string" ? item :
+      cleanText(item && typeof item === "object" ? (item["@id"] || item.url || item["@id"]?.["@id"]) : "");
+    if (name && !found.some((entry) => entry.name === name && entry.itemUrl === itemUrl)) {
+      found.push({ name, itemUrl });
+    }
+  });
+
+  const normalizeLabel = (value: string) => value.normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/gi, " ").trim().toLowerCase();
+  const normalizeUrl = (value: string): string => {
+    try {
+      const url = new URL(value, pageUrl);
+      url.hash = "";
+      url.search = "";
+      url.hostname = url.hostname.toLowerCase().replace(/^www\./, "");
+      url.pathname = url.pathname.replace(/\/+$/, "") || "/";
+      return url.origin + url.pathname;
+    } catch { return ""; }
+  };
+
+  // Product detail pages often append the product itself as the final
+  // BreadcrumbList item. Remove that node instead of treating its title as a
+  // subcategory. URL comparison is preferred; normalized title is fallback.
+  if (found.length) {
+    const last = found[found.length - 1];
+    const lastUrl = last.itemUrl ? normalizeUrl(last.itemUrl) : "";
+    const currentUrl = pageUrl ? normalizeUrl(pageUrl.toString()) : "";
+    const normalizedProduct = normalizeLabel(productName);
+    const normalizedLast = normalizeLabel(last.name);
+    const sameProductTitle = normalizedProduct && normalizedLast &&
+      (normalizedLast === normalizedProduct ||
+       normalizedLast.startsWith(normalizedProduct + " ") ||
+       normalizedProduct.startsWith(normalizedLast + " "));
+    if ((lastUrl && currentUrl && lastUrl === currentUrl) || sameProductTitle) found.pop();
+  }
+
+  const ignored = /^(home|inicio|principal|portada|productos?|products?|product detail|detalle de producto|ficha de producto)$/i;
+  const result: string[] = [];
+  for (const entry of found) {
+    const label = entry.name.trim();
+    if (!label || ignored.test(label) || result.some((x) => normalizeLabel(x) === normalizeLabel(label))) continue;
+    result.push(label);
+  }
+  return result;
+}
+
+export function splitCategory(value: string): { category: string; subcategory: string } {
+  const parts = value.split(/\s*(?:>|\/|\|»)\s*/).map((x) => x.trim()).filter(Boolean);
+  if (parts.length >= 2) return { category: parts.at(-2) || "", subcategory: parts.at(-1) || "" };
+  return { category: parts[0] || "", subcategory: "" };
+}
+
+export function detectPlatform(html: string, headers: Headers, profilePlatform?: string): string {
+  const source = html.slice(0, 1_500_000).toLowerCase();
+  const server = (headers.get("server") || "").toLowerCase();
+  if (/cdn\.shopify\.com|shopify-section|shopify\.theme|myshopify\.com/.test(source)) return "Shopify";
+  if (/woocommerce|wc-ajax|wp-content\/plugins\/woocommerce/.test(source)) return "WooCommerce";
+  if (/prestashop|prestashop_static|ps_shoppingcart/.test(source)) return "PrestaShop";
+  if (/magento|mage\/|data-mage-init|catalog_product_view/.test(source)) return "Magento";
+  if (/vtex|vtexassets|vtex\.com\.br|__state__|productclusterid/.test(source)) return "VTEX";
+  if (/tiendanube|nuvemshop|dcdn\.com|tiendanube\.com/.test(source)) return "Tienda Nube";
+  if (/__next_data__|next\/static|nextjs/.test(source)) return "Next.js / React";
+  if (/__nuxt__|nuxt\/|data-n-head/.test(source)) return "Nuxt / Vue";
+  if (/bigcommerce|cdn11\.bigcommerce/.test(source)) return "BigCommerce";
+  if (/opencart|catalog\/view\/theme/.test(source)) return "OpenCart";
+  if (profilePlatform) return profilePlatform;
+  if (/cloudflare|nginx|apache/.test(server)) return "A medida / Otro";
+  return "A medida / Otro";
+}
+
+export function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict; platformHints: Dict } {
+  const { jsonLd, states, scriptText } = parseScripts(html);
+  const meta = extractMeta(html);
+  const itemprops = extractItemprops(html);
+  const products: Dict[] = [];
+  const allJson = [...jsonLd, ...states];
+
+  for (const root of jsonLd) {
+    walk(root, (obj) => { if (productType(obj)) products.push(obj); });
+  }
+  for (const root of states) {
+    walk(root, (obj) => {
+      const hasName = Boolean(obj.name || obj.productName || obj.product_name || obj.title);
+      const identifier = firstValue(obj, [
+        "gtin13","gtin12","gtin14","gtin8","ean13","ean","barcode","bar_code",
+        "sku","productId","productID","product_id","productCode",
+      ]);
+      const priceSignal = firstStructuredValue(obj, [
+        "price","priceAmount","price_amount","finalPrice","final_price",
+        "currentPrice","current_price","salePrice","sellingPrice","lowPrice",
+        "unitPrice","unit_price","regularPrice","regular_price",
+      ]);
+      const offerSignal = Boolean(obj.offers || obj.offer || obj.priceSpecification || obj.price_specification);
+      const variantSignal = Boolean(obj.variants || obj.productVariants || obj.product_variants);
+      // Embedded product states frequently omit GTIN. Accept them only when a
+      // product name is accompanied by pricing, an offer, a SKU/product ID,
+      // or an explicit variant collection; never scrape generic page text.
+      if (hasName && (identifier || priceSignal != null || offerSignal || variantSignal)) {
+        products.push(obj);
+      }
+    });
+  }
+
+  const fields: Dict = {
+    ean: "", name: "", brand: "", category: "", subcategory: "",
+    image_url: "", price: null, currency: "",
+  };
+  const evidence: Dict = {};
+  for (const product of products) {
+    const mapped = fromProductObject(product);
+    for (const key of ["ean","name","brand","category","image_url","price","currency"]) {
+      if ((fields[key] == null || fields[key] === "") && mapped[key] != null && mapped[key] !== "") {
+        fields[key] = mapped[key];
+        evidence[key] = { method: "json_ld_or_embedded_product", confidence: 0.98 };
+      }
+    }
+    if (fields.category && !fields.subcategory) {
+      const split = splitCategory(fields.category);
+      fields.category = split.category;
+      fields.subcategory = split.subcategory;
+    }
+  }
+
+  const metaEanKeys = ["product:gtin13","product:gtin","product:ean","gtin13","gtin","ean","barcode","itemprop:gtin13","itemprop:gtin8","itemprop:gtin12","itemprop:gtin14"];
+  for (const key of metaEanKeys) {
+    const ean = validGtin(meta[key] || itemprops[key.replace(/^itemprop:/,"")]);
+    if (ean && !fields.ean) {
+      fields.ean = ean;
+      evidence.ean = { method: "product_meta_identifier", confidence: 0.96 };
+      break;
+    }
+  }
+  const propEan = validGtin(itemprops.gtin13 || itemprops.gtin12 || itemprops.gtin14 || itemprops.gtin8 || itemprops.ean);
+  if (propEan && !fields.ean) {
+    fields.ean = propEan;
+    evidence.ean = { method: "microdata_gtin", confidence: 0.96 };
+  }
+
+  if (!fields.name) {
+    const name = itemprops.name || meta["og:title"] || meta["twitter:title"];
+    if (name) {
+      fields.name = cleanText(name);
+      evidence.name = { method: itemprops.name ? "microdata_name" : "open_graph_title", confidence: 0.83 };
+    }
+  }
+  if (!fields.brand) {
+    const brand = itemprops.brand || meta["product:brand"] || meta["brand"];
+    if (brand) {
+      fields.brand = cleanText(brand);
+      evidence.brand = { method: "product_meta_or_microdata", confidence: 0.83 };
+    }
+  }
+  if (!fields.image_url) {
+    const image = itemprops.image || meta["og:image"] || meta["twitter:image"];
+    if (image) {
+      fields.image_url = cleanText(image);
+      evidence.image_url = { method: "open_graph_image", confidence: 0.85 };
+    }
+  }
+
+  if (!fields.ean) {
+    const keyed = /(?:gtin(?:8|12|13|14)?|ean(?:8|12|13|14)?|barcode|bar_code)\s*["']?\s*[:=]\s*["']?(\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/gi;
+    let m: RegExpExecArray | null;
+    while ((m = keyed.exec(scriptText + "\n" + html))) {
+      const ean = validGtin(m[1]);
+      if (ean) {
+        fields.ean = ean;
+        evidence.ean = { method: "script_variable", confidence: 0.90 };
+        break;
+      }
+    }
+  }
+  if (!fields.ean) {
+    const visible = html.replace(/<script\b[\s\S]*?<\/script\s*>/gi, " ")
+      .replace(/<style\b[\s\S]*?<\/style\s*>/gi, " ")
+      .replace(/<[^>]+>/g, " ");
+    const labelled = /(?:EAN(?:[-\s]?(?:8|12|13|14))?|GTIN(?:[-\s]?(?:8|12|13|14))?|c[oó]digo\s+de\s+barras|barcode)\D{0,45}(\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/i.exec(decodeEntities(visible));
+    const ean = validGtin(labelled?.[1]);
+    if (ean) {
+      fields.ean = ean;
+      evidence.ean = { method: "visible_labelled_barcode", confidence: 0.82 };
+    }
+  }
+
+  // Prefer a complete GTIN from the product URL when a script exposed only
+  // its first 8 digits. The prefix must match exactly and the full code must
+  // pass the GS1 check digit to avoid replacing a legitimate unrelated EAN-8.
+  const pathCodes = [...baseUrl.pathname.matchAll(/(?:^|[^0-9])(\d{14}|\d{13}|\d{12}|\d{8})(?=$|[^0-9])/g)]
+    .map((match) => validGtin(match[1])).filter(Boolean);
+  const pathGtin = pathCodes.at(-1) || "";
+  const pathGtinCanImprove = Boolean(pathGtin) &&
+    (!fields.ean || (fields.ean.length === 8 && pathGtin.length > 8 && pathGtin.startsWith(fields.ean)));
+  if (pathGtinCanImprove) {
+    fields.ean = pathGtin;
+    evidence.ean = { method: "product_url_gtin", confidence: 0.93 };
+  }
+
+  if (!fields.category || !fields.subcategory) {
+    const paths = breadcrumbPath(allJson, baseUrl, fields.name || "");
+    if (paths.length >= 2) {
+      if (!fields.category) fields.category = paths.at(-2) || "";
+      if (!fields.subcategory) fields.subcategory = paths.at(-1) || "";
+      evidence.category = evidence.category || { method: "schema_breadcrumbs", confidence: 0.88 };
+      evidence.subcategory = { method: "schema_breadcrumbs", confidence: 0.88 };
+    }
+  }
+  if (!fields.category || !fields.subcategory) {
+    const crumbText = meta["product:category"] || meta["article:section"] || meta["og:section"] || "";
+    if (crumbText) {
+      const split = splitCategory(crumbText);
+      if (!fields.category) fields.category = split.category;
+      if (!fields.subcategory) fields.subcategory = split.subcategory;
+      evidence.category = evidence.category || { method: "category_meta", confidence: 0.72 };
+      if (fields.subcategory) evidence.subcategory = { method: "category_meta", confidence: 0.72 };
+    }
+  }
+
+  const titleMatch = /<h1\b[^>]*>([\s\S]*?)<\/h1>/i.exec(html);
+  if (!fields.name && titleMatch) {
+    fields.name = cleanText(titleMatch[1]);
+    evidence.name = { method: "visible_h1", confidence: 0.78 };
+  }
+  // extractMeta/itemprops are attribute-order independent and cover both
+  // Schema.org itemprop and Open Graph product-price metadata.
+  if (!fields.currency) {
+    fields.currency = itemprops.pricecurrency ||
+      meta["pricecurrency"] ||
+      meta["product:price:currency"] ||
+      meta["og:price:currency"] || "";
+  }
+  if (!fields.currency) {
+    const currencyMatch = /(?:priceCurrency|price_currency|currencyCode)\s*[:=]\s*["']([A-Z]{3})["']/i.exec(scriptText + "\n" + html);
+    if (currencyMatch) fields.currency = currencyMatch[1].toUpperCase();
+  }
+  const priceCandidate = itemprops.price || meta["price"] ||
+    meta["product:price:amount"] || meta["og:price:amount"];
+  if ((fields.price == null || Number(fields.price) <= 0) && priceCandidate != null) {
+    const parsedPrice = parsePriceValue(priceCandidate, fields.currency);
+    if (parsedPrice != null) {
+      fields.price = parsedPrice;
+      evidence.price = {
+        method: itemprops.price ? "schema_itemprop_price" : "price_meta",
+        confidence: 0.87,
+      };
+    }
+  }
+
+  // Magento commonly exposes the final product price as data-price-amount
+  // even when its page omits JSON-LD offers. Prefer finalPrice markers and
+  // reject ambiguous pages containing several unrelated price boxes.
+  if (fields.price == null || Number(fields.price) <= 0) {
+    const priceTags = [...html.matchAll(/<[^>]*\bdata-price-amount\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)[^>]*>/gi)]
+      .map((match) => ({ tag: match[0], attributes: attrs(match[0]) }))
+      .filter((entry) => entry.attributes["data-price-amount"] != null);
+    const finalTags = priceTags.filter((entry) =>
+      String(entry.attributes["data-price-type"] || "").toLowerCase() === "finalprice"
+    );
+    const candidates = finalTags.length ? finalTags : priceTags;
+    const parsed = candidates
+      .map((entry) => {
+        const raw = String(entry.attributes["data-price-amount"] || "").trim();
+        const amount = /^[+-]?\d+(?:\.\d+)?$/.test(raw)
+          ? Number(raw)
+          : parsePriceValue(raw, fields.currency);
+        return Number.isFinite(amount) && amount > 0 ? amount : null;
+      })
+      .filter((amount): amount is number => amount != null);
+    const distinct = [...new Set(parsed)];
+    if (distinct.length === 1) {
+      fields.price = distinct[0];
+      evidence.price = { method: "magento_data_price_amount", confidence: 0.93 };
+    }
+  }
+
+  // Some wholesale stores intentionally publish "Consultar" instead of a
+  // numeric price. Detect this only near the product heading and only when
+  // no positive price was extracted, so footer/menu text cannot trigger it.
+  const productHeadingIndex = html.search(/<h1\b/i);
+  const productRegion = productHeadingIndex >= 0
+    ? html.slice(Math.max(0, productHeadingIndex - 3_000), productHeadingIndex + 35_000)
+    : "";
+
+  const productRegionText = productRegion ? visibleText(productRegion, 20_000) : "";
+  // WooCommerce product metadata can sit beyond the initial HTML window around H1.
+  // Search a bounded product-only continuation for labelled brand links.
+  const productMetadataWindow = productHeadingIndex >= 0
+    ? html.slice(productHeadingIndex, productHeadingIndex + 120_000)
+    : productRegion;
+  const productMetadataText = productMetadataWindow
+    ? visibleText(productMetadataWindow, 30_000)
+    : productRegionText;
+
+  // WooCommerce and other storefronts may expose these only in visible product metadata.
+  // A SKU is accepted as a GTIN only when its GS1 check digit is valid.
+  if (productRegionText) {
+    if (!fields.ean) {
+      const skuOrBarcode = /(?:^|\s)(?:EAN(?:[-\s]?(?:8|12|13|14))?|GTIN(?:[-\s]?(?:8|12|13|14))?|SKU|c[oó]digo(?:\s+de\s+barras?)?)\s*[:#]\s*(\d{8}|\d{12}|\d{13}|\d{14})(?!\d)/i.exec(productRegionText);
+      const verifiedSkuGtin = validGtin(skuOrBarcode?.[1]);
+      if (verifiedSkuGtin) {
+        fields.ean = verifiedSkuGtin;
+        evidence.ean = { method: "visible_labelled_sku_gtin", confidence: 0.90 };
+      }
+    }
+    if (!fields.brand) {
+      const visibleBrand = /(?:^|\s)(?:marca|brand|fabricante|manufacturer|vendor)\s*:\s*(.{1,80}?)(?=\s+(?:(?:sku|ean|gtin|c[oó]digo(?:\s+de\s+barras?)?|categor[ií]as?|category|etiquetas?|tags?|modelo|descripci[oó]n|informaci[oó]n adicional)\s*:|open filters\b|barra lateral\b|mi cuenta\b|carrito\b|empresa\b|compra online\b|m[eé]todos de pago\b|redes sociales\b)|$)/i.exec(productMetadataText);
+      const rawBrandLink = /(?:marca|brand|fabricante|manufacturer|vendor)\s*:\s*(?:<\/?(?:span|strong|b|a)\b[^>]*>\s*)*<a\b[^>]*>([\s\S]{1,200}?)<\/a>/i.exec(productMetadataWindow);
+      const candidate = cleanText(rawBrandLink?.[1] || visibleBrand?.[1]).replace(/[,:;|]+$/g, "").trim();
+      if (candidate && candidate.length <= 80 && !/^(?:no disponible|sin marca|ver m[aá]s)$/i.test(candidate)) {
+        fields.brand = candidate;
+        evidence.brand = { method: "visible_labelled_brand", confidence: 0.88 };
+      }
+    }
+  }
+  const outOfStock = /\bSIN\s+STOCK\b|\bAGOTADO\b|\bNO\s+DISPONIBLE\b/i.test(productRegionText);
+  const quoteRequired = !outOfStock && productRegion.length > 0 &&
+    /\bconsultar\b/i.test(productRegionText);
+  const productHasPriceMarkup = /itemprop=["']price["']|product:price:amount|og:price:amount|data-price-amount|our_price_display|price_amount|final_price/i.test(productRegion);
+  const hasProductCodeLabel = /\b(?:cod(?:igo)?\.?|c\.?\s*barras?)\s*:/i.test(productRegionText);
+  const priceUnpublished = !outOfStock && !quoteRequired &&
+    (fields.price == null || Number(fields.price) <= 0) &&
+    productRegion.length > 0 &&
+    !productHasPriceMarkup &&
+    hasProductCodeLabel &&
+    /\bcontactanos\b|\bcontacta(?:r|nos)\b/i.test(productRegionText);
+  if (outOfStock && (fields.price == null || Number(fields.price) <= 0)) {
+    fields.price = null;
+    evidence.price = { method: "out_of_stock", confidence: 0.95 };
+  } else if (quoteRequired && (fields.price == null || Number(fields.price) <= 0)) {
+    fields.price = null;
+    evidence.price = { method: "quote_required", confidence: 0.92 };
+  } else if (priceUnpublished) {
+    fields.price = null;
+    evidence.price = { method: "price_unpublished", confidence: 0.88 };
+  }
+
+  // Keep the discovered URL only if it is absolute and safe to render as a link.
+  if (fields.image_url && !/^https?:\/\//i.test(fields.image_url)) {
+    try { fields.image_url = new URL(fields.image_url, baseUrl).toString(); }
+    catch { fields.image_url = ""; }
+  }
+
+  const readableText = visibleText(html);
+  const productPriceMarkers = (html.match(/(?:itemprop=["']price["']|product:price:amount|our_price_display|data-price-amount|price_amount|final_price)/gi) || []).length;
+  const hasH1 = /<h1\b/i.test(html);
+  const hasHtmlTitle = /<title\b/i.test(html);
+  return {
+    fields,
+    evidence,
+    platformHints: {
+      jsonld_products: products.length,
+      json_scripts: allJson.length,
+      html_chars: html.length,
+      visible_text_chars: readableText.length,
+      has_h1: hasH1,
+      has_html_title: hasHtmlTitle,
+      product_price_markers: productPriceMarkers,
+      product_region_chars: productRegion.length,
+      product_metadata_window_chars: productMetadataWindow.length,
+      product_metadata_has_brand_label: /(?:marca|brand|fabricante|manufacturer|vendor)\\s*:/i.test(productMetadataWindow),
+      product_region_has_contact_cta: /\bcontactanos\b|\bcontacta(?:r|nos)\b/i.test(productRegionText),
+      product_region_has_code_label: /\b(?:cod(?:igo)?\.?|c\.?\s*barras?)\s*:/i.test(productRegionText),
+      product_region_has_price_markup: productHasPriceMarkup,
+      product_region_has_out_of_stock: outOfStock,
+      product_region_has_quote_request: quoteRequired,
+    },
+  };
+}
+
+export function visibleText(html: string, maxChars = MAX_AI_CHARS): string {
+  return decodeEntities(html
+    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, " ")
+    .replace(/<style\b[\s\S]*?<\/style\s*>/gi, " ")
+    .replace(/<svg\b[\s\S]*?<\/svg\s*>/gi, " ")
+    .replace(/<noscript\b[\s\S]*?<\/noscript\s*>/gi, " ")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<[^>]+>/g, " "))
+    .replace(/\s+/g, " ").trim().slice(0, Math.max(0, maxChars));
+}
+
+export function confidenceScore(evidence: Dict): number {
+  const vals = Object.values(evidence).map((x: any) => Number(x?.confidence || 0)).filter((x) => x > 0);
+  return vals.length ? Math.round(vals.reduce((a,b) => a+b,0) / vals.length * 10000) / 10000 : 0;
+}
