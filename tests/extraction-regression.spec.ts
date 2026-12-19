@@ -7,6 +7,7 @@ import { isRobotsPathAllowed, parseRobotsText } from "../supabase/functions/_sha
 import { getBrandFacetKeys, isProductDetailUrl } from "../supabase/functions/_shared/catalog-classification.ts";
 import { emptyResponseErrorCode, fetchBodyReadErrorCode, isEmptyResponseErrorCode, readLimitedResponseBody } from "../supabase/functions/_shared/fetch-diagnostics.ts";
 import { buildEvidenceAwareEnrichmentContext, estimateGeminiInputTokenReservation, missingProductFields } from "../supabase/functions/_shared/enrichment-planning.ts";
+import { shouldWriteExtractionRun } from "../supabase/functions/_shared/extraction-run-policy.ts";
 const fixtureDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
 async function loadFixture(page: any, name: string): Promise<string> {
   const html = await readFile(path.join(fixtureDir,name),"utf8");
@@ -95,6 +96,11 @@ test("keeps a real visible product brand after filtering out catalog controls", 
 
   expect(result.fields.brand).toBe("ADLER");
   expect(result.evidence.brand).toMatchObject({ method: "visible_labelled_brand" });
+});
+
+test("logs one extraction run for a failed fetch even when URL fallback data is persisted", () => {
+  expect(shouldWriteExtractionRun("page_extraction")).toBe(true);
+  expect(shouldWriteExtractionRun("url_fallback")).toBe(false);
 });
 
 test("uses the descriptive slug before a terminal UUID in URL-only product fallback", () => {
