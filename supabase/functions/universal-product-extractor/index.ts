@@ -649,11 +649,14 @@ async function verifyUserOrWorker(req: Request): Promise<"user" | "worker" | nul
 }
 
 async function saveExtraction(record: Dict, run: Dict): Promise<boolean> {
-  const response = await dbFetch("product_extractions?on_conflict=url", {
-    method: "POST",
-    headers: { "Prefer": "resolution=merge-duplicates,return=minimal" },
-    body: JSON.stringify(record),
-  });
+  const response = await dbFetch(
+    "product_extractions?on_conflict=url&select=price,currency,price_observed_at,price_observation_status",
+    {
+      method: "POST",
+      headers: { "Prefer": "resolution=merge-duplicates,return=representation" },
+      body: JSON.stringify(record),
+    },
+  );
   if (!response.ok) {
     let detailCode = "unknown";
     try {
@@ -664,6 +667,15 @@ async function saveExtraction(record: Dict, run: Dict): Promise<boolean> {
     } catch { /* status remains sufficient when response body is not JSON */ }
     throw new Error("persist_product_failed_" + response.status + "_" + detailCode);
   }
+  try {
+    const saved = await response.json();
+    if (Array.isArray(saved) && saved[0]) {
+      record.price = saved[0].price;
+      record.currency = saved[0].currency;
+      record.price_observed_at = saved[0].price_observed_at;
+      record.price_observation_status = saved[0].price_observation_status;
+    }
+  } catch { /* the persisted database row remains the source of truth */ }
   try {
     await dbFetch("product_extraction_runs", {
       method: "POST",
@@ -704,6 +716,7 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
   const missing = required.filter((key) => !fields[key]);
   const status = missing.length === 0 ? "complete" : "partial";
   const confidence = confidenceScore(evidence);
+  const fetchedAt = new Date().toISOString();
   const record = {
     url: finalUrl.toString(),
     domain: host,
@@ -716,6 +729,8 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
     subcategory: fields.subcategory || null,
     image_url: fields.image_url || null,
     price: fields.price ?? null,
+    price_observed_at: fields.price != null && Number(fields.price) > 0 ? fetchedAt : null,
+    price_observation_status: fields.price == null ? "missing" : Number(fields.price) > 0 ? "observed" : "nonpositive",
     currency: fields.currency || null,
     status,
     confidence,
@@ -725,8 +740,8 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
     ai_input_tokens: Number(ai.input_tokens || 0),
     ai_output_tokens: Number(ai.output_tokens || 0),
     last_error: ai.error || null,
-    fetched_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
+    fetched_at: fetchedAt,
+    updated_at: fetchedAt,
   };
   const run = {
     url: finalUrl.toString(),
