@@ -68,7 +68,7 @@ Set `verify_jwt = false` for this function in `supabase/config.toml`; the functi
 
 ## Site catalog discovery
 
-The separate `site-catalog-discovery` Edge Function runs every minute through its own pg_cron job. It processes up to two known domain homepages and up to three category pages per run, independently of product extraction.
+The separate `site-catalog-discovery` Edge Function runs every minute through its own pg_cron job. It processes up to three known domain homepages and up to four category pages per run, independently of product extraction.
 
 Discovery is deterministic-first and does not spend Gemini tokens. It:
 - identifies catalog links from category-specific URL patterns and navigation evidence;
