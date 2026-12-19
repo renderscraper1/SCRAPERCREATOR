@@ -1,5 +1,5 @@
 import { robotsAllowed as sharedRobotsAllowed } from "../_shared/robots-policy.ts";
-import { emptyResponseErrorCode, fetchBodyReadErrorCode, isEmptyResponseErrorCode } from "../_shared/fetch-diagnostics.ts";
+import { emptyResponseErrorCode, isEmptyResponseErrorCode, readLimitedResponseBody } from "../_shared/fetch-diagnostics.ts";
 import {
   validateUrl, decodeEntities, cleanText, parsePriceValue, validGtin,
   deriveUrlFallbackData, firstValue, firstStructuredValue, walk, productType,
@@ -95,31 +95,17 @@ async function fetchHtml(start: URL): Promise<{ html: string; finalUrl: URL; sta
       clearTimeout(timer);
       throw new Error("not_html_content");
     }
-    const reader = response.body?.getReader();
-    if (!reader) { clearTimeout(timer); throw new Error(emptyResponseErrorCode("no_body_stream", response.status, contentType)); }
-    const chunks: Uint8Array[] = [];
-    let total = 0;
+    if (!response.body) {
+      clearTimeout(timer);
+      throw new Error(emptyResponseErrorCode("no_body_stream", response.status, contentType));
+    }
+    let merged: Uint8Array;
     try {
-      while (true) {
-        const part = await reader.read();
-        if (part.done) break;
-        total += part.value.byteLength;
-        if (total > MAX_HTML_BYTES) {
-          await reader.cancel();
-          throw new Error("page_too_large");
-        }
-        chunks.push(part.value);
-      }
-    } catch (error) {
-      throw new Error(fetchBodyReadErrorCode(error, controller.signal));
+      merged = await readLimitedResponseBody(response.body, MAX_HTML_BYTES, controller.signal);
     } finally {
       clearTimeout(timer);
-      try { reader.releaseLock(); } catch { /* ignored */ }
     }
-    if (total === 0) throw new Error(emptyResponseErrorCode("zero_bytes", response.status, contentType));
-    const merged = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) { merged.set(chunk, offset); offset += chunk.byteLength; }
+    if (merged.byteLength === 0) throw new Error(emptyResponseErrorCode("zero_bytes", response.status, contentType));
     const html = new TextDecoder("utf-8", { fatal: false }).decode(merged);
     if (!html.trim()) throw new Error(emptyResponseErrorCode("whitespace_only", response.status, contentType));
     return { html, finalUrl: current, status: response.status, contentType };
