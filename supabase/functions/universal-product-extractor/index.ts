@@ -1,4 +1,5 @@
 import { robotsAllowed as sharedRobotsAllowed } from "../_shared/robots-policy.ts";
+import { emptyResponseErrorCode, isEmptyResponseErrorCode } from "../_shared/fetch-diagnostics.ts";
 import {
   validateUrl, decodeEntities, cleanText, parsePriceValue, validGtin,
   deriveUrlFallbackData, firstValue, firstStructuredValue, walk, productType,
@@ -95,7 +96,7 @@ async function fetchHtml(start: URL): Promise<{ html: string; finalUrl: URL; sta
       throw new Error("not_html_content");
     }
     const reader = response.body?.getReader();
-    if (!reader) throw new Error("empty_response");
+    if (!reader) throw new Error(emptyResponseErrorCode("no_body_stream", response.status, contentType));
     const chunks: Uint8Array[] = [];
     let total = 0;
     try {
@@ -112,12 +113,12 @@ async function fetchHtml(start: URL): Promise<{ html: string; finalUrl: URL; sta
     } finally {
       try { reader.releaseLock(); } catch { /* ignored */ }
     }
-    if (total === 0) throw new Error("empty_response");
+    if (total === 0) throw new Error(emptyResponseErrorCode("zero_bytes", response.status, contentType));
     const merged = new Uint8Array(total);
     let offset = 0;
     for (const chunk of chunks) { merged.set(chunk, offset); offset += chunk.byteLength; }
     const html = new TextDecoder("utf-8", { fatal: false }).decode(merged);
-    if (!html.trim()) throw new Error("empty_response");
+    if (!html.trim()) throw new Error(emptyResponseErrorCode("whitespace_only", response.status, contentType));
     return { html, finalUrl: current, status: response.status, contentType };
   }
   throw new Error("redirect_limit");
@@ -752,7 +753,7 @@ async function processQueue(batchSize: number, enrichmentBatchSize = 1): Promise
       const permanentHttpFailure=/^http_(401|403|404)(?:$|_)/i.test(code) || code==="robots_disallow";
       // Empty HTTP 200 bodies are retried once, then stopped to avoid
       // repeatedly requesting a store that consistently returns no content.
-      const repeatedEmptyResponse=code==="empty_response" && attempts>=2;
+      const repeatedEmptyResponse=isEmptyResponseErrorCode(code) && attempts>=2;
       const nextStatus=(permanentHttpFailure||repeatedEmptyResponse||attempts>=Number(job.max_attempts||5))?"failed":"pending";
       const delayMinutes=Math.min(60,Math.pow(2,Math.max(0,attempts-1)));
       await dbFetch("product_extraction_queue?id=eq."+encodeURIComponent(job.id),{
