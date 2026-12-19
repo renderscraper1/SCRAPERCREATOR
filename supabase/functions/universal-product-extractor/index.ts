@@ -646,6 +646,14 @@ function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict
     : "";
 
   const productRegionText = productRegion ? visibleText(productRegion, 20_000) : "";
+  // WooCommerce product metadata can sit beyond the initial HTML window around H1.
+  // Search a bounded product-only continuation for labelled brand links.
+  const productMetadataWindow = productHeadingIndex >= 0
+    ? html.slice(productHeadingIndex, productHeadingIndex + 120_000)
+    : productRegion;
+  const productMetadataText = productMetadataWindow
+    ? visibleText(productMetadataWindow, 30_000)
+    : productRegionText;
 
   // WooCommerce and other storefronts may expose these only in visible product metadata.
   // A SKU is accepted as a GTIN only when its GS1 check digit is valid.
@@ -659,8 +667,9 @@ function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict
       }
     }
     if (!fields.brand) {
-      const visibleBrand = /(?:^|\s)(?:marca|brand|fabricante|manufacturer|vendor)\s*:\s*(.{1,80}?)(?=\s+(?:(?:sku|ean|gtin|c[oó]digo(?:\s+de\s+barras?)?|categor[ií]as?|category|etiquetas?|tags?|modelo|descripci[oó]n|informaci[oó]n adicional)\s*:|open filters\b|barra lateral\b|mi cuenta\b|carrito\b|empresa\b|compra online\b|m[eé]todos de pago\b|redes sociales\b)|$)/i.exec(productRegionText);
-      const candidate = cleanText(visibleBrand?.[1]).replace(/[,:;|]+$/g, "").trim();
+      const visibleBrand = /(?:^|\s)(?:marca|brand|fabricante|manufacturer|vendor)\s*:\s*(.{1,80}?)(?=\s+(?:(?:sku|ean|gtin|c[oó]digo(?:\s+de\s+barras?)?|categor[ií]as?|category|etiquetas?|tags?|modelo|descripci[oó]n|informaci[oó]n adicional)\s*:|open filters\b|barra lateral\b|mi cuenta\b|carrito\b|empresa\b|compra online\b|m[eé]todos de pago\b|redes sociales\b)|$)/i.exec(productMetadataText);
+      const rawBrandLink = /(?:marca|brand|fabricante|manufacturer|vendor)\s*:\s*(?:<\/?(?:span|strong|b|a)\b[^>]*>\s*)*<a\b[^>]*>([\s\S]{1,200}?)<\/a>/i.exec(productMetadataWindow);
+      const candidate = cleanText(rawBrandLink?.[1] || visibleBrand?.[1]).replace(/[,:;|]+$/g, "").trim();
       if (candidate && candidate.length <= 80 && !/^(?:no disponible|sin marca|ver m[aá]s)$/i.test(candidate)) {
         fields.brand = candidate;
         evidence.brand = { method: "visible_labelled_brand", confidence: 0.88 };
@@ -711,6 +720,8 @@ function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict
       has_html_title: hasHtmlTitle,
       product_price_markers: productPriceMarkers,
       product_region_chars: productRegion.length,
+      product_metadata_window_chars: productMetadataWindow.length,
+      product_metadata_has_brand_label: /(?:marca|brand|fabricante|manufacturer|vendor)\\s*:/i.test(productMetadataWindow),
       product_region_has_contact_cta: /\bcontactanos\b|\bcontacta(?:r|nos)\b/i.test(productRegionText),
       product_region_has_code_label: /\b(?:cod(?:igo)?\.?|c\.?\s*barras?)\s*:/i.test(productRegionText),
       product_region_has_price_markup: productHasPriceMarkup,
