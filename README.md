@@ -234,3 +234,10 @@ npm test
 The suite runs the existing verified-EAN corpus check and offline Chromium fixture tests for Schema.org Product JSON-LD, script GTINs, visible labelled GTINs, HTML identifier attributes, breadcrumb filtering, locale-aware price parsing, GTIN check digits, and URL safety. It does not call live retailer sites, invoke Gemini, consume production queues, or mutate Supabase.
 
 GitHub Actions runs the suite on relevant pushes and pull requests to `main`; failed runs retain a Playwright HTML report and traces for diagnosis.
+
+## Per-domain extraction health
+
+The private view `private.site_extraction_health` summarizes extraction attempts by normalized domain over the trailing 1-hour and 24-hour windows. It reports complete/partial/failed counts and rates, HTTP 403, empty-response, timeout and HTTP error counts, AI usage, duration statistics, last-attempt timestamps, and observed error codes.
+
+The view is diagnostic only: it does not pause domains, alter retry behavior, change extraction-method precedence, or bypass site access controls. It is private and grants SELECT to `service_role` only; `anon` and `authenticated` are explicitly denied.
+
