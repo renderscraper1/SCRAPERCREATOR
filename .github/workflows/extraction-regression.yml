@@ -67,7 +67,7 @@ jobs:
       - run: npm test
       - uses: supabase/setup-cli@v3
         with:
-          version: v3.stable
+          version: latest
       - name: Generate the category-page claim migration with the Supabase CLI
         shell: bash
         run: |
