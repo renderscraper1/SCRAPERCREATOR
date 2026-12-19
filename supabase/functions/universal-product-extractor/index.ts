@@ -1,0 +1,826 @@
+// Universal Product Extractor — Supabase Edge Function
+// Deterministic-first extraction; Gemini is a sparse fallback only.
+// Does not bypass authentication, CAPTCHA, paywalls, or anti-bot controls.
+
+type Dict = Record<string, any>;
+
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-worker-token",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+};
+
+const MODEL_DEFAULT = "gemini-3.5-flash-lite";
+const MAX_HTML_BYTES = 2_500_000;
+const MAX_AI_CHARS = 7_000;
+
+function json(data: unknown, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { ...CORS_HEADERS, "Content-Type": "application/json; charset=utf-8" },
+  });
+}
+
+function env(name: string): string {
+  return (Deno.env.get(name) || "").trim();
+}
+
+function parseKeyBag(raw: string, wanted: string): string {
+  try {
+    const parsed = JSON.parse(raw);
+    if (typeof parsed === "string") return parsed;
+    if (parsed && typeof parsed === "object") {
+      const value = parsed[wanted] || parsed.default || Object.values(parsed)[0];
+      return typeof value === "string" ? value : "";
+    }
+  } catch { /* not a JSON key bag */ }
+  return "";
+}
+
+function serviceKey(): string {
+  return env("SUPABASE_SERVICE_ROLE_KEY") ||
+    env("SUPABASE_SECRET_KEY") ||
+    parseKeyBag(env("SUPABASE_SECRET_KEYS"), "default");
+}
+
+function publishableKey(): string {
+  return env("SUPABASE_ANON_KEY") ||
+    env("SUPABASE_PUBLISHABLE_KEY") ||
+    parseKeyBag(env("SUPABASE_PUBLISHABLE_KEYS"), "default");
+}
+
+function isPrivateIPv4(host: string): boolean {
+  const parts = host.split(".").map(Number);
+  if (parts.length !== 4 || parts.some((x) => !Number.isInteger(x) || x < 0 || x > 255)) return false;
+  const a = parts[0], b = parts[1];
+  return a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) ||
+    (a === 198 && (b === 18 || b === 19));
+}
+
+function validateUrl(input: string, base?: URL): URL {
+  let url: URL;
+  try { url = base ? new URL(input, base) : new URL(input); }
+  catch { throw new Error("invalid_url"); }
+  if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("unsupported_protocol");
+  if (url.username || url.password) throw new Error("url_credentials_not_allowed");
+  if (url.port && url.port !== "80" && url.port !== "443") throw new Error("nonstandard_port_not_allowed");
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host || host === "localhost" || host.endsWith(".localhost") ||
+      host.endsWith(".local") || host.endsWith(".internal") ||
+      host.endsWith(".test") || host.endsWith(".invalid") ||
+      host === "metadata.google.internal" || host === "169.254.169.254") {
+    throw new Error("private_host_not_allowed");
+  }
+  if (host.includes(":")) throw new Error("ipv6_literal_not_allowed");
+  if (isPrivateIPv4(host)) throw new Error("private_host_not_allowed");
+  url.hash = "";
+  return url;
+}
+
+async function fetchHtml(start: URL): Promise<{ html: string; finalUrl: URL; status: number; contentType: string }> {
+  let current = start;
+  for (let hop = 0; hop <= 4; hop++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12_000);
+    let response: Response;
+    try {
+      response = await fetch(current.toString(), {
+        method: "GET",
+        redirect: "manual",
+        signal: controller.signal,
+        headers: {
+          "Accept": "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.7",
+          "Accept-Language": "es-AR,es;q=0.9,en;q=0.7",
+          "User-Agent": "Mozilla/5.0 (compatible; UniversalProductExtractor/1.0; +https://supabase.com)",
+        },
+      });
+    } catch (error) {
+      clearTimeout(timer);
+      throw new Error(error instanceof Error && error.name === "AbortError" ? "fetch_timeout" : "fetch_failed");
+    }
+    clearTimeout(timer);
+
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const location = response.headers.get("location");
+      if (!location || hop === 4) throw new Error("redirect_limit");
+      current = validateUrl(location, current);
+      continue;
+    }
+    if (!response.ok) throw new Error("http_" + response.status);
+    const contentType = response.headers.get("content-type") || "";
+    if (!/text\/html|application\/xhtml\+xml|application\/json/i.test(contentType)) {
+      throw new Error("not_html_content");
+    }
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error("empty_response");
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const part = await reader.read();
+        if (part.done) break;
+        total += part.value.byteLength;
+        if (total > MAX_HTML_BYTES) {
+          await reader.cancel();
+          throw new Error("page_too_large");
+        }
+        chunks.push(part.value);
+      }
+    } finally {
+      try { reader.releaseLock(); } catch { /* ignored */ }
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) { merged.set(chunk, offset); offset += chunk.byteLength; }
+    return { html: new TextDecoder("utf-8", { fatal: false }).decode(merged), finalUrl: current, status: response.status, contentType };
+  }
+  throw new Error("redirect_limit");
+}
+
+function decodeEntities(value: string): string {
+  return value
+    .replace(/&nbsp;|&#160;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&#x([0-9a-f]+);/gi, (_m, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(parseInt(n, 10)));
+}
+
+function cleanText(value: unknown): string {
+  if (value == null) return "";
+  if (typeof value === "object") {
+    const obj = value as Dict;
+    return cleanText(obj.name || obj.value || obj.text || "");
+  }
+  return decodeEntities(String(value).replace(/<[^>]*>/g, " "))
+    .replace(/\s+/g, " ").trim().slice(0, 500);
+}
+
+function attrs(tag: string): Dict {
+  const out: Dict = {};
+  const re = /([a-zA-Z_:][a-zA-Z0-9_:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(tag))) out[match[1].toLowerCase()] = decodeEntities(match[2] ?? match[3] ?? match[4] ?? "");
+  return out;
+}
+
+function validGtin(value: unknown): string {
+  const code = String(value ?? "").replace(/\D/g, "");
+  if (!/^(?:\d{8}|\d{12}|\d{13}|\d{14})$/.test(code)) return "";
+  const check = Number(code.at(-1));
+  let sum = 0, weight = 3;
+  for (let i = code.length - 2; i >= 0; i--) {
+    sum += Number(code[i]) * weight;
+    weight = weight === 3 ? 1 : 3;
+  }
+  return ((10 - (sum % 10)) % 10) === check ? code : "";
+}
+
+function firstValue(obj: Dict, keys: string[], depth = 0): unknown {
+  if (!obj || typeof obj !== "object" || depth > 7) return undefined;
+  for (const key of keys) {
+    if (Object.prototype.hasOwnProperty.call(obj, key) && obj[key] != null &&
+        (typeof obj[key] !== "object" || Array.isArray(obj[key]))) return obj[key];
+  }
+  for (const value of Object.values(obj)) {
+    if (value && typeof value === "object") {
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          const found = firstValue(item, keys, depth + 1);
+          if (found != null) return found;
+        }
+      } else {
+        const found = firstValue(value, keys, depth + 1);
+        if (found != null) return found;
+      }
+    }
+  }
+  return undefined;
+}
+
+function walk(value: unknown, visit: (obj: Dict) => void, depth = 0, budget = { n: 0 }) {
+  if (!value || typeof value !== "object" || depth > 13 || budget.n > 45_000) return;
+  budget.n++;
+  if (Array.isArray(value)) {
+    for (const item of value) walk(item, visit, depth + 1, budget);
+    return;
+  }
+  const obj = value as Dict;
+  visit(obj);
+  for (const child of Object.values(obj)) walk(child, visit, depth + 1, budget);
+}
+
+function productType(obj: Dict): boolean {
+  const types = Array.isArray(obj["@type"]) ? obj["@type"] : [obj["@type"]];
+  return types.some((x) => /^(Product|ProductModel)$/i.test(String(x || "").split("/").pop()));
+}
+
+function parseScripts(html: string): { jsonLd: unknown[]; states: unknown[]; scriptText: string } {
+  const jsonLd: unknown[] = [], states: unknown[] = [];
+  const scriptChunks: string[] = [];
+  const re = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(html))) {
+    const at = attrs(match[1]);
+    const body = match[2];
+    const type = String(at.type || "").toLowerCase();
+    const id = String(at.id || "").toLowerCase();
+    if (body.length > 1_000_000) continue;
+    if (/ean|gtin|barcode|product/i.test(body.slice(0, 4000))) scriptChunks.push(body.slice(0, 250_000));
+    if (type.includes("ld+json") || /application\/ld\+json/i.test(match[1])) {
+      try { jsonLd.push(JSON.parse(body.trim())); } catch { /* malformed JSON-LD is ignored */ }
+    } else if (type.includes("application/json") || /__next_data__|__nuxt__|product|initial-state|preloaded-state|apollo/i.test(id)) {
+      try { states.push(JSON.parse(body.trim())); } catch { /* non-JSON script ignored */ }
+    }
+  }
+  return { jsonLd, states, scriptText: scriptChunks.join("\n") };
+}
+
+function fromProductObject(obj: Dict): Dict {
+  const offer = obj.offers || {};
+  const image = Array.isArray(obj.image) ? obj.image[0] : obj.image;
+  const brand = obj.brand;
+  const identifiers = Array.isArray(obj.identifier) ? obj.identifier : [obj.identifier];
+  let identifier = "";
+  for (const item of identifiers) {
+    if (item && typeof item === "object" &&
+        /gtin|ean|barcode/i.test(String(item.propertyID || item.name || ""))) {
+      identifier = cleanText((item as Dict).value);
+      break;
+    }
+  }
+  const ean = validGtin(firstValue(obj, ["gtin13","gtin12","gtin14","gtin8","ean13","ean","barcode","bar_code"]) || identifier);
+  const price = firstValue(offer, ["price","lowPrice"]);
+  const currency = firstValue(offer, ["priceCurrency"]);
+  return {
+    ean,
+    name: cleanText(obj.name),
+    brand: cleanText(brand),
+    category: cleanText(obj.category),
+    image_url: cleanText(image),
+    price: price != null && Number.isFinite(Number(price)) ? Number(price) : null,
+    currency: cleanText(currency),
+  };
+}
+
+function extractMeta(html: string): Dict {
+  const meta: Dict = {};
+  const re = /<(?:meta|link)\b[^>]*>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(html))) {
+    const a = attrs(match[0]);
+    const key = String(a.property || a.name || a.itemprop || a.rel || "").toLowerCase();
+    const value = a.content || a.href || a.value || "";
+    if (key && value) meta[key] = decodeEntities(value).trim();
+  }
+  return meta;
+}
+
+function extractItemprops(html: string): Dict {
+  const out: Dict = {};
+  const re = /<(meta|span|div|link|data|input)\b([^>]*?)>(?:([\s\S]*?)<\/\1\s*>)?/gi;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(html))) {
+    const a = attrs(match[2] || "");
+    const key = String(a.itemprop || "").toLowerCase();
+    if (!key) continue;
+    const value = a.content || a.value || a.href || cleanText(match[3] || "");
+    if (value) out[key] = value;
+  }
+  return out;
+}
+
+function breadcrumbPath(value: unknown): string[] {
+  const found: string[] = [];
+  walk(value, (obj) => {
+    if (String(obj["@type"] || "").endsWith("ListItem")) {
+      const name = cleanText(obj.name || obj.item?.name);
+      if (name && !found.includes(name)) found.push(name);
+    }
+  });
+  return found.filter((x) => !/^(home|inicio|principal)$/i.test(x));
+}
+
+function splitCategory(value: string): { category: string; subcategory: string } {
+  const parts = value.split(/\s*(?:>|\/|\|»)\s*/).map((x) => x.trim()).filter(Boolean);
+  if (parts.length >= 2) return { category: parts.at(-2) || "", subcategory: parts.at(-1) || "" };
+  return { category: parts[0] || "", subcategory: "" };
+}
+
+function detectPlatform(html: string, headers: Headers, profilePlatform?: string): string {
+  const source = html.slice(0, 1_500_000).toLowerCase();
+  const server = (headers.get("server") || "").toLowerCase();
+  if (/cdn\.shopify\.com|shopify-section|shopify\.theme|myshopify\.com/.test(source)) return "Shopify";
+  if (/woocommerce|wc-ajax|wp-content\/plugins\/woocommerce/.test(source)) return "WooCommerce";
+  if (/prestashop|prestashop_static|ps_shoppingcart/.test(source)) return "PrestaShop";
+  if (/magento|mage\/|data-mage-init|catalog_product_view/.test(source)) return "Magento";
+  if (/vtex|vtexassets|vtex\.com\.br|__state__|productclusterid/.test(source)) return "VTEX";
+  if (/tiendanube|nuvemshop|dcdn\.com|tiendanube\.com/.test(source)) return "Tienda Nube";
+  if (/__next_data__|next\/static|nextjs/.test(source)) return "Next.js / React";
+  if (/__nuxt__|nuxt\/|data-n-head/.test(source)) return "Nuxt / Vue";
+  if (/bigcommerce|cdn11\.bigcommerce/.test(source)) return "BigCommerce";
+  if (/opencart|catalog\/view\/theme/.test(source)) return "OpenCart";
+  if (profilePlatform) return profilePlatform;
+  if (/cloudflare|nginx|apache/.test(server)) return "A medida / Otro";
+  return "A medida / Otro";
+}
+
+function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict; platformHints: Dict } {
+  const { jsonLd, states, scriptText } = parseScripts(html);
+  const meta = extractMeta(html);
+  const itemprops = extractItemprops(html);
+  const products: Dict[] = [];
+  const allJson = [...jsonLd, ...states];
+
+  for (const root of jsonLd) {
+    walk(root, (obj) => { if (productType(obj)) products.push(obj); });
+  }
+  for (const root of states) {
+    walk(root, (obj) => {
+      const hasName = Boolean(obj.name || obj.productName || obj.product_name || obj.title);
+      const code = firstValue(obj, ["gtin13","gtin12","gtin14","gtin8","ean13","ean","barcode","bar_code"]);
+      if (hasName && code) products.push(obj);
+    });
+  }
+
+  const fields: Dict = {
+    ean: "", name: "", brand: "", category: "", subcategory: "",
+    image_url: "", price: null, currency: "",
+  };
+  const evidence: Dict = {};
+  for (const product of products) {
+    const mapped = fromProductObject(product);
+    for (const key of ["ean","name","brand","category","image_url","price","currency"]) {
+      if ((fields[key] == null || fields[key] === "") && mapped[key] != null && mapped[key] !== "") {
+        fields[key] = mapped[key];
+        evidence[key] = { method: "json_ld_or_embedded_product", confidence: 0.98 };
+      }
+    }
+    if (fields.category && !fields.subcategory) {
+      const split = splitCategory(fields.category);
+      fields.category = split.category;
+      fields.subcategory = split.subcategory;
+    }
+  }
+
+  const metaEanKeys = ["product:gtin13","product:gtin","product:ean","gtin13","gtin","ean","barcode","itemprop:gtin13","itemprop:gtin8","itemprop:gtin12","itemprop:gtin14"];
+  for (const key of metaEanKeys) {
+    const ean = validGtin(meta[key] || itemprops[key.replace(/^itemprop:/,"")]);
+    if (ean && !fields.ean) {
+      fields.ean = ean;
+      evidence.ean = { method: "product_meta_identifier", confidence: 0.96 };
+      break;
+    }
+  }
+  const propEan = validGtin(itemprops.gtin13 || itemprops.gtin12 || itemprops.gtin14 || itemprops.gtin8 || itemprops.ean);
+  if (propEan && !fields.ean) {
+    fields.ean = propEan;
+    evidence.ean = { method: "microdata_gtin", confidence: 0.96 };
+  }
+
+  if (!fields.name) {
+    const name = itemprops.name || meta["og:title"] || meta["twitter:title"];
+    if (name) {
+      fields.name = cleanText(name);
+      evidence.name = { method: itemprops.name ? "microdata_name" : "open_graph_title", confidence: 0.83 };
+    }
+  }
+  if (!fields.brand) {
+    const brand = itemprops.brand || meta["product:brand"] || meta["brand"];
+    if (brand) {
+      fields.brand = cleanText(brand);
+      evidence.brand = { method: "product_meta_or_microdata", confidence: 0.83 };
+    }
+  }
+  if (!fields.image_url) {
+    const image = itemprops.image || meta["og:image"] || meta["twitter:image"];
+    if (image) {
+      fields.image_url = cleanText(image);
+      evidence.image_url = { method: "open_graph_image", confidence: 0.85 };
+    }
+  }
+
+  if (!fields.ean) {
+    const keyed = /(?:gtin(?:8|12|13|14)?|ean(?:8|12|13|14)?|barcode|bar_code)\s*["']?\s*[:=]\s*["']?(\d{8}|\d{12,14})/gi;
+    let m: RegExpExecArray | null;
+    while ((m = keyed.exec(scriptText + "\n" + html))) {
+      const ean = validGtin(m[1]);
+      if (ean) {
+        fields.ean = ean;
+        evidence.ean = { method: "script_variable", confidence: 0.90 };
+        break;
+      }
+    }
+  }
+  if (!fields.ean) {
+    const visible = html.replace(/<script\b[\s\S]*?<\/script\s*>/gi, " ")
+      .replace(/<style\b[\s\S]*?<\/style\s*>/gi, " ")
+      .replace(/<[^>]+>/g, " ");
+    const labelled = /(?:EAN(?:[-\s]?13)?|GTIN(?:[-\s]?(?:8|12|13|14))?|c[oó]digo\s+de\s+barras|barcode)\D{0,45}(\d{8}|\d{12,14})/i.exec(decodeEntities(visible));
+    const ean = validGtin(labelled?.[1]);
+    if (ean) {
+      fields.ean = ean;
+      evidence.ean = { method: "visible_labelled_barcode", confidence: 0.82 };
+    }
+  }
+
+  if (!fields.category || !fields.subcategory) {
+    const paths = breadcrumbPath(allJson);
+    if (paths.length >= 2) {
+      if (!fields.category) fields.category = paths.at(-2) || "";
+      if (!fields.subcategory) fields.subcategory = paths.at(-1) || "";
+      evidence.category = evidence.category || { method: "schema_breadcrumbs", confidence: 0.88 };
+      evidence.subcategory = { method: "schema_breadcrumbs", confidence: 0.88 };
+    }
+  }
+  if (!fields.category || !fields.subcategory) {
+    const crumbText = meta["product:category"] || meta["article:section"] || meta["og:section"] || "";
+    if (crumbText) {
+      const split = splitCategory(crumbText);
+      if (!fields.category) fields.category = split.category;
+      if (!fields.subcategory) fields.subcategory = split.subcategory;
+      evidence.category = evidence.category || { method: "category_meta", confidence: 0.72 };
+      if (fields.subcategory) evidence.subcategory = { method: "category_meta", confidence: 0.72 };
+    }
+  }
+
+  const titleMatch = /<h1\b[^>]*>([\s\S]*?)<\/h1>/i.exec(html);
+  if (!fields.name && titleMatch) {
+    fields.name = cleanText(titleMatch[1]);
+    evidence.name = { method: "visible_h1", confidence: 0.78 };
+  }
+  const priceMatch = /(?:itemprop=["']price["'][^>]*content=["']([^"']+)|property=["']product:price:amount["'][^>]*content=["']([^"']+))/i.exec(html);
+  if (fields.price == null && priceMatch) {
+    const num = Number(String(priceMatch[1] || priceMatch[2]).replace(",", "."));
+    if (Number.isFinite(num)) {
+      fields.price = num;
+      evidence.price = { method: "price_meta", confidence: 0.85 };
+    }
+  }
+  if (!fields.currency) fields.currency = meta["product:price:currency"] || "";
+
+  // Keep the discovered URL only if it is absolute and safe to render as a link.
+  if (fields.image_url && !/^https?:\/\//i.test(fields.image_url)) {
+    try { fields.image_url = new URL(fields.image_url, baseUrl).toString(); }
+    catch { fields.image_url = ""; }
+  }
+
+  return { fields, evidence, platformHints: { jsonld_products: products.length, json_scripts: allJson.length } };
+}
+
+function visibleText(html: string): string {
+  return decodeEntities(html
+    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, " ")
+    .replace(/<style\b[\s\S]*?<\/style\s*>/gi, " ")
+    .replace(/<svg\b[\s\S]*?<\/svg\s*>/gi, " ")
+    .replace(/<noscript\b[\s\S]*?<\/noscript\s*>/gi, " ")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<[^>]+>/g, " "))
+    .replace(/\s+/g, " ").trim().slice(0, MAX_AI_CHARS);
+}
+
+function confidenceScore(evidence: Dict): number {
+  const vals = Object.values(evidence).map((x: any) => Number(x?.confidence || 0)).filter((x) => x > 0);
+  return vals.length ? Math.round(vals.reduce((a,b) => a+b,0) / vals.length * 10000) / 10000 : 0;
+}
+
+async function dbFetch(path: string, options: RequestInit = {}): Promise<Response> {
+  const base = env("SUPABASE_URL");
+  const key = serviceKey();
+  if (!base || !key) throw new Error("supabase_service_key_missing");
+  const headers = new Headers(options.headers || {});
+  headers.set("apikey", key);
+  headers.set("Authorization", "Bearer " + key);
+  headers.set("Content-Type", "application/json");
+  return await fetch(base + "/rest/v1/" + path, { ...options, headers });
+}
+
+async function loadSiteProfile(domain: string): Promise<Dict | null> {
+  try {
+    const response = await dbFetch("site_profiles?domain=eq." + encodeURIComponent(domain) + "&select=platform,hints,ean_locations&limit=1");
+    if (!response.ok) return null;
+    const rows = await response.json();
+    return Array.isArray(rows) && rows.length ? rows[0] : null;
+  } catch { return null; }
+}
+
+
+async function reserveGeminiBudget(): Promise<boolean> {
+  const inputBudget = Math.max(2_400, Number(env("GEMINI_DAILY_INPUT_TOKEN_BUDGET") || 80_000));
+  const outputBudget = Math.max(180, Number(env("GEMINI_DAILY_OUTPUT_TOKEN_BUDGET") || 10_000));
+  try {
+    const response = await dbFetch("rpc/reserve_gemini_daily_budget", {
+      method: "POST",
+      body: JSON.stringify({
+        p_input_tokens: 2_400,
+        p_output_tokens: 180,
+        p_daily_input_budget: inputBudget,
+        p_daily_output_budget: outputBudget,
+      }),
+    });
+    if (!response.ok) return false;
+    return (await response.json()) === true;
+  } catch { return false; }
+}
+
+async function geminiFallback(url: string, fields: Dict, pageExcerpt: string): Promise<Dict> {
+  const apiKey = env("GEMINI_API_KEY");
+  if (!apiKey) return { used: false, error: "gemini_api_key_not_configured", input_tokens: 0, output_tokens: 0 };
+  if (!(await reserveGeminiBudget())) return { used: false, error: "gemini_daily_budget_exhausted_or_unavailable", input_tokens: 0, output_tokens: 0 };
+  const missing = ["ean","name","brand","category","subcategory"].filter((key) => !fields[key]);
+  if (!missing.length) return { used: false, error: null, input_tokens: 0, output_tokens: 0 };
+
+  const model = env("GEMINI_MODEL") || MODEL_DEFAULT;
+  const prompt = [
+    "Extract product fields from this product page excerpt.",
+    "Only use evidence explicitly present in the page. Never invent a barcode or EAN.",
+    "For EAN, return only a visible 8/12/13/14 digit GTIN with a valid check digit; otherwise return an empty string.",
+    "Do not overwrite the provided values. Fill only missing fields.",
+    "Category is the parent category; subcategory is the most specific child category.",
+    "Return exactly the JSON schema. Unknown values must be empty strings.",
+    "URL: " + url,
+    "Existing: " + JSON.stringify(fields),
+    "Missing: " + missing.join(","),
+    "Page excerpt: " + pageExcerpt,
+  ].join("\n");
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent", {
+      method: "POST",
+      signal: controller.signal,
+      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: {
+          temperature: 0,
+          maxOutputTokens: 180,
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: "OBJECT",
+            properties: {
+              ean: { type: "STRING" },
+              name: { type: "STRING" },
+              brand: { type: "STRING" },
+              category: { type: "STRING" },
+              subcategory: { type: "STRING" },
+            },
+            required: ["ean","name","brand","category","subcategory"],
+          },
+        },
+      }),
+    });
+    if (!response.ok) {
+      const code = response.status === 429 ? "gemini_rate_limited" :
+        response.status === 403 ? "gemini_permission_denied" :
+        response.status === 404 ? "gemini_model_not_found" : "gemini_http_" + response.status;
+      return { used: true, error: code, model, input_tokens: 0, output_tokens: 0 };
+    }
+    const body = await response.json();
+    const text = body?.candidates?.[0]?.content?.parts?.map((p: Dict) => p.text || "").join("") || "";
+    let parsed: Dict = {};
+    try { parsed = JSON.parse(text); } catch {
+      const candidate = text.match(/\{[\s\S]*\}/);
+      if (candidate) { try { parsed = JSON.parse(candidate[0]); } catch { parsed = {}; } }
+    }
+    const usage = body?.usageMetadata || {};
+    const inputTokens = Number(usage.promptTokenCount || 0);
+    const outputTokens = Number(usage.candidatesTokenCount || 0);
+    const enriched: Dict = {};
+    for (const key of ["ean","name","brand","category","subcategory"]) {
+      const value = cleanText(parsed[key]);
+      if (fields[key]) continue;
+      if (key === "ean") {
+        const valid = validGtin(value);
+        if (valid && pageExcerpt.includes(valid)) enriched.ean = valid;
+      } else if (value) enriched[key] = value;
+    }
+    return { used: true, error: null, model, input_tokens: inputTokens, output_tokens: outputTokens, fields: enriched };
+  } catch (error) {
+    return { used: true, error: error instanceof Error && error.name === "AbortError" ? "gemini_timeout" : "gemini_request_failed",
+      model, input_tokens: 0, output_tokens: 0 };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function verifyUserOrWorker(req: Request): Promise<"user" | "worker" | null> {
+  const token = req.headers.get("x-worker-token") || "";
+  if (token) {
+    try {
+      const response = await dbFetch("rpc/verify_extractor_worker_token", {
+        method: "POST",
+        body: JSON.stringify({ p_token: token }),
+      });
+      if (response.ok && (await response.json()) === true) return "worker";
+    } catch { /* fall through to user auth */ }
+  }
+
+  const auth = req.headers.get("authorization") || "";
+  const match = auth.match(/^Bearer\s+(.+)$/i);
+  const anon = publishableKey();
+  const base = env("SUPABASE_URL");
+  if (!match || !anon || !base) return null;
+  try {
+    const response = await fetch(base + "/auth/v1/user", {
+      headers: { "apikey": anon, "Authorization": "Bearer " + match[1] },
+    });
+    return response.ok ? "user" : null;
+  } catch { return null; }
+}
+
+async function saveExtraction(record: Dict, run: Dict): Promise<boolean> {
+  const response = await dbFetch("product_extractions?on_conflict=url", {
+    method: "POST",
+    headers: { "Prefer": "resolution=merge-duplicates,return=minimal" },
+    body: JSON.stringify(record),
+  });
+  if (!response.ok) throw new Error("persist_product_failed_" + response.status);
+  try {
+    await dbFetch("product_extraction_runs", {
+      method: "POST",
+      headers: { "Prefer": "return=minimal" },
+      body: JSON.stringify(run),
+    });
+  } catch { /* extraction data is already saved */ }
+  return true;
+}
+
+async function extractOne(inputUrl: string, useAi = true): Promise<Dict> {
+  const started = Date.now();
+  const startUrl = validateUrl(inputUrl);
+  const fetched = await fetchHtml(startUrl);
+  const finalUrl = fetched.finalUrl;
+  const host = finalUrl.hostname.toLowerCase().replace(/^www\./, "");
+  const profile = await loadSiteProfile(host);
+  const extracted = extractData(fetched.html, finalUrl);
+  const fields = extracted.fields;
+  const platform = detectPlatform(fetched.html, new Headers(), profile?.platform);
+  const evidence = extracted.evidence;
+  const excerpt = visibleText(fetched.html);
+  const needsAi = ["ean","name","brand","category","subcategory"].some((key) => !fields[key]);
+  const ai = useAi && needsAi
+    ? await geminiFallback(finalUrl.toString(), fields, excerpt)
+    : { used: false, error: null, input_tokens: 0, output_tokens: 0 };
+
+  if (ai.fields) {
+    for (const [key, value] of Object.entries(ai.fields)) {
+      if (!fields[key] && value) {
+        fields[key] = value;
+        evidence[key] = { method: "gemini_evidence_limited_fallback", confidence: 0.62 };
+      }
+    }
+  }
+
+  const required = ["ean","name","brand","category","subcategory"];
+  const missing = required.filter((key) => !fields[key]);
+  const status = missing.length === 0 ? "complete" : "partial";
+  const confidence = confidenceScore(evidence);
+  const record = {
+    url: finalUrl.toString(),
+    domain: host,
+    platform,
+    ean: fields.ean || null,
+    ean_verified: Boolean(validGtin(fields.ean)),
+    name: fields.name || null,
+    brand: fields.brand || null,
+    category: fields.category || null,
+    subcategory: fields.subcategory || null,
+    image_url: fields.image_url || null,
+    price: fields.price ?? null,
+    currency: fields.currency || null,
+    status,
+    confidence,
+    evidence,
+    ai_used: Boolean(ai.used),
+    ai_model: ai.model || null,
+    ai_input_tokens: Number(ai.input_tokens || 0),
+    ai_output_tokens: Number(ai.output_tokens || 0),
+    last_error: ai.error || null,
+    fetched_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  };
+  const run = {
+    url: finalUrl.toString(),
+    domain: host,
+    status,
+    platform,
+    ai_used: Boolean(ai.used),
+    ai_model: ai.model || null,
+    ai_input_tokens: Number(ai.input_tokens || 0),
+    ai_output_tokens: Number(ai.output_tokens || 0),
+    duration_ms: Date.now() - started,
+    error_code: ai.error || null,
+  };
+  const persisted = await saveExtraction(record, run);
+  return {
+    ...record,
+    missing_fields: missing,
+    ai_error: ai.error || null,
+    persisted,
+    diagnostics: extracted.platformHints,
+  };
+}
+
+async function enqueue(urls: string[]): Promise<Dict> {
+  const normalized = [...new Set(urls.map((raw) => validateUrl(raw).toString()))];
+  if (!normalized.length) throw new Error("no_valid_urls");
+  if (normalized.length > 100) throw new Error("maximum_100_urls_per_enqueue");
+  const rows = normalized.map((url) => ({
+    url, status: "pending", attempts: 0, max_attempts: 5,
+    next_attempt_at: new Date().toISOString(), locked_at: null,
+    last_error: null, updated_at: new Date().toISOString(),
+  }));
+  const response = await dbFetch("product_extraction_queue?on_conflict=url", {
+    method: "POST",
+    headers: { "Prefer": "resolution=merge-duplicates,return=representation" },
+    body: JSON.stringify(rows),
+  });
+  if (!response.ok) throw new Error("enqueue_failed_" + response.status);
+  const saved = await response.json();
+  return { queued: Array.isArray(saved) ? saved.length : normalized.length, urls: normalized };
+}
+
+async function processQueue(batchSize: number): Promise<Dict> {
+  const size = Math.max(1, Math.min(2, Math.trunc(batchSize || 2)));
+  const claimedResponse = await dbFetch("rpc/claim_product_extraction_jobs", {
+    method: "POST",
+    body: JSON.stringify({ p_limit: size }),
+  });
+  if (!claimedResponse.ok) throw new Error("queue_claim_failed_" + claimedResponse.status);
+  const claimed = await claimedResponse.json();
+  const jobs = Array.isArray(claimed) ? claimed : [];
+  const results: Dict[] = [];
+  for (const job of jobs) {
+    try {
+      const data = await extractOne(job.url, true);
+      await dbFetch("product_extraction_queue?id=eq." + encodeURIComponent(job.id), {
+        method: "PATCH",
+        body: JSON.stringify({ status: "completed", locked_at: null, last_error: null, updated_at: new Date().toISOString() }),
+      });
+      results.push({ id: job.id, status: "completed", url: job.url, fields_missing: data.missing_fields });
+    } catch (error) {
+      const code = error instanceof Error ? error.message.slice(0, 120) : "unknown_error";
+      const attempts = Number(job.attempts || 1);
+      const nextStatus = attempts >= Number(job.max_attempts || 5) ? "failed" : "pending";
+      const delayMinutes = Math.min(60, Math.pow(2, Math.max(0, attempts - 1)));
+      await dbFetch("product_extraction_queue?id=eq." + encodeURIComponent(job.id), {
+        method: "PATCH",
+        body: JSON.stringify({
+          status: nextStatus, locked_at: null, last_error: code,
+          next_attempt_at: new Date(Date.now() + delayMinutes * 60_000).toISOString(),
+          updated_at: new Date().toISOString(),
+        }),
+      });
+      results.push({ id: job.id, status: nextStatus, url: job.url, error: code });
+    }
+  }
+  return { claimed: jobs.length, results };
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: CORS_HEADERS });
+  if (req.method === "GET") {
+    return json({ service: "universal-product-extractor", version: "1.0.0", actions: ["extract","enqueue"], worker: "scheduled" });
+  }
+  if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
+
+  const actor = await verifyUserOrWorker(req);
+  if (!actor) return json({ error: "unauthorized" }, 401);
+
+  let body: Dict;
+  try {
+    const raw = await req.text();
+    if (raw.length > 60_000) return json({ error: "request_too_large" }, 413);
+    body = JSON.parse(raw);
+  } catch { return json({ error: "invalid_json" }, 400); }
+
+  const action = String(body.action || "extract");
+  try {
+    if (action === "process") {
+      if (actor !== "worker") return json({ error: "worker_only" }, 403);
+      return json(await processQueue(Number(body.batch_size || 2)));
+    }
+    if (actor !== "user") return json({ error: "user_auth_required" }, 403);
+    if (action === "enqueue") {
+      if (!Array.isArray(body.urls)) return json({ error: "urls_array_required" }, 400);
+      return json(await enqueue(body.urls.map(String)));
+    }
+    if (action === "extract") {
+      if (typeof body.url !== "string") return json({ error: "url_required" }, 400);
+      const useAi = body.use_ai !== false;
+      return json(await extractOne(body.url, useAi));
+    }
+    return json({ error: "unknown_action" }, 400);
+  } catch (error) {
+    const code = error instanceof Error ? error.message : "unexpected_error";
+    const clientError = /invalid_url|unsupported_protocol|credentials|private_host|ipv6_literal|nonstandard_port|maximum_100|no_valid_urls|url_required/.test(code);
+    return json({ error: code }, clientError ? 400 : 502);
+  }
+});
