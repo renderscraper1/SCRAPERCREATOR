@@ -621,11 +621,16 @@ function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict
   // no positive price was extracted, so footer/menu text cannot trigger it.
   const productHeadingIndex = html.search(/<h1\b/i);
   const productRegion = productHeadingIndex >= 0
-    ? html.slice(productHeadingIndex, productHeadingIndex + 8_000)
+    ? html.slice(Math.max(0, productHeadingIndex - 3_000), productHeadingIndex + 8_000)
     : "";
-  const quoteRequired = productRegion.length > 0 &&
-    /\bconsultar\b/i.test(visibleText(productRegion));
-  if (quoteRequired && (fields.price == null || Number(fields.price) <= 0)) {
+  const productRegionText = productRegion ? visibleText(productRegion) : "";
+  const outOfStock = /\bSIN\s+STOCK\b|\bAGOTADO\b|\bNO\s+DISPONIBLE\b/i.test(productRegionText);
+  const quoteRequired = !outOfStock && productRegion.length > 0 &&
+    /\bconsultar\b/i.test(productRegionText);
+  if (outOfStock && (fields.price == null || Number(fields.price) <= 0)) {
+    fields.price = null;
+    evidence.price = { method: "out_of_stock", confidence: 0.95 };
+  } else if (quoteRequired && (fields.price == null || Number(fields.price) <= 0)) {
     fields.price = null;
     evidence.price = { method: "quote_required", confidence: 0.92 };
   }
@@ -901,6 +906,7 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
     price_observed_at: fields.price != null && Number(fields.price) > 0 ? fetchedAt : null,
     price_observation_status: fields.price != null && Number(fields.price) > 0
       ? "observed"
+      : evidence.price?.method === "out_of_stock" ? "out_of_stock"
       : evidence.price?.method === "quote_required" ? "quote_required"
       : fields.price == null ? "missing" : "nonpositive",
     currency: fields.currency || null,
