@@ -6,7 +6,7 @@ INSERT INTO public.product_extractions(
   'https://hogarytecnologia.com.ar/p/abrelatas-con-destapador-kitchenaid-20cm/1160b26f-81a8-48e1-b436-22e2655a7114',
   'hogarytecnologia.com.ar',
   '1160b26f 81a8 48e1 B436 22e2655a7114',
-  NULL,NULL,false,NULL,'partial',0.62,
+  'KITCHENAID','7791293046877',true,987.65,'partial',0.62,
   '{"name":{"method":"product_url_slug","confidence":0.62},"page_fetch_failure":{"method":"robots_unavailable","source":"url_only_fallback"}}'::jsonb,
   '2026-12-01 12:00:00+00','2026-12-01 12:00:00+00','2026-12-01 12:00:00+00'
 ),
@@ -73,6 +73,10 @@ DECLARE
   repair_method text;
   original_fetched_at timestamptz;
   original_status text;
+  original_brand text;
+  original_ean text;
+  original_ean_verified boolean;
+  original_price numeric;
   untouched_count integer;
 BEGIN
   SELECT count(*) INTO repaired
@@ -84,8 +88,10 @@ BEGIN
   END IF;
 
   SELECT name,evidence->'name'->>'legacy_value',
-         evidence->'name'->'repair'->>'method',fetched_at,status
-    INTO first_name,previous_value,repair_method,original_fetched_at,original_status
+         evidence->'name'->'repair'->>'method',fetched_at,status,
+         brand,ean,ean_verified,price
+    INTO first_name,previous_value,repair_method,original_fetched_at,original_status,
+         original_brand,original_ean,original_ean_verified,original_price
   FROM public.product_extractions
   WHERE url='https://hogarytecnologia.com.ar/p/abrelatas-con-destapador-kitchenaid-20cm/1160b26f-81a8-48e1-b436-22e2655a7114';
 
@@ -98,6 +104,10 @@ BEGIN
   END IF;
   IF original_fetched_at <> '2026-12-01 12:00:00+00'::timestamptz OR original_status <> 'partial' THEN
     RAISE EXCEPTION 'repair must not rewrite fetch time or extraction status';
+  END IF;
+  IF original_brand <> 'KITCHENAID' OR original_ean <> '7791293046877'
+     OR original_ean_verified IS NOT TRUE OR original_price <> 987.65 THEN
+    RAISE EXCEPTION 'repair must preserve brand, EAN verification and price';
   END IF;
 
   SELECT name INTO second_name
