@@ -134,6 +134,18 @@ test("supports wildcard and terminal end-anchor robots patterns without regex in
   expect(isRobotsPathAllowed("/literal.path/item",rules)).toBe(false);
 });
 
+
+test("an empty specific user-agent group does not inherit wildcard-group rules",()=>{
+  const robots=[
+    "User-agent: UniversalProductExtractor",
+    "",
+    "User-agent: *",
+    "Disallow: /",
+  ].join("\n");
+  const rules=parseRobotsText(robots,"UniversalProductExtractor");
+  expect(isRobotsPathAllowed("/product/123",rules)).toBe(true);
+});
+
 test("defaults to allowed when no robots rules match and ignores empty Disallow",()=>{
   const rules=parseRobotsText([
     "User-agent: *",
