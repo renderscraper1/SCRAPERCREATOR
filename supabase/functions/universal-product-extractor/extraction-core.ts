@@ -341,6 +341,107 @@ export function breadcrumbPath(value: unknown, pageUrl?: URL, productName = ""):
   return result;
 }
 
+function htmlBreadcrumbPath(html: string, pageUrl: URL, productName = ""): string[] {
+  const breadcrumbAnchors = new Set<number>();
+  const stack: Array<{ tag: string; marked: boolean }> = [];
+  const voidTags = new Set([
+    "area","base","br","col","embed","hr","img","input","link","meta","param","source","track","wbr",
+  ]);
+  const tagPattern = /<\/?([a-z][a-z0-9:-]*)\b([^>]*)>/gi;
+  let tagMatch: RegExpExecArray | null;
+
+  // Recognize explicit breadcrumb containers and links, including VTEX's
+  // vtex-breadcrumb-* classes. Ordinary navigation menus are not breadcrumbs.
+  while ((tagMatch = tagPattern.exec(html))) {
+    const tag = tagMatch[1].toLowerCase();
+    const rawTag = tagMatch[0];
+    if (rawTag.startsWith("</")) {
+      for (let i = stack.length - 1; i >= 0; i--) {
+        if (stack[i].tag === tag) {
+          stack.length = i;
+          break;
+        }
+      }
+      continue;
+    }
+
+    const attributes = attrs(tagMatch[2] || "");
+    const markerText = [
+      attributes.class,
+      attributes["aria-label"],
+      attributes.itemtype,
+      attributes.itemprop,
+      attributes["data-testid"],
+      attributes["data-test"],
+    ].filter(Boolean).join(" ");
+    const ownBreadcrumbMarker =
+      /bread[\s_-]?crumb|crumb/i.test(markerText) ||
+      /schema\.org\/BreadcrumbList/i.test(markerText);
+    const inBreadcrumb = ownBreadcrumbMarker || stack.some((entry) => entry.marked);
+
+    if (tag === "a" && inBreadcrumb) breadcrumbAnchors.add(tagMatch.index);
+    if (!voidTags.has(tag) && !/\/\s*>$/.test(rawTag)) {
+      stack.push({ tag, marked: inBreadcrumb });
+    }
+  }
+
+  const normalizeUrl = (value: string): string => {
+    try {
+      const url = new URL(value, pageUrl);
+      const host = url.hostname.toLowerCase().replace(/^www\./, "");
+      const pageHost = pageUrl.hostname.toLowerCase().replace(/^www\./, "");
+      if (host !== pageHost) return "";
+      url.hash = "";
+      url.search = "";
+      url.hostname = host;
+      url.pathname = url.pathname.replace(/\/+$/, "") || "/";
+      return url.origin + url.pathname;
+    } catch {
+      return "";
+    }
+  };
+  const normalizeLabel = (value: string) => value.normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/gi, " ")
+    .trim()
+    .toLowerCase();
+
+  const currentUrl = normalizeUrl(pageUrl.toString());
+  const normalizedProduct = normalizeLabel(productName);
+  const ignored = /^(home|inicio|principal|portada|productos?|products?|product detail|detalle de producto|ficha de producto)$/i;
+  const found: Array<{ name: string; url: string }> = [];
+  const anchorPattern = /<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi;
+  let anchorMatch: RegExpExecArray | null;
+
+  while ((anchorMatch = anchorPattern.exec(html))) {
+    if (!breadcrumbAnchors.has(anchorMatch.index)) continue;
+    const attributes = attrs(anchorMatch[1] || "");
+    const href = String(attributes.href || "").trim();
+    if (!href || /^(?:javascript:|mailto:|tel:|data:)/i.test(href)) continue;
+    const url = normalizeUrl(href);
+    if (!url) continue;
+    const name = cleanText(anchorMatch[2] || attributes["aria-label"] || attributes.title || "");
+    if (!name || ignored.test(name)) continue;
+
+    const normalizedName = normalizeLabel(name);
+    if ((currentUrl && url === currentUrl) ||
+        (normalizedProduct && normalizedName &&
+          (normalizedName === normalizedProduct ||
+           normalizedName.startsWith(normalizedProduct + " ") ||
+           normalizedProduct.startsWith(normalizedName + " ")))) {
+      continue;
+    }
+    if (!found.some((entry) =>
+      normalizeLabel(entry.name) === normalizedName || entry.url === url
+    )) {
+      found.push({ name, url });
+    }
+    if (found.length >= 12) break;
+  }
+
+  return found.map((entry) => entry.name);
+}
+
 export function splitCategory(value: string): { category: string; subcategory: string } {
   const parts = value.split(/\s*(?:>|\/|\|»)\s*/).map((x) => x.trim()).filter(Boolean);
   if (parts.length >= 2) return { category: parts.at(-2) || "", subcategory: parts.at(-1) || "" };
@@ -506,10 +607,27 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
   if (!fields.category || !fields.subcategory) {
     const paths = breadcrumbPath(allJson, baseUrl, fields.name || "");
     if (paths.length >= 2) {
-      if (!fields.category) fields.category = paths.at(-2) || "";
-      if (!fields.subcategory) fields.subcategory = paths.at(-1) || "";
-      evidence.category = evidence.category || { method: "schema_breadcrumbs", confidence: 0.88 };
-      evidence.subcategory = { method: "schema_breadcrumbs", confidence: 0.88 };
+      if (!fields.category) {
+        fields.category = paths.at(-2) || "";
+        evidence.category = { method: "schema_breadcrumbs", confidence: 0.88 };
+      }
+      if (!fields.subcategory) {
+        fields.subcategory = paths.at(-1) || "";
+        evidence.subcategory = { method: "schema_breadcrumbs", confidence: 0.88 };
+      }
+    }
+  }
+  if (!fields.category || !fields.subcategory) {
+    const htmlPaths = htmlBreadcrumbPath(html, baseUrl, fields.name || "");
+    if (htmlPaths.length >= 2) {
+      if (!fields.category) {
+        fields.category = htmlPaths.at(-2) || "";
+        evidence.category = { method: "html_breadcrumbs", confidence: 0.86 };
+      }
+      if (!fields.subcategory) {
+        fields.subcategory = htmlPaths.at(-1) || "";
+        evidence.subcategory = { method: "html_breadcrumbs", confidence: 0.86 };
+      }
     }
   }
   if (!fields.category || !fields.subcategory) {
