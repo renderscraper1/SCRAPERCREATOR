@@ -341,23 +341,26 @@ function humanize(value: string): string {
   return decode(value.replace(/[-_]+/g, " ").replace(/\.(html?|php)$/i,""))
     .replace(/\s+/g," ").trim().replace(/\b\p{L}/gu,(m)=>m.toUpperCase()).slice(0,120);
 }
+function candidateRow(domain: string, url: URL, title: string, source: string,
+  type: string, status: string, score: number, reason: string, evidence: Dict = {}): Dict {
+  const now = new Date().toISOString();
+  return { domain, url:url.toString(), normalized_url:normalizeUrl(url), title:title.slice(0,160)||null,
+    discovered_from:source, candidate_type:type, status, score:Math.min(1,Math.max(0,score)),
+    reason, evidence, first_seen_at:now, last_seen_at:now };
+}
+function categoryPageRow(domain: string, url: URL, source: string): Dict {
+  const now = new Date().toISOString();
+  return { domain, category_url:categoryRoot(url), page_url:url.toString(), normalized_url:normalizeUrl(url),
+    page_number:pageNumber(url), status:"pending", attempts:0, max_attempts:4,
+    next_attempt_at:now, discovered_from:source, created_at:now, updated_at:now };
+}
 async function saveCandidate(domain: string, url: URL, title: string, source: string,
   type: string, status: string, score: number, reason: string, evidence: Dict = {}): Promise<void> {
-  await insertRows("site_crawl_candidates", [{
-    domain, url:url.toString(), normalized_url:normalizeUrl(url), title:title.slice(0,160) || null,
-    discovered_from:source, candidate_type:type, status, score:Math.min(1,Math.max(0,score)),
-    reason, evidence, first_seen_at:new Date().toISOString(), last_seen_at:new Date().toISOString(),
-  }], "domain,normalized_url");
+  await insertRows("site_crawl_candidates",[candidateRow(domain,url,title,source,type,status,score,reason,evidence)],
+    "domain,normalized_url");
 }
 async function addCategoryPage(domain: string, url: URL, title: string, source: string): Promise<void> {
-  const root = new URL(categoryRoot(url));
-  const number = pageNumber(url);
-  await insertRows("site_category_pages", [{
-    domain, category_url:root.toString(), page_url:url.toString(), normalized_url:normalizeUrl(url),
-    page_number:number, status:"pending", attempts:0, max_attempts:4,
-    next_attempt_at:new Date().toISOString(), discovered_from:source,
-    created_at:new Date().toISOString(), updated_at:new Date().toISOString(),
-  }], "domain,normalized_url");
+  await insertRows("site_category_pages",[categoryPageRow(domain,url,source)],"domain,normalized_url");
 }
 async function enqueueProducts(domain: string, links: Array<{url:URL;title:string;hints:string}>, source: string): Promise<number> {
   const unique = new Map<string,URL>();
@@ -374,15 +377,17 @@ async function enqueueProducts(domain: string, links: Array<{url:URL;title:strin
     method:"POST",headers:{"Prefer":"resolution=ignore-duplicates,return=minimal"},body:JSON.stringify(rows),
   });
   if (!response.ok) throw new Error("product_queue_insert_" + response.status);
-  for (const url of urls) {
-    await saveCandidate(domain,url,"",source,"product","queued",0.92,"product_url_pattern",{source});
-  }
+  const candidates = urls.map((url)=>candidateRow(domain,url,"",source,"product","queued",0.92,
+    "product_url_pattern",{source}));
+  await insertRows("site_crawl_candidates",candidates,"domain,normalized_url");
   return urls.length;
 }
 async function discoverSitemap(home: URL, domain: string): Promise<{products:number;categories:number}> {
-  let products = 0, categories = 0;
-  const sitemapUrls = [new URL("/sitemap.xml",home.origin), new URL("/sitemap_index.xml",home.origin)];
+  const productLinks: Array<{url:URL;title:string;hints:string}> = [];
+  const categoryRows: Dict[] = [];
+  const candidateRows: Dict[] = [];
   const seen = new Set<string>();
+  const sitemapUrls = [new URL("/sitemap.xml",home.origin), new URL("/sitemap_index.xml",home.origin)];
   for (const sitemapUrl of sitemapUrls) {
     let raw = "";
     try { raw = (await fetchPage(sitemapUrl,domain)).html; } catch { continue; }
@@ -401,20 +406,24 @@ async function discoverSitemap(home: URL, domain: string): Promise<{products:num
       const key = normalizeUrl(url);
       if (seen.has(key)) continue;
       seen.add(key);
+      const label = humanize(url.pathname.split("/").filter(Boolean).at(-1)||"");
       if (isPromo(url,"")) {
-        await saveCandidate(domain,url,"",sitemapUrl.toString(),"promo","rejected",0,"seasonal_or_promotional");
+        candidateRows.push(candidateRow(domain,url,label,sitemapUrl.toString(),"promo","rejected",0,
+          "seasonal_or_promotional",{source:"sitemap"}));
       } else if (isLikelyProduct(url,"")) {
-        products += await enqueueProducts(domain,[{url,title:"",hints:""}],sitemapUrl.toString());
-      } else if (categoryPathHint(url) && !isUtility(url)) {
-        await addCategoryPage(domain,url,humanize(url.pathname.split("/").filter(Boolean).at(-1)||""),sitemapUrl.toString());
-        await saveCandidate(domain,url,humanize(url.pathname.split("/").filter(Boolean).at(-1)||""),sitemapUrl.toString(),
-          "category","pending",0.7,"category_path_in_sitemap",{source:"sitemap"});
-        categories++;
+        productLinks.push({url,title:"",hints:""});
+      } else if (categoryPathHint(url) && !isUtility(url) && categoryRows.length < 120) {
+        categoryRows.push(categoryPageRow(domain,url,sitemapUrl.toString()));
+        candidateRows.push(candidateRow(domain,url,label,sitemapUrl.toString(),"category","pending",0.7,
+          "category_path_in_sitemap",{source:"sitemap"}));
       }
     }
     if (seen.size) break;
   }
-  return {products,categories};
+  const products = await enqueueProducts(domain,productLinks,home.toString());
+  await insertRows("site_category_pages",categoryRows,"domain,normalized_url");
+  await insertRows("site_crawl_candidates",candidateRows,"domain,normalized_url");
+  return {products,categories:categoryRows.length};
 }
 async function processHome(job: Dict): Promise<Dict> {
   const domain = normalizeDomain(String(job.domain || ""));
@@ -431,17 +440,21 @@ async function processHome(job: Dict): Promise<Dict> {
     const page = await fetchPage(base,domain);
     const list = anchors(page.html,page.url,domain);
     const productLinks: Array<{url:URL;title:string;hints:string}> = [];
-    let categoryCount = 0, rejectedPromos = 0;
+    const categoryRows: Dict[] = [];
+    const candidateRows: Dict[] = [];
+    const promoRows: Dict[] = [];
+    const utilityRows: Dict[] = [];
     for (const link of list) {
       if (link.url.pathname === page.url.pathname && link.url.search === page.url.search) continue;
       const hints = link.classHints + " " + link.parentHints;
       if (isPromo(link.url,link.title)) {
-        await saveCandidate(domain,link.url,link.title,page.url.toString(),"promo","rejected",0,"seasonal_or_promotional");
-        rejectedPromos++;
+        promoRows.push(candidateRow(domain,link.url,link.title,page.url.toString(),"promo","rejected",0,
+          "seasonal_or_promotional"));
         continue;
       }
       if (isUtility(link.url)) {
-        await saveCandidate(domain,link.url,link.title,page.url.toString(),"utility","rejected",0,"utility_or_non_catalog_page");
+        utilityRows.push(candidateRow(domain,link.url,link.title,page.url.toString(),"utility","rejected",0,
+          "utility_or_non_catalog_page"));
         continue;
       }
       if (isLikelyProduct(link.url,link.title,hints)) {
@@ -449,22 +462,24 @@ async function processHome(job: Dict): Promise<Dict> {
         continue;
       }
       const score = categoryScore(link.url,link.title,hints);
-      if (score >= 3 && pathDepth(link.url) > 0) {
-        await addCategoryPage(domain,link.url,link.title,page.url.toString());
-        await saveCandidate(domain,link.url,link.title,page.url.toString(),"category","pending",Math.min(1,score/6),
-          "category_link_candidate",{path_hint:categoryPathHint(link.url),navigation_hint:/nav|menu/i.test(hints)});
-        categoryCount++;
+      if (score >= 3 && pathDepth(link.url) > 0 && categoryRows.length < 180) {
+        categoryRows.push(categoryPageRow(domain,link.url,page.url.toString()));
+        candidateRows.push(candidateRow(domain,link.url,link.title,page.url.toString(),"category","pending",
+          Math.min(1,score/6),"category_link_candidate",
+          {path_hint:categoryPathHint(link.url),navigation_hint:/nav|menu/i.test(hints)}));
       }
     }
+    await insertRows("site_category_pages",categoryRows,"domain,normalized_url");
+    await insertRows("site_crawl_candidates",[...candidateRows,...promoRows,...utilityRows],"domain,normalized_url");
     const productCount = await enqueueProducts(domain,productLinks,page.url.toString());
     const sitemap = await discoverSitemap(base,domain);
     await dbFetch("site_crawl_jobs?domain=eq."+encodeURIComponent(domain),{
       method:"PATCH",body:JSON.stringify({status:"completed",locked_at:null,last_error:null,pages_scanned:1,
-        categories_found:categoryCount+sitemap.categories,product_urls_found:productCount+sitemap.products,
+        categories_found:categoryRows.length+sitemap.categories,product_urls_found:productCount+sitemap.products,
         last_scanned_at:new Date().toISOString(),updated_at:new Date().toISOString()}),
     });
-    return {domain,status:"completed",categories:categoryCount+sitemap.categories,
-      products:productCount+sitemap.products,promo_links_rejected:rejectedPromos,duration_ms:Date.now()-started};
+    return {domain,status:"completed",categories:categoryRows.length+sitemap.categories,
+      products:productCount+sitemap.products,promo_links_rejected:promoRows.length,duration_ms:Date.now()-started};
   } catch (error) {
     const reason = error instanceof Error ? error.message.slice(0,120) : "unknown_error";
     const attempts = Number(job.attempts || 1);
