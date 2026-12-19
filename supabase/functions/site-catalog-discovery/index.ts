@@ -8,7 +8,7 @@ const CORS = {
   "Access-Control-Allow-Headers": "content-type, x-worker-token",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
 };
-const MAX_BYTES = 2_000_000;
+const MAX_BYTES = 4_000_000;
 const USER_AGENT = "UniversalProductDiscovery/1.0";
 const robotsCache = new Map<string, { allowed: boolean; rules: Array<{path:string; allow:boolean}> }>();
 
@@ -88,8 +88,7 @@ function normalizeUrl(input: URL): string {
   for (const key of [...url.searchParams.keys()]) {
     const k = key.toLowerCase();
     if (k.startsWith("utm_") || ["gclid","fbclid","yclid","mc_cid","mc_eid","ref","referrer",
-      "sort","sort_by","order","view","filter","filters","page","pagina","p","page_number",
-      "pagenumber","product-page","start","offset","limit"].includes(k) || k.startsWith("filter.")) {
+      "sort","sort_by","order","view","filter","filters"].includes(k) || k.startsWith("filter.")) {
       url.searchParams.delete(key);
     }
   }
@@ -338,8 +337,9 @@ function paginationInfo(list: Anchor[], current: URL, domain: string): {items:Ar
   return {items:items.slice(0,4), method:method || "none", parameter};
 }
 function humanize(value: string): string {
-  return decode(value.replace(/[-_]+/g, " ").replace(/\.(html?|php)$/i,""))
-    .replace(/\s+/g," ").trim().replace(/\b\p{L}/gu,(m)=>m.toUpperCase()).slice(0,120);
+  const clean = decode(value.replace(/[-_]+/g, " ").replace(/\.(html?|php)$/i,""))
+    .replace(/\s+/g," ").trim().slice(0,120);
+  return clean.split(" ").map((word)=>word ? word.charAt(0).toLocaleUpperCase()+word.slice(1) : "").join(" ");
 }
 function candidateRow(domain: string, url: URL, title: string, source: string,
   type: string, status: string, score: number, reason: string, evidence: Dict = {}): Dict {
