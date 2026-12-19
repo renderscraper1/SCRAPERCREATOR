@@ -777,7 +777,7 @@ async function saveCategory(domain: string, canonical: string, name: string, sco
     ].map(normalizeProductFingerprint).filter(Boolean))].slice(0,120);
     const mergedSignals = { ...oldSignals, ...signals, product_url_keys:productKeys,
       product_url_keys_version:2,
-      product_url_fingerprint:"product_path_without_seller_sku_variant_parameters" };
+      product_url_fingerprint:"product_path_without_offer_variant_and_category_entry_parameters" };
     await dbFetch("site_categories?id=eq."+encodeURIComponent(row.id),{
       method:"PATCH",body:JSON.stringify({name:name||"Categoría",pages_seen:Number(row.pages_seen||0)+1,
         product_urls_discovered:Number(row.product_urls_discovered||0)+Number(signals.product_links||0),
@@ -785,10 +785,16 @@ async function saveCategory(domain: string, canonical: string, name: string, sco
     });
     return String(row.id);
   }
+  const initialSignals = { ...signals,
+    product_url_keys:[...new Set((Array.isArray(signals.product_url_keys)?signals.product_url_keys:[])
+      .map(normalizeProductFingerprint).filter(Boolean))].slice(0,120),
+    product_url_keys_version:2,
+    product_url_fingerprint:"product_path_without_offer_variant_and_category_entry_parameters",
+  };
   const response = await dbFetch("site_categories?on_conflict=domain,canonical_url",{
     method:"POST",headers:{"Prefer":"resolution=ignore-duplicates,return=representation"},
     body:JSON.stringify({domain,canonical_url:canonical,name:name||"Categoría",pages_seen:1,
-      product_urls_discovered:Number(signals.product_links||0),confidence:score,signals,last_crawled_at:now,
+      product_urls_discovered:Number(signals.product_links||0),confidence:score,signals:initialSignals,last_crawled_at:now,
       updated_at:now,first_seen_at:now}),
   });
   if (!response.ok) throw new Error("category_persist_"+response.status);
