@@ -662,7 +662,7 @@ async function saveExtraction(record: Dict, run: Dict): Promise<boolean> {
   return true;
 }
 
-async function extractOne(inputUrl: string, useAi = true): Promise<Dict> {
+async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcerpt = false): Promise<Dict> {
   const started = Date.now();
   const startUrl = validateUrl(inputUrl);
   const fetched = await fetchHtml(startUrl);
@@ -746,6 +746,7 @@ async function extractOne(inputUrl: string, useAi = true): Promise<Dict> {
     ai_error: ai.error || null,
     persisted,
     diagnostics: extracted.platformHints,
+    ...(includeEnrichmentExcerpt ? { enrichment_excerpt: excerpt } : {}),
   };
 }
 
@@ -768,8 +769,148 @@ async function enqueue(urls: string[]): Promise<Dict> {
   return { queued: Array.isArray(saved) ? saved.length : normalized.length, urls: normalized };
 }
 
+function nextGeminiBudgetReset(): string {
+  const retryAt=new Date();
+  retryAt.setUTCDate(retryAt.getUTCDate()+1);
+  retryAt.setUTCHours(0,5,0,0);
+  return retryAt.toISOString();
+}
+async function enqueueProductEnrichment(url:string,domain:string,pageExcerpt:string,missingFields:string[]):Promise<boolean>{
+  const missing=[...new Set(missingFields)].filter((key)=>["ean","name","brand","category","subcategory"].includes(key));
+  const excerpt=String(pageExcerpt||"").slice(0,MAX_AI_CHARS);
+  if(!url||!domain||!missing.length||!excerpt)return false;
+  const now=new Date().toISOString();
+  const response=await dbFetch("product_enrichment_queue?on_conflict=url",{
+    method:"POST",headers:{"Prefer":"resolution=merge-duplicates,return=minimal"},
+    body:JSON.stringify([{url,domain,page_excerpt:excerpt,missing_fields:missing,status:"pending",
+      attempts:0,max_attempts:8,next_attempt_at:now,locked_at:null,last_error:null,updated_at:now}]),
+  });
+  if(!response.ok)throw new Error("enqueue_product_enrichment_"+response.status);
+  return true;
+}
+async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
+  const size=Math.max(1,Math.min(2,Math.trunc(batchSize||1)));
+  const claimedResponse=await dbFetch("rpc/claim_product_enrichment_jobs",{
+    method:"POST",body:JSON.stringify({p_limit:size}),
+  });
+  if(!claimedResponse.ok)throw new Error("enrichment_claim_failed_"+claimedResponse.status);
+  const claimed=await claimedResponse.json();
+  const jobs=Array.isArray(claimed)?claimed:[];
+  const results:Dict[]=[];
+  for(const job of jobs){
+    const startedAt=Date.now();
+    try{
+      const productResponse=await dbFetch("product_extractions?url=eq."+encodeURIComponent(job.url)+"&select=*&limit=1");
+      if(!productResponse.ok)throw new Error("enrichment_product_read_"+productResponse.status);
+      const products=await productResponse.json();
+      if(!Array.isArray(products)||!products.length){
+        await dbFetch("product_enrichment_queue?id=eq."+encodeURIComponent(job.id),{
+          method:"PATCH",body:JSON.stringify({status:"failed",locked_at:null,last_error:"product_record_not_found",
+            page_excerpt:"",updated_at:new Date().toISOString()}),
+        });
+        results.push({id:job.id,url:job.url,status:"failed",error:"product_record_not_found"});
+        continue;
+      }
+      const record=products[0] as Dict;
+      const fields:Dict={ean:record.ean||"",name:record.name||"",brand:record.brand||"",
+        category:record.category||"",subcategory:record.subcategory||""};
+      const missingBefore=["ean","name","brand","category","subcategory"].filter((key)=>!fields[key]);
+      if(!missingBefore.length){
+        await dbFetch("product_enrichment_queue?id=eq."+encodeURIComponent(job.id),{
+          method:"PATCH",body:JSON.stringify({status:"completed",locked_at:null,last_error:null,page_excerpt:"",
+            missing_fields:[],updated_at:new Date().toISOString()}),
+        });
+        results.push({id:job.id,url:job.url,status:"already_complete"});
+        continue;
+      }
+      const ai=await geminiFallback(String(job.url),fields,String(job.page_excerpt||""));
+      const aiError=String(ai.error||"");
+      if(aiError==="gemini_daily_budget_exhausted_or_unavailable"||aiError==="gemini_api_key_not_configured"){
+        const retryAt=nextGeminiBudgetReset();
+        await dbFetch("product_enrichment_queue?id=eq."+encodeURIComponent(job.id),{
+          method:"PATCH",body:JSON.stringify({status:"pending",attempts:Math.max(0,Number(job.attempts||1)-1),
+            locked_at:null,last_error:aiError,next_attempt_at:retryAt,updated_at:new Date().toISOString()}),
+        });
+        results.push({id:job.id,url:job.url,status:"deferred_until_budget_reset",retry_at:retryAt,error:aiError});
+        continue;
+      }
+      const retryable=/^(gemini_rate_limited|gemini_timeout|gemini_request_failed|gemini_http_(408|429|500|502|503|504))$/.test(aiError);
+      if(retryable){
+        const attempts=Number(job.attempts||1),maxAttempts=Number(job.max_attempts||8);
+        const nextStatus=attempts>=maxAttempts?"failed":"pending";
+        const delayMinutes=Math.min(360,Math.pow(2,Math.max(0,attempts-1)));
+        await dbFetch("product_enrichment_queue?id=eq."+encodeURIComponent(job.id),{
+          method:"PATCH",body:JSON.stringify({status:nextStatus,locked_at:null,last_error:aiError,
+            next_attempt_at:new Date(Date.now()+delayMinutes*60_000).toISOString(),updated_at:new Date().toISOString()}),
+        });
+        results.push({id:job.id,url:job.url,status:nextStatus,error:aiError});
+        continue;
+      }
+      if(aiError){
+        await dbFetch("product_extractions?url=eq."+encodeURIComponent(job.url),{
+          method:"PATCH",body:JSON.stringify({last_error:aiError,updated_at:new Date().toISOString()}),
+        });
+        await dbFetch("product_enrichment_queue?id=eq."+encodeURIComponent(job.id),{
+          method:"PATCH",body:JSON.stringify({status:"failed",locked_at:null,last_error:aiError,page_excerpt:"",
+            updated_at:new Date().toISOString()}),
+        });
+        results.push({id:job.id,url:job.url,status:"failed",error:aiError});
+        continue;
+      }
+      const evidence=record.evidence&&typeof record.evidence==="object"?{...record.evidence}:{};
+      for(const [key,value] of Object.entries(ai.fields||{})){
+        if(!fields[key]&&value){
+          fields[key]=value;
+          evidence[key]={method:"gemini_evidence_limited_fallback",confidence:0.62};
+        }
+      }
+      const missing=["ean","name","brand","category","subcategory"].filter((key)=>!fields[key]);
+      const status=missing.length?"partial":"complete";
+      const now=new Date().toISOString();
+      const update={
+        ean:fields.ean||null,ean_verified:Boolean(validGtin(fields.ean)),
+        name:fields.name||null,brand:fields.brand||null,category:fields.category||null,
+        subcategory:fields.subcategory||null,status,confidence:confidenceScore(evidence),evidence,
+        ai_used:Boolean(ai.used)||Boolean(record.ai_used),ai_model:ai.model||record.ai_model||null,
+        ai_input_tokens:Number(record.ai_input_tokens||0)+Number(ai.input_tokens||0),
+        ai_output_tokens:Number(record.ai_output_tokens||0)+Number(ai.output_tokens||0),
+        last_error:missing.length?"ai_returned_no_new_evidence":null,updated_at:now,fetched_at:now,
+      };
+      const updateResponse=await dbFetch("product_extractions?url=eq."+encodeURIComponent(job.url),{
+        method:"PATCH",body:JSON.stringify(update),
+      });
+      if(!updateResponse.ok)throw new Error("enrichment_product_update_"+updateResponse.status);
+      try{
+        await dbFetch("product_extraction_runs",{
+          method:"POST",headers:{"Prefer":"return=minimal"},
+          body:JSON.stringify({url:job.url,domain:job.domain,status,platform:record.platform,ai_used:Boolean(ai.used),
+            ai_model:ai.model||null,ai_input_tokens:Number(ai.input_tokens||0),ai_output_tokens:Number(ai.output_tokens||0),
+            duration_ms:Date.now()-startedAt,error_code:missing.length?"ai_returned_no_new_evidence":null}),
+        });
+      }catch{/* persisted product fields remain the source of truth */}
+      const queueResponse=await dbFetch("product_enrichment_queue?id=eq."+encodeURIComponent(job.id),{
+        method:"PATCH",body:JSON.stringify({status:"completed",locked_at:null,last_error:null,page_excerpt:"",
+          missing_fields:missing,updated_at:now}),
+      });
+      if(!queueResponse.ok)throw new Error("enrichment_queue_update_"+queueResponse.status);
+      results.push({id:job.id,url:job.url,status:"completed",product_status:status,fields_missing:missing,
+        ai_used:Boolean(ai.used),duration_ms:Date.now()-startedAt});
+    }catch(error){
+      const code=error instanceof Error?error.message.slice(0,120):"unknown_error";
+      const attempts=Number(job.attempts||1),maxAttempts=Number(job.max_attempts||8);
+      const nextStatus=attempts>=maxAttempts?"failed":"pending";
+      const delayMinutes=Math.min(360,Math.pow(2,Math.max(0,attempts-1)));
+      await dbFetch("product_enrichment_queue?id=eq."+encodeURIComponent(job.id),{
+        method:"PATCH",body:JSON.stringify({status:nextStatus,locked_at:null,last_error:code,
+          next_attempt_at:new Date(Date.now()+delayMinutes*60_000).toISOString(),updated_at:new Date().toISOString()}),
+      });
+      results.push({id:job.id,url:job.url,status:nextStatus,error:code});
+    }
+  }
+  return {claimed:jobs.length,results};
+}
 async function processQueue(batchSize: number): Promise<Dict> {
-  const size = Math.max(1, Math.min(2, Math.trunc(batchSize || 2)));
+  const size = Math.max(1, Math.min(5, Math.trunc(batchSize || 2)));
   const claimedResponse = await dbFetch("rpc/claim_product_extraction_jobs", {
     method: "POST",
     body: JSON.stringify({ p_limit: size }),
@@ -781,113 +922,47 @@ async function processQueue(batchSize: number): Promise<Dict> {
   for (const job of jobs) {
     const startedAt = Date.now();
     try {
-      const data = await extractOne(job.url, true);
-      const aiError = String(data.ai_error || "");
-
-      // A daily budget/key-unavailable response is not a completed extraction.
-      // Return the job to the queue for the next UTC budget window without
-      // consuming one of its retry attempts.
-      if (aiError === "gemini_daily_budget_exhausted_or_unavailable" ||
-          aiError === "gemini_api_key_not_configured") {
-        const retryAt = new Date();
-        retryAt.setUTCDate(retryAt.getUTCDate() + 1);
-        retryAt.setUTCHours(0, 5, 0, 0);
-        const restoredAttempts = Math.max(0, Number(job.attempts || 1) - 1);
-        await dbFetch("product_extraction_queue?id=eq." + encodeURIComponent(job.id), {
-          method: "PATCH",
-          body: JSON.stringify({
-            status: "pending",
-            attempts: restoredAttempts,
-            locked_at: null,
-            last_error: aiError,
-            next_attempt_at: retryAt.toISOString(),
-            updated_at: new Date().toISOString(),
-          }),
-        });
-        results.push({
-          id: job.id,
-          status: "deferred_until_budget_reset",
-          url: job.url,
-          retry_at: retryAt.toISOString(),
-          error: aiError,
-          fields_missing: data.missing_fields,
-        });
-        continue;
+      // Deterministic extraction never waits on the AI budget.
+      const data = await extractOne(job.url, false, true);
+      let enrichmentQueued = false;
+      const missingFields = Array.isArray(data.missing_fields) ? data.missing_fields.map(String) : [];
+      if (data.persisted && missingFields.length) {
+        enrichmentQueued = await enqueueProductEnrichment(
+          String(data.url || job.url), String(data.domain || new URL(job.url).hostname),
+          String(data.enrichment_excerpt || ""), missingFields,
+        );
       }
-
-      // Retry transient Gemini failures instead of silently completing partial
-      // records. Permanent model/permission errors remain visible for review.
-      const retryableAiError = /^(gemini_rate_limited|gemini_timeout|gemini_request_failed|gemini_http_(408|429|500|502|503|504))$/.test(aiError);
-      if (retryableAiError) {
-        const attempts = Number(job.attempts || 1);
-        const maxAttempts = Number(job.max_attempts || 5);
-        const nextStatus = attempts >= maxAttempts ? "failed" : "pending";
-        const delayMinutes = Math.min(60, Math.pow(2, Math.max(0, attempts - 1)));
-        await dbFetch("product_extraction_queue?id=eq." + encodeURIComponent(job.id), {
-          method: "PATCH",
-          body: JSON.stringify({
-            status: nextStatus,
-            locked_at: null,
-            last_error: aiError,
-            next_attempt_at: new Date(Date.now() + delayMinutes * 60_000).toISOString(),
-            updated_at: new Date().toISOString(),
-          }),
-        });
-        results.push({
-          id: job.id,
-          status: nextStatus,
-          url: job.url,
-          error: aiError,
-          fields_missing: data.missing_fields,
-        });
-        continue;
-      }
-
-      await dbFetch("product_extraction_queue?id=eq." + encodeURIComponent(job.id), {
+      const queueResponse = await dbFetch("product_extraction_queue?id=eq." + encodeURIComponent(job.id), {
         method: "PATCH",
-        body: JSON.stringify({
-          status: "completed",
-          locked_at: null,
-          last_error: null,
-          updated_at: new Date().toISOString(),
-        }),
+        body: JSON.stringify({ status:"completed",locked_at:null,last_error:null,updated_at:new Date().toISOString() }),
       });
-      results.push({
-        id: job.id,
-        status: "completed",
-        url: job.url,
-        fields_missing: data.missing_fields,
-      });
+      if (!queueResponse.ok) throw new Error("product_queue_complete_" + queueResponse.status);
+      results.push({id:job.id,status:"completed",url:job.url,product_status:data.status,
+        fields_missing:missingFields,enrichment_queued:enrichmentQueued});
     } catch (error) {
-      const code = error instanceof Error ? error.message.slice(0, 120) : "unknown_error";
+      const code = error instanceof Error ? error.message.slice(0,120) : "unknown_error";
       let failedDomain = "";
       try { failedDomain = new URL(job.url).hostname.toLowerCase().replace(/^www\\./, ""); } catch { /* invalid URL already logged below */ }
       try {
         await dbFetch("product_extraction_runs", {
-          method: "POST",
-          headers: { "Prefer": "return=minimal" },
-          body: JSON.stringify({
-            url: job.url, domain: failedDomain || "unknown", status: "failed",
-            platform: null, ai_used: false, ai_input_tokens: 0, ai_output_tokens: 0,
-            duration_ms: Date.now() - startedAt, error_code: code,
-          }),
+          method:"POST",headers:{"Prefer":"return=minimal"},
+          body:JSON.stringify({url:job.url,domain:failedDomain||"unknown",status:"failed",
+            platform:null,ai_used:false,ai_input_tokens:0,ai_output_tokens:0,
+            duration_ms:Date.now()-startedAt,error_code:code}),
         });
-      } catch { /* queue state remains the source of truth for retries */ }
-      const attempts = Number(job.attempts || 1);
-      const nextStatus = attempts >= Number(job.max_attempts || 5) ? "failed" : "pending";
-      const delayMinutes = Math.min(60, Math.pow(2, Math.max(0, attempts - 1)));
-      await dbFetch("product_extraction_queue?id=eq." + encodeURIComponent(job.id), {
-        method: "PATCH",
-        body: JSON.stringify({
-          status: nextStatus, locked_at: null, last_error: code,
-          next_attempt_at: new Date(Date.now() + delayMinutes * 60_000).toISOString(),
-          updated_at: new Date().toISOString(),
-        }),
+      } catch { /* queue state remains the source of truth */ }
+      const attempts=Number(job.attempts||1);
+      const nextStatus=attempts>=Number(job.max_attempts||5)?"failed":"pending";
+      const delayMinutes=Math.min(60,Math.pow(2,Math.max(0,attempts-1)));
+      await dbFetch("product_extraction_queue?id=eq."+encodeURIComponent(job.id),{
+        method:"PATCH",body:JSON.stringify({status:nextStatus,locked_at:null,last_error:code,
+          next_attempt_at:new Date(Date.now()+delayMinutes*60_000).toISOString(),updated_at:new Date().toISOString()}),
       });
-      results.push({ id: job.id, status: nextStatus, url: job.url, error: code });
+      results.push({id:job.id,status:nextStatus,url:job.url,error:code});
     }
   }
-  return { claimed: jobs.length, results };
+  const enrichment=await processEnrichmentQueue(1);
+  return {claimed:jobs.length,results,enrichment};
 }
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS_HEADERS });
