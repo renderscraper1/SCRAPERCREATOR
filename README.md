@@ -28,6 +28,9 @@ This is deliberately deterministic-first. A site that blocks server requests, re
 - `product_extractions`: normalized source-store product data and evidence, with links to confirmed global products or provisional identity candidates;
 - `global_products`: confirmed cross-store identities keyed by checksum-valid 12–14 digit GTIN;
 - `product_identity_candidates`: provisional exact normalized brand + full-name groups; these are deliberately not treated as confirmed product merges.
+- `global_product_offers`: one row per store listing linked to a confirmed global GTIN identity;
+- `global_product_price_summary`: minimum, maximum and average observed price grouped by GTIN and currency;
+- `global_product_identity_audit`: review view for cross-store GTIN groups whose brand or name fields disagree.
 - `product_extraction_queue`: bounded deterministic URL extraction queue.
 - `site_crawl_candidates`: discovered product URLs wait here until a service-only admission function moves them into the extraction queue below its 10,000-job high-water mark.
 - `product_enrichment_queue`: delayed AI-only completion queue, linked to already persisted product records.
@@ -98,6 +101,8 @@ A database trigger maintains identity links whenever a product extraction is ins
 - GTIN-8 values are still extracted and stored, but are not used as confirmed cross-store keys in this version. This guard prevents a truncated prefix of a longer barcode from merging unrelated items. The extractor's script/visible-label patterns now prefer 14/13/12 digits and require a digit boundary; when a valid 12–14 digit GTIN in the product URL starts with the same 8-digit value, the complete URL GTIN takes precedence. Legacy 8-digit records are requeued for deterministic revalidation.
 
 The source record exposes `global_product_id`, `identity_candidate_id`, `identity_status` and `identity_confidence`. New identity tables have RLS enabled and are restricted to the service role.
+
+For read-only catalog queries, `global_product_offers` exposes each store's URL and observed price without overwriting source data. `global_product_price_summary` groups offers by both GTIN and currency, so ARS, USD and EUR prices are never combined. `global_product_identity_audit` surfaces source-name/brand discrepancies for review. All three views use `security_invoker = true` and grant SELECT only to `service_role`.
 
 ## API
 
