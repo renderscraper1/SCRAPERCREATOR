@@ -165,7 +165,7 @@ function anchors(html: string, base: URL, domain: string): Anchor[] {
   }
   return out;
 }
-async function fetchPage(input: URL, domain: string): Promise<{html:string; url:URL; status:number; contentType:string}> {
+async function fetchPage(input: URL, domain: string): Promise<{html:string; url:URL; status:number; contentType:string; headers:Headers}> {
   let current = input;
   for (let hop = 0; hop <= 4; hop++) {
     const controller = new AbortController();
@@ -174,7 +174,7 @@ async function fetchPage(input: URL, domain: string): Promise<{html:string; url:
     try {
       response = await fetch(current.toString(), {
         method: "GET", redirect: "manual", signal: controller.signal,
-        headers: { "Accept": "text/html,application/xhtml+xml,application/xml,text/xml;q=0.9,*/*;q=0.5",
+        headers: { "Accept": "text/html,application/xhtml+xml,application/xml,text/xml,application/json;q=0.9,*/*;q=0.5",
           "Accept-Language": "es-AR,es;q=0.9,en;q=0.7", "User-Agent": USER_AGENT },
       });
     } catch (e) {
@@ -190,7 +190,7 @@ async function fetchPage(input: URL, domain: string): Promise<{html:string; url:
     }
     if (!response.ok) throw new Error("http_" + response.status);
     const contentType = response.headers.get("content-type") || "";
-    if (!/(text\/html|xhtml|xml|text\/plain)/i.test(contentType)) throw new Error("not_html_content");
+    if (!/(text\/html|xhtml|xml|text\/plain|application\/json|\+json)/i.test(contentType)) throw new Error("not_html_content");
     const reader = response.body?.getReader();
     if (!reader) throw new Error("empty_response");
     const chunks: Uint8Array[] = [];
@@ -207,7 +207,7 @@ async function fetchPage(input: URL, domain: string): Promise<{html:string; url:
     const merged = new Uint8Array(total);
     let offset = 0;
     for (const chunk of chunks) { merged.set(chunk, offset); offset += chunk.byteLength; }
-    return { html: new TextDecoder().decode(merged), url: current, status: response.status, contentType };
+    return { html: new TextDecoder().decode(merged), url: current, status: response.status, contentType, headers: response.headers };
   }
   throw new Error("redirect_limit");
 }
@@ -311,35 +311,115 @@ function hasProductCardMarkup(html: string): boolean {
 function isLikelyProduct(url: URL, title: string, hints = ""): boolean {
   return !isPromo(url,title) && !isUtility(url) && productScore(url,hints,title) >= 3;
 }
-function paginationInfo(list: Anchor[], current: URL, domain: string): {items:Array<{url:URL;number:number}>;method:string;parameter:string} {
-  const root = categoryRoot(current);
-  const items: Array<{url:URL;number:number}> = [];
-  let method = "";
-  let parameter = "";
-  for (const item of list) {
-    const n = pageNumber(item.url);
-    const explicitNext = /^(next|siguiente|›|»|→|cargar m[aá]s|ver m[aá]s)$/i.test(item.title.trim()) ||
-      /(^|[\s_-])(next|siguiente|pagination|pager|load-more)([\s_-]|$)/i.test(item.rel + " " + item.classHints + " " + item.parentHints);
-    const hasPageSyntax = n > 1 && categoryRoot(item.url) === root;
-    if (!hasPageSyntax && !explicitNext) continue;
-    if (categoryRoot(item.url) !== root) continue;
-    if (normalizeUrl(item.url) === normalizeUrl(current)) continue;
-    const number = n > pageNumber(current) ? n : pageNumber(current) + 1;
-    if (number > 50) continue;
-    if (!items.some((x)=>normalizeUrl(x.url)===normalizeUrl(item.url))) {
-      items.push({url:item.url, number});
-      if (/\/(?:page|pagina|p)\/\d+/i.test(item.url.pathname)) method = "path_segment";
-      else if ([...item.url.searchParams.keys()].some((k)=>/^(page|pagina|p|page_number|pagenumber|product-page)$/i.test(k))) {
-        method = "query_parameter";
-        parameter = [...item.url.searchParams.keys()].find((k)=>/^(page|pagina|p|page_number|pagenumber|product-page)$/i.test(k)) || "";
-      } else if (item.rel === "next") method = "rel_next";
-      else if (!method) method = "numbered_links";
-    }
-  }
-  items.sort((a,b)=>a.number-b.number);
-  return {items:items.slice(0,4), method:method || "none", parameter};
+type CatalogAdapter = "woocommerce_store_api" | "shopify_collection_json" | "vtex_legacy_search" | "html";
+type ApiProductPage = { adapter:CatalogAdapter; products:Anchor[]; hasMore:boolean; pageSize:number; page:number; strategy:Dict; totalPages:number|null };
+function detectCatalogAdapter(html:string,knownPlatform=""):{platform:string;adapter:CatalogAdapter;evidence:string[]} {
+ const source=(knownPlatform+" "+html.slice(0,1_500_000)).toLowerCase();
+ if(/woocommerce|wp-content\/plugins\/woocommerce|wc-block/.test(source)) return {platform:"WooCommerce",adapter:"woocommerce_store_api",evidence:["woocommerce_html_signature"]};
+ if(/shopify|myshopify\.com|cdn\.shopify\.com/.test(source)) return {platform:"Shopify",adapter:"shopify_collection_json",evidence:["shopify_html_signature"]};
+ if(/vtex|productclusterids|vtexassets|__runtime__/.test(source)) return {platform:"VTEX",adapter:"vtex_legacy_search",evidence:["vtex_html_signature"]};
+ if(/prestashop|prestashop_static/.test(source)) return {platform:"PrestaShop",adapter:"html",evidence:["prestashop_html_signature"]};
+ if(/magento|mage\/|data-mage-init/.test(source)) return {platform:"Magento",adapter:"html",evidence:["magento_html_signature"]};
+ if(/tiendanube|nuvemshop/.test(source)) return {platform:"Tienda Nube",adapter:"html",evidence:["tiendanube_html_signature"]};
+ return {platform:knownPlatform||"A medida / Otro",adapter:"html",evidence:[]};
 }
-function humanize(value: string): string {
+function adapterPlatform(adapter:CatalogAdapter):string {
+ if(adapter==="woocommerce_store_api") return "WooCommerce";
+ if(adapter==="shopify_collection_json") return "Shopify";
+ if(adapter==="vtex_legacy_search") return "VTEX";
+ return "A medida / Otro";
+}
+async function getKnownPlatform(domain:string):Promise<string> {
+ try { const rows=await dbRows("site_profiles?domain=eq."+encodeURIComponent(domain)+"&select=platform&limit=1"); return String(rows[0]?.platform||""); }
+ catch { return ""; }
+}
+async function saveCatalogProfile(domain:string,platform:string,adapter:CatalogAdapter,verified=false,strategy:Dict={},evidence:Dict={}):Promise<void> {
+ const row:Dict={domain,platform:platform||"unknown",adapter,confidence:adapter==="html"?0.35:0.75,
+  evidence:{...evidence,last_observed_at:new Date().toISOString()},updated_at:new Date().toISOString()};
+ if(verified){row.api_verified=true;row.api_strategy=strategy;row.last_tested_at=new Date().toISOString();row.confidence=0.98;}
+ const response=await dbFetch("site_catalog_profiles?on_conflict=domain",{
+  method:"POST",headers:{"Prefer":"resolution=merge-duplicates,return=minimal"},body:JSON.stringify([row])});
+ if(!response.ok) throw new Error("catalog_profile_upsert_"+response.status);
+}
+async function fetchPublicJson(input:URL,domain:string):Promise<{data:any;headers:Headers;url:URL}|null>{
+ try{
+  if(!(await robotsAllowed(input))) return null;
+  const result=await fetchPage(input,domain);
+  if(!/(application\/json|\+json)/i.test(result.contentType)) return null;
+  return {data:JSON.parse(result.html),headers:result.headers,url:result.url};
+ }catch{return null;}
+}
+function categorySlugFromUrl(url:URL):string{return(new URL(categoryRoot(url)).pathname.split("/").filter(Boolean).at(-1)||"").toLowerCase();}
+function pageUrlForNumber(input:URL,number:number):URL{
+ const url=new URL(input.toString());
+ const match=url.pathname.match(/^(.*\/(?:page|pagina|p)\/)\d+(\/?)$/i);
+ if(match) url.pathname=match[1]+number+match[2]; else url.searchParams.set("page",String(number));
+ return url;
+}
+function productAnchor(url:URL,title:string,adapter:string):Anchor{return{url,title,rel:"",classHints:"product-card "+adapter,parentHints:""};}
+function unwrapArray(data:any):any[]{if(Array.isArray(data))return data;if(Array.isArray(data?.products))return data.products;if(Array.isArray(data?.items))return data.items;return[];}
+async function fetchAdapterProductPage(pageUrl:URL,html:string,domain:string,pageJob:Dict,adapter:CatalogAdapter):Promise<ApiProductPage|null>{
+ const page=pageNumber(pageUrl);
+ if(adapter==="shopify_collection_json"){
+  const match=pageUrl.pathname.match(/^(.*\/)collections\/([^/]+)(?:\/|$)/i);if(!match)return null;
+  const prefix=match[1]==="/"?"":match[1].replace(/\/$/,"");
+  const apiUrl=new URL(prefix+"/collections/"+encodeURIComponent(match[2])+"/products.json",pageUrl.origin);
+  apiUrl.searchParams.set("limit","250");apiUrl.searchParams.set("page",String(page));
+  const response=await fetchPublicJson(apiUrl,domain);if(!response)return null;
+  const raw=unwrapArray(response.data),products:Anchor[]=[];
+  for(const item of raw){const handle=String(item?.handle||"").trim();if(!handle)continue;
+   const productUrl=safeUrl(prefix+"/products/"+encodeURIComponent(handle),pageUrl,domain);
+   products.push(productAnchor(productUrl,String(item?.title||handle),adapter));}
+  return{adapter,products,hasMore:raw.length>=250&&page<50,pageSize:250,page,
+   strategy:{endpoint:"/collections/{handle}/products.json",collection_handle:match[2],page_parameter:"page",page_size:250},totalPages:null};
+ }
+ if(adapter==="woocommerce_store_api"){
+  const slug=categorySlugFromUrl(pageUrl);if(!slug)return null;
+  let categoryId="";
+  try{
+   const saved=await dbRows("site_categories?domain=eq."+encodeURIComponent(domain)+"&canonical_url=eq."+
+    encodeURIComponent(categoryRoot(pageUrl))+"&select=pagination_strategy&limit=1");
+   categoryId=String(saved[0]?.pagination_strategy?.api?.category_id||"");
+  }catch{/* first page: resolve through public categories endpoint */}
+  if(!categoryId){
+   const categoryUrl=new URL("/wp-json/wc/store/v1/products/categories",pageUrl.origin);
+   categoryUrl.searchParams.set("per_page","100");categoryUrl.searchParams.set("page","1");
+   const categoryResponse=await fetchPublicJson(categoryUrl,domain);if(!categoryResponse)return null;
+   const category=unwrapArray(categoryResponse.data).find((item)=>String(item?.slug||"").toLowerCase()===slug);
+   if(!category?.id)return null;categoryId=String(category.id);
+  }
+  const apiUrl=new URL("/wp-json/wc/store/v1/products",pageUrl.origin);
+  apiUrl.searchParams.set("category",categoryId);apiUrl.searchParams.set("per_page","100");apiUrl.searchParams.set("page",String(page));
+  const response=await fetchPublicJson(apiUrl,domain);if(!response)return null;
+  const raw=unwrapArray(response.data),products:Anchor[]=[];
+  for(const item of raw){
+   let productUrl:URL|null=null;
+   try{const permalink=String(item?.permalink||item?.url||"");if(permalink)productUrl=safeUrl(permalink,pageUrl,domain);
+    else if(item?.slug)productUrl=safeUrl("/product/"+encodeURIComponent(String(item.slug)),pageUrl,domain);}catch{productUrl=null;}
+   if(productUrl)products.push(productAnchor(productUrl,String(item?.name||item?.slug||""),adapter));
+  }
+  const totalPages=Number(response.headers.get("X-WP-TotalPages")||0)||null;
+  return{adapter,products,hasMore:totalPages?page<totalPages:raw.length>=100&&page<50,pageSize:100,page,
+   strategy:{endpoint:"/wp-json/wc/store/v1/products",category_id:categoryId,category_slug:slug,page_parameter:"page",page_size:100,total_pages:totalPages},totalPages};
+ }
+ if(adapter==="vtex_legacy_search"){
+  const mapValue=String(pageUrl.searchParams.get("map")||"");
+  const pathId=pageUrl.pathname.split("/").filter(Boolean).at(-1)||"";
+  const clusterId=/^\d+$/.test(pathId)&&/productclusterids/i.test(mapValue)?pathId:String(pageUrl.searchParams.get("productClusterIds")||"");
+  if(!/^\d+$/.test(clusterId))return null;
+  const from=(page-1)*50,to=from+49;
+  const apiUrl=new URL("/api/catalog_system/pub/products/search",pageUrl.origin);
+  apiUrl.searchParams.set("fq","productClusterIds:"+clusterId);apiUrl.searchParams.set("_from",String(from));apiUrl.searchParams.set("_to",String(to));
+  const response=await fetchPublicJson(apiUrl,domain);if(!response)return null;
+  const raw=unwrapArray(response.data),products:Anchor[]=[];
+  for(const item of raw){const link=String(item?.link||item?.linkText||"").trim();if(!link)continue;
+   try{products.push(productAnchor(safeUrl(link,pageUrl,domain),String(item?.productName||item?.name||""),adapter));}catch{/* skip external links */}}
+  return{adapter,products,hasMore:raw.length>=50&&page<50,pageSize:50,page,
+   strategy:{endpoint:"/api/catalog_system/pub/products/search",filter:"productClusterIds:"+clusterId,from_parameter:"_from",to_parameter:"_to",page_size:50},totalPages:null};
+ }
+ return null;
+}
+function paginationInfo(function humanize(value: string): string {
   const clean = decode(value.replace(/[-_]+/g, " ").replace(/\.(html?|php)$/i,""))
     .replace(/\s+/g," ").trim().toLocaleLowerCase("es-AR").slice(0,120);
   return clean.split(" ").map((word)=>word ? word.charAt(0).toLocaleUpperCase("es-AR")+word.slice(1) : "").join(" ");
@@ -445,6 +525,11 @@ async function processHome(job: Dict): Promise<Dict> {
       return {domain,status:"blocked",reason:"robots_disallow"};
     }
     const page = await fetchPage(base,domain);
+    const knownPlatform = await getKnownPlatform(domain);
+    const detected = detectCatalogAdapter(page.html,knownPlatform);
+    await saveCatalogProfile(domain,detected.platform,detected.adapter,false,{},{
+      source:"homepage",signals:detected.evidence,
+    });
     const list = anchors(page.html,page.url,domain);
     const productLinks: Array<{url:URL;title:string;hints:string}> = [];
     const categoryRows: Dict[] = [];
@@ -588,19 +673,38 @@ async function processCategoryPage(pageJob: Dict): Promise<Dict> {
       return {domain,url:page.url.toString(),status:"ignored",reason:"seasonal_or_promotional"};
     }
     const list = anchors(page.html,page.url,domain);
-    const products = list.filter((a)=>isLikelyProduct(a.url,a.title,a.classHints+" "+a.parentHints));
-    const pagination = paginationInfo(list,page.url,domain);
+    const knownPlatform = await getKnownPlatform(domain);
+    const detected = detectCatalogAdapter(page.html,knownPlatform);
+    let adapter = detected.adapter;
+    if(adapter==="html"){
+      try{const saved=await dbRows("site_catalog_profiles?domain=eq."+encodeURIComponent(domain)+"&select=adapter&limit=1");
+       if(saved[0]?.adapter)adapter=String(saved[0].adapter) as CatalogAdapter;}catch{/* HTML fallback remains available */}
+    }
+    const apiPage=adapter==="html"?null:await fetchAdapterProductPage(page.url,page.html,domain,pageJob,adapter);
+    const htmlProducts=list.filter((a)=>isLikelyProduct(a.url,a.title,a.classHints+" "+a.parentHints));
+    const productMap=new Map<string,Anchor>();
+    for(const item of htmlProducts)productMap.set(normalizeUrl(item.url),item);
+    for(const item of apiPage?.products||[])productMap.set(normalizeUrl(item.url),item);
+    const products=[...productMap.values()].slice(0,120);
+    let pagination=paginationInfo(list,page.url,domain);
+    if(apiPage?.hasMore&&apiPage.page<50){
+      const nextUrl=pageUrlForNumber(page.url,apiPage.page+1);
+      if(!pagination.items.some((x)=>normalizeUrl(x.url)===normalizeUrl(nextUrl)))
+       pagination={...pagination,method:"api_page_parameter",parameter:"page",
+        items:[...pagination.items,{url:nextUrl,number:apiPage.page+1}].sort((a,b)=>a.number-b.number).slice(0,4)};
+    }
     const crumbCount = breadcrumbCount(page.html);
     const cardMarkup = hasProductCardMarkup(page.html);
     const pathHint = categoryPathHint(page.url);
     let score = 0;
     if (products.length >= 2) score += 2;
+    if (apiPage && apiPage.products.length > 0) score += 3;
     if (pagination.items.length) score += 2;
     if (cardMarkup) score += 1;
     if (crumbCount >= 2) score += 1;
     if (pathHint) score += 2;
     if (title.length >= 3 && title.length <= 100) score += 1;
-    const accepted = products.length >= 2 && score >= 4;
+    const accepted = (products.length >= 2 || Boolean(apiPage && apiPage.products.length >= 1)) && score >= 4;
     const root = categoryRoot(page.url);
     if (!accepted) {
       await dbFetch("site_category_pages?id=eq."+encodeURIComponent(pageJob.id),{
@@ -653,7 +757,13 @@ async function processCategoryPage(pageJob: Dict): Promise<Dict> {
       next_urls:pagination.items.map((x)=>({url:x.url.toString(),page:x.number})),
       max_page_observed:pagination.items.reduce((n,x)=>Math.max(n,x.number),pageNumber(page.url)),
       max_pages_per_category:50,
+      api:apiPage ? {...apiPage.strategy,adapter:apiPage.adapter,page:apiPage.page,total_pages:apiPage.totalPages} : null,
     };
+    if(apiPage&&apiPage.products.length>0){
+      await saveCatalogProfile(domain,adapterPlatform(apiPage.adapter),apiPage.adapter,true,strategy.api,{
+        source:"category_api",category_url:root,products_found:apiPage.products.length,
+      });
+    }
     await dbFetch("site_categories?id=eq."+encodeURIComponent(categoryId),{
       method:"PATCH",body:JSON.stringify({pagination_strategy:strategy,last_crawled_at:new Date().toISOString(),
         updated_at:new Date().toISOString()}),
