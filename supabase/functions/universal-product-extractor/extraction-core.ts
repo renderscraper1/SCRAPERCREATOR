@@ -350,10 +350,10 @@ function htmlBreadcrumbPath(html: string, pageUrl: URL, productName = ""): strin
   // Preserve source offsets while excluding comments and inert/script content
   // from structural scanning; HTML-looking strings inside JavaScript are not DOM.
   const structuralHtml = html.replace(
-    /<!--[\\s\\S]*?-->|<(script|style|template)\\b[\\s\\S]*?<\\/\\1\\s*>/gi,
+    /<!--[\s\S]*?-->|<(script|style|template)\b[\s\S]*?<\/\1\s*>/gi,
     (ignored) => " ".repeat(ignored.length),
   );
-  const tagPattern = /<\\/?([a-z][a-z0-9:-]*)\\b([^>]*)>/gi;
+  const tagPattern = /<\/?([a-z][a-z0-9:-]*)\b([^>]*)>/gi;
   let tagMatch: RegExpExecArray | null;
 
   // Recognize explicit breadcrumb containers and links, including VTEX's
