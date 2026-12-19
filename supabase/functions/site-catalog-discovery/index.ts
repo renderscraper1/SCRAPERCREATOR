@@ -1,5 +1,5 @@
 import { robotsAllowed as sharedRobotsAllowed } from "../_shared/robots-policy.ts";
-import { fetchBodyReadErrorCode } from "../_shared/fetch-diagnostics.ts";
+import { readLimitedResponseBody } from "../_shared/fetch-diagnostics.ts";
 // Site Catalog Discovery Worker
 // Discovers real catalog categories, pagination and product URLs.
 // Deterministic only: no Gemini calls, no CAPTCHA/access-control bypass.
@@ -216,27 +216,13 @@ async function fetchPage(input: URL, domain: string): Promise<{html:string; url:
     if (!response.ok) { clearTimeout(timer); throw new Error("http_" + response.status); }
     const contentType = response.headers.get("content-type") || "";
     if (!/(text\/html|xhtml|xml|text\/plain|application\/json|\+json)/i.test(contentType)) { clearTimeout(timer); throw new Error("not_html_content"); }
-    const reader = response.body?.getReader();
-    if (!reader) { clearTimeout(timer); throw new Error("empty_response"); }
-    const chunks: Uint8Array[] = [];
-    let total = 0;
+    if (!response.body) { clearTimeout(timer); throw new Error("empty_response"); }
+    let merged: Uint8Array;
     try {
-      while (true) {
-        const part = await reader.read();
-        if (part.done) break;
-        total += part.value.byteLength;
-        if (total > MAX_BYTES) { await reader.cancel(); throw new Error("page_too_large"); }
-        chunks.push(part.value);
-      }
-    } catch (error) {
-      throw new Error(fetchBodyReadErrorCode(error, controller.signal));
+      merged = await readLimitedResponseBody(response.body, MAX_BYTES, controller.signal);
     } finally {
       clearTimeout(timer);
-      try { reader.releaseLock(); } catch { /* ignored */ }
     }
-    const merged = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) { merged.set(chunk, offset); offset += chunk.byteLength; }
     return { html: new TextDecoder().decode(merged), url: current, status: response.status, contentType, headers: response.headers };
   }
   throw new Error("redirect_limit");
