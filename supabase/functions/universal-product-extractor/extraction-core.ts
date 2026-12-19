@@ -456,15 +456,15 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
   }
 
   if (!fields.ean) {
-    const keyed = /(?:gtin(?:8|12|13|14)?|ean(?:8|12|13|14)?|barcode|bar_code)\\s*["']?\\s*[:=]\\s*["']?(\\d{14}|\\d{13}|\\d{12}|\\d{8})(?!\\d)/gi;
+    const keyed = /(?:gtin(?:8|12|13|14)?|ean(?:8|12|13|14)?|barcode|bar_code)\s*["']?\s*[:=]\s*["']?(\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/gi;
     let m: RegExpExecArray | null = keyed.exec(scriptText);
     let identifierMethod = "script_variable";
     let identifierConfidence = 0.90;
     if (!m) {
       // Keep provenance accurate: inspect identifier-bearing HTML tags only,
       // not visible page text (handled by the labelled-field extraction below).
-      const identifierAttributes = [...html.matchAll(/<[^>]+\\b(?:gtin(?:8|12|13|14)?|ean(?:8|12|13|14)?|barcode|bar_code)\\b[^>]*>/gi)]
-        .map((match) => match[0]).join("\\n");
+      const identifierAttributes = [...html.matchAll(/<[^>]+\b(?:gtin(?:8|12|13|14)?|ean(?:8|12|13|14)?|barcode|bar_code)\b[^>]*>/gi)]
+        .map((match) => match[0]).join(" ");
       m = keyed.exec(identifierAttributes);
       identifierMethod = "html_attribute_identifier";
       identifierConfidence = 0.86;
