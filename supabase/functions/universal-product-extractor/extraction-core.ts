@@ -822,7 +822,12 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
       const visibleBrand = /(?:^|\s)(?:marca|brand|fabricante|manufacturer|vendor)\s*:\s*(.{1,80}?)(?=\s+(?:(?:sku|ean|gtin|isbn|c[oó]digo(?:\s+de\s+barras?)?|categor[ií]as?|category|etiquetas?|tags?|modelo|descripci[oó]n|informaci[oó]n adicional)\s*:|open filters\b|barra lateral\b|mi cuenta\b|carrito\b|empresa\b|compra online\b|m[eé]todos de pago\b|redes sociales\b)|$)/i.exec(productMetadataText);
       const rawBrandLink = /(?:marca|brand|fabricante|manufacturer|vendor)\s*:\s*(?:<\/?(?:span|strong|b|a)\b[^>]*>\s*)*<a\b[^>]*>([\s\S]{1,200}?)<\/a>/i.exec(productMetadataWindow);
       const candidate = cleanText(rawBrandLink?.[1] || visibleBrand?.[1]).replace(/[,:;|]+$/g, "").trim();
-      if (candidate && candidate.length <= 80 && !/^(?:no disponible|sin marca|ver m[aá]s)$/i.test(candidate)) {
+      // Product pages can expose sort/filter facets near the first H1. Never
+      // accept a value that contains adjacent catalog controls as a brand.
+      const containsFacetControls = /\b(?:familia|departamento|ordenar|filtrar)\s*:/i.test(candidate);
+      const isSortDirectionOnly = /^(?:A|Z)\s*[–—-]\s*(?:Z|A)$/i.test(candidate);
+      if (candidate && candidate.length <= 80 && !containsFacetControls && !isSortDirectionOnly &&
+          !/^(?:no disponible|sin marca|ver m[aá]s)$/i.test(candidate)) {
         fields.brand = candidate;
         evidence.brand = { method: "visible_labelled_brand", confidence: 0.88 };
       }

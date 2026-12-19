@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import { extractData, parsePriceValue, splitCategory, validGtin, validIsbn, validateUrl } from "../supabase/functions/universal-product-extractor/extraction-core.ts";
 import { isRobotsPathAllowed, parseRobotsText } from "../supabase/functions/_shared/robots-policy.ts";
-import { getBrandFacetKeys } from "../supabase/functions/_shared/catalog-classification.ts";
+import { getBrandFacetKeys, isProductDetailUrl } from "../supabase/functions/_shared/catalog-classification.ts";
 import { emptyResponseErrorCode, fetchBodyReadErrorCode, isEmptyResponseErrorCode, readLimitedResponseBody } from "../supabase/functions/_shared/fetch-diagnostics.ts";
 import { buildEvidenceAwareEnrichmentContext, estimateGeminiInputTokenReservation, missingProductFields } from "../supabase/functions/_shared/enrichment-planning.ts";
 const fixtureDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
@@ -28,6 +28,15 @@ test("identifies brand-filtered catalog facets without rejecting pagination or p
     .toEqual([]);
   expect(getBrandFacetKeys(new URL("https://shop.example/product/dove?sku=123")))
     .toEqual([]);
+});
+
+test("distinguishes product detail routes from Spanish plural catalog routes", () => {
+  expect(isProductDetailUrl(new URL("https://masivos.com/productos/bazar"))).toBe(false);
+  expect(isProductDetailUrl(new URL("https://masivos.com/productos/bazar/descuento-salon"))).toBe(false);
+  expect(isProductDetailUrl(new URL("https://shop.example/producto/queso-adler"))).toBe(true);
+  expect(isProductDetailUrl(new URL("https://shop.example/products/coffee-beans"))).toBe(true);
+  expect(isProductDetailUrl(new URL("https://shop.example/camera-12345.html"))).toBe(true);
+  expect(isProductDetailUrl(new URL("https://shop.example/product?sku=ABC-123"))).toBe(true);
 });
 
 test("splits common category hierarchy separators into the final two levels", () => {
@@ -55,6 +64,37 @@ test("preserves subcategory provenance when Schema.org Product.category contains
     confidence: 0.98,
   });
   expect(result.evidence.subcategory).toEqual(result.evidence.category);
+});
+
+test("rejects catalog sort and filter controls as a visible product brand", () => {
+  const html = `<!doctype html>
+    <html><head><meta property="og:title" content="Productos mayoristas Bazar - Solo con stock | Masivos"></head>
+    <body>
+      <h1>Productos mayoristas Bazar - Solo con stock</h1>
+      <section class="filters">
+        <span>Marca: Z–A</span>
+        <span>Familia: A–Z</span>
+        <span>Familia: Z–A</span>
+        <span>Departamento: A–Z</span>
+        <span>Departamento: Z–A</span>
+      </section>
+    </body></html>`;
+  const result = extractData(html, new URL("https://masivos.com/productos/bazar"));
+
+  expect(result.fields.brand).toBe("");
+  expect(result.evidence.brand).toBeUndefined();
+});
+
+test("keeps a real visible product brand after filtering out catalog controls", () => {
+  const html = `<!doctype html>
+    <html><body>
+      <h1>Queso fundido azul 100 g</h1>
+      <section class="product-details"><p>Marca: ADLER</p></section>
+    </body></html>`;
+  const result = extractData(html, new URL("https://masivos.com/producto/adler-queso"));
+
+  expect(result.fields.brand).toBe("ADLER");
+  expect(result.evidence.brand).toMatchObject({ method: "visible_labelled_brand" });
 });
 
 test("normalizes valid ISBN-10 and ISBN-13 to a verified GTIN-13", () => {
