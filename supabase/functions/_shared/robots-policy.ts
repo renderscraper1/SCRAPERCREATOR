@@ -62,7 +62,10 @@ export function parseRobotsText(raw: string, userAgent: string): RobotsRule[] {
   for (const sourceLine of raw.split(/\r?\n/)) {
     const commentAt = sourceLine.indexOf("#");
     const line = (commentAt >= 0 ? sourceLine.slice(0, commentAt) : sourceLine).trim();
-    if (!line) continue;
+    if (!line) {
+      if (agents.length && !hasDirectives) flush();
+      continue;
+    }
     const separator = line.indexOf(":");
     if (separator < 0) continue;
 
