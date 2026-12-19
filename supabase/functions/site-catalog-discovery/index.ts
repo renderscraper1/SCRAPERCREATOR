@@ -343,6 +343,23 @@ function breadcrumbPath(html: string): string[] {
   }
   return result.slice(-6);
 }
+function categoryPathFromUrl(url: URL): string[] {
+  let segments = decode(url.pathname).split("/").filter(Boolean);
+  const prefix = segments.findIndex((segment) =>
+    /^(categorias?|categories?|category|category-producto|categoria-producto|collections?|departamentos?|departments?|rubros?|familias?|catalogo|catalog)$/i.test(segment)
+  );
+  segments = prefix >= 0 ? segments.slice(prefix + 1) : segments.slice(-3);
+  const ignored = /^(page|pagina|p|index|default|home|inicio|productos?|products?|search|buscar|[0-9]+)$/i;
+  const result: string[] = [];
+  for (const raw of segments) {
+    const value = raw.replace(/\.(?:html?|php|aspx?)$/i, "").trim();
+    if (!value || ignored.test(value) || /^\d+$/.test(value)) continue;
+    const label = humanize(value);
+    if (!label || result.some((item) => item.toLocaleLowerCase("es-AR") === label.toLocaleLowerCase("es-AR"))) continue;
+    result.push(label);
+  }
+  return result.slice(-6);
+}
 function hasProductCardMarkup(html: string): boolean {
   return /\b(product-card|product-item|product__|productbox|product_box|item-product|vtex-product-summary|woocommerce-loop-product|grid-product)\b/i.test(html);
 }
@@ -954,7 +971,14 @@ async function processCategoryPage(pageJob: Dict): Promise<Dict> {
        pagination={...pagination,method:"api_page_parameter",parameter:"page",
         items:[...pagination.items,{url:nextUrl,number:apiPage.page+1}].sort((a,b)=>a.number-b.number).slice(0,4)};
     }
-    const breadcrumb_path = breadcrumbPath(page.html);
+    const htmlBreadcrumbPath = breadcrumbPath(page.html);
+    const urlCategoryPath = categoryPathFromUrl(page.url);
+    const breadcrumb_path = htmlBreadcrumbPath.length >= 2 || !urlCategoryPath.length
+      ? htmlBreadcrumbPath
+      : urlCategoryPath;
+    const breadcrumb_source = htmlBreadcrumbPath.length >= 2
+      ? "html_breadcrumbs"
+      : urlCategoryPath.length ? "category_url_path" : null;
     const crumbCount = Math.max(breadcrumbCount(page.html), breadcrumb_path.length);
     const cardMarkup = hasProductCardMarkup(page.html);
     const pathHint = categoryPathHint(page.url);
@@ -1004,8 +1028,7 @@ async function processCategoryPage(pageJob: Dict): Promise<Dict> {
     }
     const categoryId = await saveCategory(domain,root,normalizedName,Math.min(1,score/8),{
       product_links:products.length,product_url_keys:keys,pagination_method:pagination.method,
-      category_path_hint:pathHint,breadcrumb_count:crumbCount,breadcrumb_path,
-      breadcrumb_source:breadcrumb_path.length ? "html_breadcrumbs" : null,
+      category_path_hint:pathHint,breadcrumb_count:crumbCount,breadcrumb_path,breadcrumb_source,
       product_card_markup:cardMarkup,related_category_matches:categoryRelations.related,
     });
     const productCount = await enqueueProducts(domain,products,page.url.toString());
