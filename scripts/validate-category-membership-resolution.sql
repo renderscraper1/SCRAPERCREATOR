@@ -1,5 +1,5 @@
 -- Read-only validation queries for unique product-to-category context resolution.
--- Run after migration 20261219105000_resolve_product_category_membership.sql.
+-- Run after migration 20261219104823_resolve_product_category_membership.sql.
 
 -- Pending jobs with unique catalog membership by domain.
 SELECT
