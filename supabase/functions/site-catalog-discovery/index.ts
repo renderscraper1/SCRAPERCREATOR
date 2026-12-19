@@ -419,7 +419,35 @@ async function fetchAdapterProductPage(pageUrl:URL,html:string,domain:string,pag
  }
  return null;
 }
-function paginationInfo(function humanize(value: string): string {
+function paginationInfo(list: Anchor[], current: URL, domain: string): {items:Array<{url:URL;number:number}>;method:string;parameter:string} {
+  const root = categoryRoot(current);
+  const items: Array<{url:URL;number:number}> = [];
+  let method = "";
+  let parameter = "";
+  for (const item of list) {
+    const n = pageNumber(item.url);
+    const explicitNext = /^(next|siguiente|›|»|→|cargar m[aá]s|ver m[aá]s)$/i.test(item.title.trim()) ||
+      /(^|[\s_-])(next|siguiente|pagination|pager|load-more)([\s_-]|$)/i.test(item.rel + " " + item.classHints + " " + item.parentHints);
+    const hasPageSyntax = n > 1 && categoryRoot(item.url) === root;
+    if (!hasPageSyntax && !explicitNext) continue;
+    if (categoryRoot(item.url) !== root) continue;
+    if (normalizeUrl(item.url) === normalizeUrl(current)) continue;
+    const number = n > pageNumber(current) ? n : pageNumber(current) + 1;
+    if (number > 50) continue;
+    if (!items.some((x)=>normalizeUrl(x.url)===normalizeUrl(item.url))) {
+      items.push({url:item.url, number});
+      if (/\/(?:page|pagina|p)\/\d+/i.test(item.url.pathname)) method = "path_segment";
+      else if ([...item.url.searchParams.keys()].some((k)=>/^(page|pagina|p|page_number|pagenumber|product-page)$/i.test(k))) {
+        method = "query_parameter";
+        parameter = [...item.url.searchParams.keys()].find((k)=>/^(page|pagina|p|page_number|pagenumber|product-page)$/i.test(k)) || "";
+      } else if (item.rel === "next") method = "rel_next";
+      else if (!method) method = "numbered_links";
+    }
+  }
+  items.sort((a,b)=>a.number-b.number);
+  return {items:items.slice(0,4),method:method||"none",parameter};
+}
+function humanize(value: string): string {
   const clean = decode(value.replace(/[-_]+/g, " ").replace(/\.(html?|php)$/i,""))
     .replace(/\s+/g," ").trim().toLocaleLowerCase("es-AR").slice(0,120);
   return clean.split(" ").map((word)=>word ? word.charAt(0).toLocaleUpperCase("es-AR")+word.slice(1) : "").join(" ");
