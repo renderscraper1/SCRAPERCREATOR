@@ -50,6 +50,12 @@ supabase db push
 supabase functions deploy universal-product-extractor --no-verify-jwt
 ```
 
+For a fresh project, load the initial domain profiles after applying migrations (the production project is already seeded):
+
+```bash
+psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/seed.sql
+```
+
 Set `verify_jwt = false` for this function in `supabase/config.toml`; the function validates user access tokens itself and validates the scheduled worker using a private Vault token. Do not expose the worker token or the service-role key.
 
 ## API
