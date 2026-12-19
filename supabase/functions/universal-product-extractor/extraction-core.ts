@@ -449,7 +449,9 @@ function htmlBreadcrumbPath(html: string, pageUrl: URL, productName = ""): strin
 }
 
 export function splitCategory(value: string): { category: string; subcategory: string } {
-  const parts = value.split(/\s*(?:>|\/|\|»)\s*/).map((x) => x.trim()).filter(Boolean);
+  // Category metadata commonly uses a pipe or breadcrumb glyph between levels.
+  // Treat each separator independently; "\\|»" would only match the pair "|»".
+  const parts = value.split(/\s*(?:>|\/|\||»|›|→)\s*/).map((x) => x.trim()).filter(Boolean);
   if (parts.length >= 2) return { category: parts.at(-2) || "", subcategory: parts.at(-1) || "" };
   return { category: parts[0] || "", subcategory: "" };
 }
@@ -522,6 +524,11 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
       const split = splitCategory(fields.category);
       fields.category = split.category;
       fields.subcategory = split.subcategory;
+      // Keep field-level provenance when one structured category value contains
+      // both hierarchy levels, so future per-store learning sees the subcategory.
+      if (split.subcategory && evidence.category && !evidence.subcategory) {
+        evidence.subcategory = { ...evidence.category };
+      }
     }
   }
 
