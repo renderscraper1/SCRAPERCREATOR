@@ -121,7 +121,7 @@ WITH resolved AS (
   SELECT
     q.id,
     public.resolve_site_product_category_id(
-      lower(regexp_replace(split_part(q.url, '/', 3), '^www\\.', '')),
+      lower(regexp_replace(split_part(q.url, '/', 3), '^www[.]', '')),
       q.url
     ) AS category_id
   FROM public.product_extraction_queue q
