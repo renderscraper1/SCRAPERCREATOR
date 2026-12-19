@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - "supabase/functions/universal-product-extractor/**"
+      - "supabase/migrations/**"
       - "scripts/**"
       - "tests/**"
       - "playwright.config.ts"
