@@ -5,6 +5,7 @@ import { expect, test } from "@playwright/test";
 import { extractData, parsePriceValue, validGtin, validateUrl } from "../supabase/functions/universal-product-extractor/extraction-core.ts";
 import { isRobotsPathAllowed, parseRobotsText } from "../supabase/functions/_shared/robots-policy.ts";
 import { emptyResponseErrorCode, fetchBodyReadErrorCode, isEmptyResponseErrorCode, readLimitedResponseBody } from "../supabase/functions/_shared/fetch-diagnostics.ts";
+import { buildEvidenceAwareEnrichmentContext, estimateGeminiInputTokenReservation, missingProductFields } from "../supabase/functions/_shared/enrichment-planning.ts";
 const fixtureDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
 async function loadFixture(page: any, name: string): Promise<string> {
   const html = await readFile(path.join(fixtureDir,name),"utf8");
@@ -174,6 +175,71 @@ test("keeps detailed empty-response codes under the existing retry-once classifi
   expect(isEmptyResponseErrorCode("fetch_failed")).toBe(false);
 });
 
+
+
+test("uses only conservative GTIN peer evidence as enrichment context without changing raw fields", () => {
+  const context = buildEvidenceAwareEnrichmentContext({
+    ean: "7791293046877",
+    name: "Detergente Ejemplo 500 ml",
+    brand: null,
+    category: "",
+    subcategory: "",
+    effective_brand: "Marca Ejemplo",
+    effective_brand_source: "gtin_multi_store_inference",
+    effective_category: "Limpieza",
+    effective_category_source: "gtin_multi_store_consensus",
+  });
+  expect(context.rawFields.brand).toBe("");
+  expect(context.rawFields.category).toBe("");
+  expect(context.fieldsForAi.brand).toBe("Marca Ejemplo");
+  expect(context.fieldsForAi.category).toBe("Limpieza");
+  expect(context.peerResolvedFields).toEqual(["brand", "category"]);
+  expect(missingProductFields(context.fieldsForAi)).toEqual(["subcategory"]);
+  expect(context.rawFields).toMatchObject({brand: "", category: ""});
+});
+
+test("rejects single-store category hints and uncorroborated peer brand sources", () => {
+  const context = buildEvidenceAwareEnrichmentContext({
+    brand: "",
+    category: "",
+    effective_brand: "Marca Dudosa",
+    effective_brand_source: "source_observed_peer_confirmed",
+    effective_category: "Hogar",
+    effective_category_source: "gtin_single_store_hint",
+  });
+  expect(context.fieldsForAi.brand).toBe("");
+  expect(context.fieldsForAi.category).toBe("");
+  expect(context.peerResolvedFields).toEqual([]);
+});
+
+test("preserves source-observed fields over effective peer values", () => {
+  const context = buildEvidenceAwareEnrichmentContext({
+    brand: "Marca de la tienda",
+    category: "Categoria observada",
+    effective_brand: "Otra marca",
+    effective_brand_source: "gtin_multi_store_inference",
+    effective_category: "Otra categoria",
+    effective_category_source: "gtin_multi_store_consensus",
+  });
+  expect(context.rawFields.brand).toBe("Marca de la tienda");
+  expect(context.fieldsForAi.brand).toBe("Marca de la tienda");
+  expect(context.rawFields.category).toBe("Categoria observada");
+  expect(context.fieldsForAi.category).toBe("Categoria observada");
+  expect(context.peerResolvedFields).toEqual([]);
+});
+
+test("reserves Gemini input tokens proportionally to prompt length within safe bounds", () => {
+  const tiny = estimateGeminiInputTokenReservation("");
+  const short = estimateGeminiInputTokenReservation("product name and a missing brand");
+  const typical = estimateGeminiInputTokenReservation("x".repeat(4_000));
+  const long = estimateGeminiInputTokenReservation("x".repeat(7_500));
+  const oversized = estimateGeminiInputTokenReservation("x".repeat(50_000));
+  expect(tiny).toBe(512);
+  expect(short).toBeLessThan(2_400);
+  expect(typical).toBeGreaterThan(short);
+  expect(long).toBeGreaterThan(typical);
+  expect(oversized).toBe(4_000);
+});
 
 test("aborts a pending body read after response headers have arrived", async () => {
   const controller = new AbortController();
