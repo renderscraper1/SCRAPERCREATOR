@@ -1,0 +1,11 @@
+{
+  "name": "scrapercreator-regression-suite",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "npm run test:corpus && playwright test",
+    "test:corpus": "node scripts/check-ean-corpus.mjs \"urls_con_ean_verificado (1).json\"",
+    "test:browser": "playwright test"
+  },
+  "devDependencies": { "@playwright/test": "1.66.0" }
+}
