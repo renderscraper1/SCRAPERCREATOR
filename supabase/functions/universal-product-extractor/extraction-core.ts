@@ -608,7 +608,20 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
     if (brand) {
       fields.brand = cleanText(brand);
       evidence.brand = { method: "product_meta_or_microdata", confidence: 0.83 };
+    } else {
+      const publisher = itemprops.publisher || itemprops.imprint || meta["book:publisher"];
+      if (publisher) {
+        fields.brand = cleanText(publisher);
+        evidence.brand = { method: "microdata_publisher", confidence: 0.84 };
+      }
     }
+  }
+  if (!fields.category && itemprops.category) {
+    const split = splitCategory(cleanText(itemprops.category));
+    fields.category = split.category;
+    if (split.subcategory && !fields.subcategory) fields.subcategory = split.subcategory;
+    evidence.category = { method: "product_itemprop_category", confidence: 0.84 };
+    if (split.subcategory) evidence.subcategory = { method: "product_itemprop_category", confidence: 0.82 };
   }
   if (!fields.image_url) {
     const image = itemprops.image || meta["og:image"] || meta["twitter:image"];
@@ -643,11 +656,18 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
   }
 
   if (!fields.ean) {
+    const productHeadingForIsbn = html.search(/<h1\b/i);
+    const isbnHtmlWindow = productHeadingForIsbn >= 0
+      ? html.slice(Math.max(0, productHeadingForIsbn - 3_000), productHeadingForIsbn + 35_000)
+      : html;
+    const visibleIsbnRegion = isbnHtmlWindow.replace(/<script\b[\s\S]*?<\/script\s*>/gi, " ")
+      .replace(/<style\b[\s\S]*?<\/style\s*>/gi, " ")
+      .replace(/<[^>]+>/g, " ");
+    const labelledIsbn = /\bISBN(?:[-\s]?(?:10|13))?\s*[:#]?\s*([0-9Xx][0-9Xx\s-]{8,16}[0-9Xx])/i.exec(decodeEntities(visibleIsbnRegion));
     const visible = html.replace(/<script\b[\s\S]*?<\/script\s*>/gi, " ")
       .replace(/<style\b[\s\S]*?<\/style\s*>/gi, " ")
       .replace(/<[^>]+>/g, " ");
     const visibleTextValue = decodeEntities(visible);
-    const labelledIsbn = /\bISBN(?:[-\s]?(?:10|13))?\s*[:#]?\s*([0-9Xx][0-9Xx\s-]{8,16}[0-9Xx])/i.exec(visibleTextValue);
     const isbn = validIsbn(labelledIsbn?.[1]);
     if (isbn) {
       fields.ean = isbn;
