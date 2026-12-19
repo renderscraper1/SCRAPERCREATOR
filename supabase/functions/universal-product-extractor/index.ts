@@ -782,11 +782,82 @@ async function processQueue(batchSize: number): Promise<Dict> {
     const startedAt = Date.now();
     try {
       const data = await extractOne(job.url, true);
+      const aiError = String(data.ai_error || "");
+
+      // A daily budget/key-unavailable response is not a completed extraction.
+      // Return the job to the queue for the next UTC budget window without
+      // consuming one of its retry attempts.
+      if (aiError === "gemini_daily_budget_exhausted_or_unavailable" ||
+          aiError === "gemini_api_key_not_configured") {
+        const retryAt = new Date();
+        retryAt.setUTCDate(retryAt.getUTCDate() + 1);
+        retryAt.setUTCHours(0, 5, 0, 0);
+        const restoredAttempts = Math.max(0, Number(job.attempts || 1) - 1);
+        await dbFetch("product_extraction_queue?id=eq." + encodeURIComponent(job.id), {
+          method: "PATCH",
+          body: JSON.stringify({
+            status: "pending",
+            attempts: restoredAttempts,
+            locked_at: null,
+            last_error: aiError,
+            next_attempt_at: retryAt.toISOString(),
+            updated_at: new Date().toISOString(),
+          }),
+        });
+        results.push({
+          id: job.id,
+          status: "deferred_until_budget_reset",
+          url: job.url,
+          retry_at: retryAt.toISOString(),
+          error: aiError,
+          fields_missing: data.missing_fields,
+        });
+        continue;
+      }
+
+      // Retry transient Gemini failures instead of silently completing partial
+      // records. Permanent model/permission errors remain visible for review.
+      const retryableAiError = /^(gemini_rate_limited|gemini_timeout|gemini_request_failed|gemini_http_(408|429|500|502|503|504))$/.test(aiError);
+      if (retryableAiError) {
+        const attempts = Number(job.attempts || 1);
+        const maxAttempts = Number(job.max_attempts || 5);
+        const nextStatus = attempts >= maxAttempts ? "failed" : "pending";
+        const delayMinutes = Math.min(60, Math.pow(2, Math.max(0, attempts - 1)));
+        await dbFetch("product_extraction_queue?id=eq." + encodeURIComponent(job.id), {
+          method: "PATCH",
+          body: JSON.stringify({
+            status: nextStatus,
+            locked_at: null,
+            last_error: aiError,
+            next_attempt_at: new Date(Date.now() + delayMinutes * 60_000).toISOString(),
+            updated_at: new Date().toISOString(),
+          }),
+        });
+        results.push({
+          id: job.id,
+          status: nextStatus,
+          url: job.url,
+          error: aiError,
+          fields_missing: data.missing_fields,
+        });
+        continue;
+      }
+
       await dbFetch("product_extraction_queue?id=eq." + encodeURIComponent(job.id), {
         method: "PATCH",
-        body: JSON.stringify({ status: "completed", locked_at: null, last_error: null, updated_at: new Date().toISOString() }),
+        body: JSON.stringify({
+          status: "completed",
+          locked_at: null,
+          last_error: null,
+          updated_at: new Date().toISOString(),
+        }),
       });
-      results.push({ id: job.id, status: "completed", url: job.url, fields_missing: data.missing_fields });
+      results.push({
+        id: job.id,
+        status: "completed",
+        url: job.url,
+        fields_missing: data.missing_fields,
+      });
     } catch (error) {
       const code = error instanceof Error ? error.message.slice(0, 120) : "unknown_error";
       let failedDomain = "";
@@ -818,7 +889,6 @@ async function processQueue(batchSize: number): Promise<Dict> {
   }
   return { claimed: jobs.length, results };
 }
-
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS_HEADERS });
   if (req.method === "GET") {
