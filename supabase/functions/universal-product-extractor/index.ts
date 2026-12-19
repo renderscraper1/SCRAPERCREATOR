@@ -588,7 +588,23 @@ function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict
     catch { fields.image_url = ""; }
   }
 
-  return { fields, evidence, platformHints: { jsonld_products: products.length, json_scripts: allJson.length } };
+  const readableText = visibleText(html);
+  const productPriceMarkers = (html.match(/(?:itemprop=["']price["']|product:price:amount|our_price_display|data-price-amount|price_amount|final_price)/gi) || []).length;
+  const hasH1 = /<h1\b/i.test(html);
+  const hasHtmlTitle = /<title\b/i.test(html);
+  return {
+    fields,
+    evidence,
+    platformHints: {
+      jsonld_products: products.length,
+      json_scripts: allJson.length,
+      html_chars: html.length,
+      visible_text_chars: readableText.length,
+      has_h1: hasH1,
+      has_html_title: hasHtmlTitle,
+      product_price_markers: productPriceMarkers,
+    },
+  };
 }
 
 function visibleText(html: string): string {
@@ -1076,7 +1092,8 @@ async function processQueue(batchSize: number, enrichmentBatchSize = 1): Promise
       });
       if (!queueResponse.ok) throw new Error("product_queue_complete_" + queueResponse.status);
       results.push({id:job.id,status:"completed",url:job.url,product_status:data.status,
-        fields_missing:missingFields,enrichment_queued:enrichmentQueued});
+        fields_missing:missingFields,enrichment_queued:enrichmentQueued,
+        diagnostics:data.diagnostics||{}});
     } catch (error) {
       const code = error instanceof Error ? error.message.slice(0,120) : "unknown_error";
       let failedDomain = "";
