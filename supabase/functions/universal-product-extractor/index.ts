@@ -161,6 +161,40 @@ function cleanText(value: unknown): string {
     .replace(/\s+/g, " ").trim().slice(0, 500);
 }
 
+// Parse only structured price values. Locale separators are normalized, while
+// ambiguous ranges are rejected rather than turned into a fabricated amount.
+function parsePriceValue(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (value == null) return null;
+  const source = String(value).trim().replace(/\u00a0/g, " ");
+  if (/[–—]|\bto\b/i.test(source) || /\d\s*-\s*\d/.test(source)) return null;
+  let raw = source.replace(/[^\d,.\-]/g, "");
+  if (!/\d/.test(raw)) return null;
+
+  const comma = raw.lastIndexOf(",");
+  const dot = raw.lastIndexOf(".");
+  if (comma >= 0 && dot >= 0) {
+    raw = comma > dot ? raw.replace(/\./g, "").replace(",", ".") : raw.replace(/,/g, "");
+  } else if (comma >= 0 || dot >= 0) {
+    const separator = comma >= 0 ? "," : ".";
+    const pieces = raw.split(separator);
+    if (pieces.length > 2) {
+      const fraction = pieces[pieces.length - 1];
+      raw = fraction.length > 0 && fraction.length <= 2
+        ? pieces.slice(0, -1).join("") + "." + fraction
+        : pieces.join("");
+    } else {
+      const fraction = pieces[1] || "";
+      raw = fraction.length === 3
+        ? pieces.join("")
+        : pieces[0] + "." + fraction;
+    }
+  }
+
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 function attrs(tag: string): Dict {
   const out: Dict = {};
   const re = /([a-zA-Z_:][a-zA-Z0-9_:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g;
@@ -263,7 +297,7 @@ function fromProductObject(obj: Dict): Dict {
     brand: cleanText(brand),
     category: cleanText(obj.category),
     image_url: cleanText(image),
-    price: price != null && Number.isFinite(Number(price)) ? Number(price) : null,
+    price: parsePriceValue(price),
     currency: cleanText(currency),
   };
 }
@@ -467,15 +501,26 @@ function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict
     fields.name = cleanText(titleMatch[1]);
     evidence.name = { method: "visible_h1", confidence: 0.78 };
   }
-  const priceMatch = /(?:itemprop=["']price["'][^>]*content=["']([^"']+)|property=["']product:price:amount["'][^>]*content=["']([^"']+))/i.exec(html);
-  if (fields.price == null && priceMatch) {
-    const num = Number(String(priceMatch[1] || priceMatch[2]).replace(",", "."));
-    if (Number.isFinite(num)) {
-      fields.price = num;
-      evidence.price = { method: "price_meta", confidence: 0.85 };
+  // extractMeta/itemprops are attribute-order independent and cover both
+  // Schema.org itemprop and Open Graph product-price metadata.
+  const priceCandidate = itemprops.price || meta["price"] ||
+    meta["product:price:amount"] || meta["og:price:amount"];
+  if (fields.price == null && priceCandidate != null) {
+    const parsedPrice = parsePriceValue(priceCandidate);
+    if (parsedPrice != null) {
+      fields.price = parsedPrice;
+      evidence.price = {
+        method: itemprops.price ? "schema_itemprop_price" : "price_meta",
+        confidence: 0.87,
+      };
     }
   }
-  if (!fields.currency) fields.currency = meta["product:price:currency"] || "";
+  if (!fields.currency) {
+    fields.currency = itemprops.pricecurrency ||
+      meta["pricecurrency"] ||
+      meta["product:price:currency"] ||
+      meta["og:price:currency"] || "";
+  }
 
   // Keep the discovered URL only if it is absolute and safe to render as a link.
   if (fields.image_url && !/^https?:\/\//i.test(fields.image_url)) {
