@@ -82,8 +82,8 @@ BEGIN
   FROM unnest(coalesce(first_domains, ARRAY[]::text[])) a(domain)
   JOIN unnest(coalesce(second_domains, ARRAY[]::text[])) b(domain) USING (domain);
 
-  IF second_rows <> 3 THEN
-    RAISE EXCEPTION 'second claim expected the three remaining domains, got % rows', second_rows;
+  IF second_rows <> 4 THEN
+    RAISE EXCEPTION 'second claim expected the four remaining domains, got % rows', second_rows;
   END IF;
   IF overlap_count <> 0 THEN
     RAISE EXCEPTION 'second claim selected a domain with an active lease';
