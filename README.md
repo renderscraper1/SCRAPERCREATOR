@@ -10,14 +10,19 @@ A single Supabase Edge Function that extracts product identifiers and catalog fi
 - Validates GTIN-8/12/13/14 check digits before storing a barcode.
 - Uses Gemini only for missing required fields; it cannot invent an EAN because AI-returned EANs are accepted only when the exact valid code is also visible in the page text.
 - Stores evidence and confidence for each field, and separates complete from partial extraction.
-- Runs the queue every minute using pg_cron + pg_net. Failed jobs are retried with exponential backoff; expired worker leases are recovered.
+- Runs product extraction continuously using pg_cron + pg_net. Failed jobs are retried with exponential backoff; expired worker leases are recovered.
+- Discovers store catalog categories, recognizes common pagination patterns, filters seasonal/promotional and utility pages, deduplicates canonical URLs, and queues product links it finds.
 - Uses a daily atomic Gemini token reservation limit to bound spend.
 
 This is deliberately deterministic-first. A site that blocks server requests, requires sign-in, serves CAPTCHA, or does not expose product information cannot be guaranteed to be extractable. The service does not attempt to bypass access controls.
 
 ## Supabase objects
 
-- `site_profiles`: 992 initial domain/platform profiles learned from the supplied JSON corpus; successful future visits add evidence and update platform observations.
+- `site_profiles`: initial domain/platform profiles learned from the supplied JSON corpus; successful visits add evidence and update platform observations.
+- `site_crawl_jobs`: one homepage discovery job per known domain.
+- `site_categories`: validated product-listing categories and learned pagination strategy.
+- `site_category_pages`: category pages and discovered pagination pages awaiting or completing analysis.
+- `site_crawl_candidates`: auditable accepted/rejected/duplicate/product URL candidates and their reasons.
 - `product_extractions`: normalized product data and evidence.
 - `product_extraction_queue`: URL work queue.
 - `product_extraction_runs`: execution and token diagnostics.
@@ -40,7 +45,7 @@ The deployed function defaults to `gemini-3.5-flash-lite`. **Live verification f
 - `GEMINI_DAILY_INPUT_TOKEN_BUDGET` (default 80,000)
 - `GEMINI_DAILY_OUTPUT_TOKEN_BUDGET` (default 10,000)
 
-The code reserves 2,400 input and 180 output tokens per Gemini call before making the request. It sends at most 7,000 characters of visible page text and caps output at 180 tokens. No Gemini call is made when all required fields are already present or the budget cannot be reserved.
+The code reserves input and output tokens before making a Gemini call. It sends a bounded excerpt of visible page text and caps output tokens. No Gemini call is made when all required fields are already present or the budget cannot be reserved. The key is read only from Edge Function secrets; never commit it to GitHub or paste it into chat.
 
 Apply migrations with the Supabase CLI:
 
@@ -57,6 +62,21 @@ psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/seed.sql
 ```
 
 Set `verify_jwt = false` for this function in `supabase/config.toml`; the function validates user access tokens itself and validates the scheduled worker using a private Vault token. Do not expose the worker token or the service-role key.
+
+## Site catalog discovery
+
+The separate `site-catalog-discovery` Edge Function runs every minute through its own pg_cron job. It processes one known domain homepage and up to two category pages per run, independently of product extraction.
+
+Discovery is deterministic-first and does not spend Gemini tokens. It:
+- identifies catalog links from category-specific URL patterns and navigation evidence;
+- recognizes next/numbered pagination links and common page query/path parameters;
+- stores the category's canonical URL and observed pagination strategy;
+- excludes seasonal/promotional pages (for example Christmas, offers, sales, brochures), utility/institutional pages and duplicate URL variants;
+- queues product URLs only when a product URL or product-card pattern provides sufficient evidence.
+
+It checks each site's robots.txt and records disallowed or HTTP 401/403 pages as blocked/ignored. It does not bypass CAPTCHA, authentication, robots restrictions or anti-bot controls. Pagination is capped at 50 pages per category as a safety bound.
+
+The initial discovery queue is seeded from known `site_profiles` domains. Progress and decisions are available in `site_crawl_jobs`, `site_categories`, `site_category_pages` and `site_crawl_candidates`.
 
 ## API
 
