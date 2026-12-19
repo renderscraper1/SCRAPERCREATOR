@@ -953,8 +953,8 @@ Deno.serve(async (req: Request) => {
   if (String(body.action||"process") !== "process") return json({error:"unknown_action"},400);
   try {
     return json(await processBatch(
-      Math.max(1,Math.min(2,Number(body.home_batch)||1)),
-      Math.max(1,Math.min(3,Number(body.page_batch)||2)),
+      Math.max(1,Math.min(3,Number(body.home_batch)||1)),
+      Math.max(1,Math.min(4,Number(body.page_batch)||2)),
     ));
   } catch (error) {
     return json({error:error instanceof Error?error.message:"unexpected_error"},502);
