@@ -1,3 +1,4 @@
+import { robotsAllowed as sharedRobotsAllowed } from "../_shared/robots-policy.ts";
 import {
   validateUrl, decodeEntities, cleanText, parsePriceValue, validGtin,
   deriveUrlFallbackData, firstValue, firstStructuredValue, walk, productType,
@@ -20,6 +21,8 @@ const CORS_HEADERS = {
 const MODEL_DEFAULT = "gemini-3.5-flash-lite";
 const MAX_HTML_BYTES = 2_500_000;
 const MAX_AI_CHARS = 7_000;
+const EXTRACTOR_USER_AGENT = "Mozilla/5.0 (compatible; UniversalProductExtractor/1.0; +https://supabase.com)";
+const ROBOTS_USER_AGENT = "UniversalProductExtractor";
 
 function json(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -59,6 +62,7 @@ function publishableKey(): string {
 async function fetchHtml(start: URL): Promise<{ html: string; finalUrl: URL; status: number; contentType: string }> {
   let current = start;
   for (let hop = 0; hop <= 4; hop++) {
+    if (!(await sharedRobotsAllowed(current, ROBOTS_USER_AGENT))) throw new Error("robots_disallow");
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 12_000);
     let response: Response;
@@ -70,7 +74,7 @@ async function fetchHtml(start: URL): Promise<{ html: string; finalUrl: URL; sta
         headers: {
           "Accept": "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.7",
           "Accept-Language": "es-AR,es;q=0.9,en;q=0.7",
-          "User-Agent": "Mozilla/5.0 (compatible; UniversalProductExtractor/1.0; +https://supabase.com)",
+          "User-Agent": EXTRACTOR_USER_AGENT,
         },
       });
     } catch (error) {
@@ -745,7 +749,7 @@ async function processQueue(batchSize: number, enrichmentBatchSize = 1): Promise
       const attempts=Number(job.attempts||1);
       // Access-denied and not-found responses are terminal; do not repeatedly
       // hit stores that block scraping or product URLs that no longer exist.
-      const permanentHttpFailure=/^http_(401|403|404)(?:$|_)/i.test(code);
+      const permanentHttpFailure=/^http_(401|403|404)(?:$|_)/i.test(code) || code==="robots_disallow";
       // Empty HTTP 200 bodies are retried once, then stopped to avoid
       // repeatedly requesting a store that consistently returns no content.
       const repeatedEmptyResponse=code==="empty_response" && attempts>=2;

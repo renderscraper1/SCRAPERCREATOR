@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import { extractData, parsePriceValue, validGtin, validateUrl } from "../supabase/functions/universal-product-extractor/extraction-core.ts";
+import { isRobotsPathAllowed, parseRobotsText } from "../supabase/functions/_shared/robots-policy.ts";
 const fixtureDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
 async function loadFixture(page: any, name: string): Promise<string> {
   const html = await readFile(path.join(fixtureDir,name),"utf8");
@@ -88,4 +89,69 @@ test("blocks private hosts and unsupported protocols before fetching",()=>{
   expect(()=>validateUrl("http://127.0.0.1")).toThrow("private_host_not_allowed");
   expect(()=>validateUrl("http://169.254.169.254/latest/meta-data")).toThrow("private_host_not_allowed");
   expect(()=>validateUrl("file:///etc/passwd")).toThrow("unsupported_protocol");
+});
+
+test("selects the most specific robots user-agent group instead of combining wildcard rules",()=>{
+  const rules=parseRobotsText([
+    "User-agent: *",
+    "Disallow: /",
+    "",
+    "User-agent: UniversalProductExtractor",
+    "Allow: /catalog/",
+    "Disallow: /private/",
+  ].join("\n"),"UniversalProductExtractor");
+  expect(isRobotsPathAllowed("/catalog/item",rules)).toBe(true);
+  expect(isRobotsPathAllowed("/private/item",rules)).toBe(false);
+  expect(isRobotsPathAllowed("/other",rules)).toBe(true);
+});
+
+test("uses longest robots path match and lets Allow win equal-specificity ties",()=>{
+  const rules=parseRobotsText([
+    "User-agent: *",
+    "Disallow: /catalog/",
+    "Allow: /catalog/public/",
+    "Disallow: /catalog/public/private/",
+    "Allow: /catalog/public/private/item/",
+    "Disallow: /tie/",
+    "Allow: /tie/",
+  ].join("\n"),"UniversalProductExtractor");
+  expect(isRobotsPathAllowed("/catalog/private",rules)).toBe(false);
+  expect(isRobotsPathAllowed("/catalog/public/item",rules)).toBe(true);
+  expect(isRobotsPathAllowed("/catalog/public/private/file",rules)).toBe(false);
+  expect(isRobotsPathAllowed("/catalog/public/private/item/1",rules)).toBe(true);
+  expect(isRobotsPathAllowed("/tie/",rules)).toBe(true);
+});
+
+test("supports wildcard and terminal end-anchor robots patterns without regex injection",()=>{
+  const rules=parseRobotsText([
+    "User-agent: *",
+    "Disallow: /private/*/export$",
+    "Disallow: /literal.path/",
+  ].join("\n"),"UniversalProductExtractor");
+  expect(isRobotsPathAllowed("/private/a/export",rules)).toBe(false);
+  expect(isRobotsPathAllowed("/private/a/export/item",rules)).toBe(true);
+  expect(isRobotsPathAllowed("/literalXpath/item",rules)).toBe(true);
+  expect(isRobotsPathAllowed("/literal.path/item",rules)).toBe(false);
+});
+
+
+test("an empty specific user-agent group does not inherit wildcard-group rules",()=>{
+  const robots=[
+    "User-agent: UniversalProductExtractor",
+    "",
+    "User-agent: *",
+    "Disallow: /",
+  ].join("\n");
+  const rules=parseRobotsText(robots,"UniversalProductExtractor");
+  expect(isRobotsPathAllowed("/product/123",rules)).toBe(true);
+});
+
+test("defaults to allowed when no robots rules match and ignores empty Disallow",()=>{
+  const rules=parseRobotsText([
+    "User-agent: *",
+    "Disallow:",
+    "Allow:",
+    "Sitemap: https://fixture.example/sitemap.xml",
+  ].join("\n"),"UniversalProductExtractor");
+  expect(isRobotsPathAllowed("/product/123",rules)).toBe(true);
 });
