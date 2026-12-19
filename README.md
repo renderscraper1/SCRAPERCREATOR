@@ -8,6 +8,9 @@ A single Supabase Edge Function that extracts product identifiers and catalog fi
 - Detects common store stacks (WooCommerce, Shopify, PrestaShop, Magento, VTEX, Tienda Nube, Next.js/React, Nuxt/Vue, BigCommerce, OpenCart and custom sites).
 - Extracts GTIN/EAN, product name, brand, category, subcategory, image, price and currency from Schema.org JSON-LD, embedded JSON state, microdata, meta tags, scripts, visible HTML and validated GTINs embedded in product URLs.
 - Validates GTIN-8/12/13/14 check digits before storing a barcode.
+- Reads visible product-meta labels such as **Marca** and **SKU** when JSON-LD omits them; a numeric SKU is promoted to GTIN only when its GS1 check digit validates.
+- Uses product URL slugs as a low-confidence name fallback only when the page provides no product name, and preserves validated GTINs from the URL. When a fetch fails, URL-only fallback records never invent brand, category, image or price and explicitly record `product_url_slug`, `product_url_gtin` and `page_fetch_failure` provenance.
+
 - Uses Gemini only for missing required fields; it cannot invent an EAN because AI-returned EANs are accepted only when the exact valid code is also visible in the page text.
 - Stores evidence and confidence for each field, and separates complete from partial extraction.
 - Runs deterministic product extraction continuously with three coordinated pg_cron + pg_net workers. They claim distinct jobs with `FOR UPDATE SKIP LOCKED`; failed page fetches are retried with exponential backoff and expired worker leases are recovered. Explicitly tagged GTIN revalidation jobs are prioritized ahead of normal FIFO work, then the queue automatically returns to its usual created-time order. HTTP 401/403/404 responses are terminal on first occurrence (no repeated requests to blocked or missing pages); other transient failures keep exponential backoff. Persistence failures capture the PostgREST/PostgreSQL error code for diagnosis.
