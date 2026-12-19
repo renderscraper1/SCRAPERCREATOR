@@ -65,7 +65,7 @@ Set `verify_jwt = false` for this function in `supabase/config.toml`; the functi
 
 ## Site catalog discovery
 
-The separate `site-catalog-discovery` Edge Function runs every minute through its own pg_cron job. It processes one known domain homepage and up to two category pages per run, independently of product extraction.
+The separate `site-catalog-discovery` Edge Function runs every minute through its own pg_cron job. It processes up to two known domain homepages and up to three category pages per run, independently of product extraction.
 
 Discovery is deterministic-first and does not spend Gemini tokens. It:
 - identifies catalog links from category-specific URL patterns and navigation evidence;
@@ -76,7 +76,7 @@ Discovery is deterministic-first and does not spend Gemini tokens. It:
 - compares normalized product URL sets across categories to flag near-identical listings as duplicates, while keeping the original category;
 - queues product URLs only when a product URL or product-card pattern provides sufficient evidence.
 
-It checks each site's robots.txt and records disallowed or HTTP 401/403 pages as blocked/ignored. It does not bypass CAPTCHA, authentication, robots restrictions or anti-bot controls. Pagination is capped at 50 pages per category as a safety bound. Category validation and duplicate comparison are deterministic and do not call Gemini.
+It uses public catalog adapters where a store exposes them: WooCommerce Store API, Shopify storefront collection JSON and VTEX public catalog search. API results are still verified against the store domain and are fed into the same deduplicated product queue. It checks each site's robots.txt and records disallowed or HTTP 401/403 pages as blocked/ignored. It does not bypass CAPTCHA, authentication, robots restrictions or anti-bot controls. Pagination is capped at 50 pages per category as a safety bound. Category validation and duplicate comparison are deterministic and do not call Gemini.
 
 The initial discovery queue is seeded from known `site_profiles` domains. Progress and decisions are available in `site_crawl_jobs`, `site_categories`, `site_category_pages` and `site_crawl_candidates`.
 
