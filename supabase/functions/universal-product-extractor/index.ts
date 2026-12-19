@@ -909,7 +909,7 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
   }
   return {claimed:jobs.length,results};
 }
-async function processQueue(batchSize: number): Promise<Dict> {
+async function processQueue(batchSize: number, enrichmentBatchSize = 1): Promise<Dict> {
   const size = Math.max(1, Math.min(5, Math.trunc(batchSize || 2)));
   const claimedResponse = await dbFetch("rpc/claim_product_extraction_jobs", {
     method: "POST",
@@ -961,7 +961,8 @@ async function processQueue(batchSize: number): Promise<Dict> {
       results.push({id:job.id,status:nextStatus,url:job.url,error:code});
     }
   }
-  const enrichment=await processEnrichmentQueue(1);
+  const enrichmentLimit=Math.max(0,Math.min(2,Math.trunc(enrichmentBatchSize)));
+  const enrichment=enrichmentLimit?await processEnrichmentQueue(enrichmentLimit):{claimed:0,results:[]};
   return {claimed:jobs.length,results,enrichment};
 }
 Deno.serve(async (req: Request) => {
@@ -985,7 +986,7 @@ Deno.serve(async (req: Request) => {
   try {
     if (action === "process") {
       if (actor !== "worker") return json({ error: "worker_only" }, 403);
-      return json(await processQueue(Number(body.batch_size || 2)));
+      return json(await processQueue(Number(body.batch_size || 2), Number(body.enrichment_batch_size ?? 1)));
     }
     if (actor !== "user") return json({ error: "user_auth_required" }, 403);
     if (action === "enqueue") {
