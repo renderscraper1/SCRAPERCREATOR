@@ -429,14 +429,17 @@ function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict
     }
   }
 
-  if (!fields.ean) {
-    // Some stores include a GTIN in the product URL/slug. Accept it only with a valid GS1 check digit.
-    const pathCodes = [...baseUrl.pathname.matchAll(/(?:^|[^0-9])(\d{14}|\d{13}|\d{12}|\d{8})(?=$|[^0-9])/g)]
-      .map((match) => validGtin(match[1])).filter(Boolean);
-    if (pathCodes.length) {
-      fields.ean = pathCodes.at(-1);
-      evidence.ean = { method: "product_url_gtin", confidence: 0.78 };
-    }
+  // Prefer a complete GTIN from the product URL when a script exposed only
+  // its first 8 digits. The prefix must match exactly and the full code must
+  // pass the GS1 check digit to avoid replacing a legitimate unrelated EAN-8.
+  const pathCodes = [...baseUrl.pathname.matchAll(/(?:^|[^0-9])(\d{14}|\d{13}|\d{12}|\d{8})(?=$|[^0-9])/g)]
+    .map((match) => validGtin(match[1])).filter(Boolean);
+  const pathGtin = pathCodes.at(-1) || "";
+  const pathGtinCanImprove = Boolean(pathGtin) &&
+    (!fields.ean || (fields.ean.length === 8 && pathGtin.length > 8 && pathGtin.startsWith(fields.ean)));
+  if (pathGtinCanImprove) {
+    fields.ean = pathGtin;
+    evidence.ean = { method: "product_url_gtin", confidence: 0.93 };
   }
 
   if (!fields.category || !fields.subcategory) {
