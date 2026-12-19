@@ -572,6 +572,10 @@ function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict
       meta["product:price:currency"] ||
       meta["og:price:currency"] || "";
   }
+  if (!fields.currency) {
+    const currencyMatch = /(?:priceCurrency|price_currency|currencyCode)\s*[:=]\s*["']([A-Z]{3})["']/i.exec(scriptText + "\n" + html);
+    if (currencyMatch) fields.currency = currencyMatch[1].toUpperCase();
+  }
   const priceCandidate = itemprops.price || meta["price"] ||
     meta["product:price:amount"] || meta["og:price:amount"];
   if (fields.price == null && priceCandidate != null) {
@@ -582,6 +586,33 @@ function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict
         method: itemprops.price ? "schema_itemprop_price" : "price_meta",
         confidence: 0.87,
       };
+    }
+  }
+
+  // Magento commonly exposes the final product price as data-price-amount
+  // even when its page omits JSON-LD offers. Prefer finalPrice markers and
+  // reject ambiguous pages containing several unrelated price boxes.
+  if (fields.price == null) {
+    const priceTags = [...html.matchAll(/<[^>]*\bdata-price-amount\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)[^>]*>/gi)]
+      .map((match) => ({ tag: match[0], attributes: attrs(match[0]) }))
+      .filter((entry) => entry.attributes["data-price-amount"] != null);
+    const finalTags = priceTags.filter((entry) =>
+      String(entry.attributes["data-price-type"] || "").toLowerCase() === "finalprice"
+    );
+    const candidates = finalTags.length ? finalTags : priceTags;
+    const parsed = candidates
+      .map((entry) => {
+        const raw = String(entry.attributes["data-price-amount"] || "").trim();
+        const amount = /^[+-]?\d+(?:\.\d+)?$/.test(raw)
+          ? Number(raw)
+          : parsePriceValue(raw, fields.currency);
+        return Number.isFinite(amount) && amount > 0 ? amount : null;
+      })
+      .filter((amount): amount is number => amount != null);
+    const distinct = [...new Set(parsed)];
+    if (distinct.length === 1) {
+      fields.price = distinct[0];
+      evidence.price = { method: "magento_data_price_amount", confidence: 0.93 };
     }
   }
 
@@ -1113,7 +1144,10 @@ async function processQueue(batchSize: number, enrichmentBatchSize = 1): Promise
       // Access-denied and not-found responses are terminal; do not repeatedly
       // hit stores that block scraping or product URLs that no longer exist.
       const permanentHttpFailure=/^http_(401|403|404)(?:$|_)/i.test(code);
-      const nextStatus=(permanentHttpFailure||attempts>=Number(job.max_attempts||5))?"failed":"pending";
+      // Empty HTTP 200 bodies are retried once, then stopped to avoid
+      // repeatedly requesting a store that consistently returns no content.
+      const repeatedEmptyResponse=code==="empty_response" && attempts>=2;
+      const nextStatus=(permanentHttpFailure||repeatedEmptyResponse||attempts>=Number(job.max_attempts||5))?"failed":"pending";
       const delayMinutes=Math.min(60,Math.pow(2,Math.max(0,attempts-1)));
       await dbFetch("product_extraction_queue?id=eq."+encodeURIComponent(job.id),{
         method:"PATCH",body:JSON.stringify({status:nextStatus,locked_at:null,last_error:code,
