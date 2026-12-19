@@ -74,7 +74,7 @@ Discovery is deterministic-first and does not spend Gemini tokens. It:
 - identifies catalog links from category-specific URL patterns and navigation evidence;
 - recognizes next/numbered pagination links and common page query/path parameters;
 - stores the category's canonical URL and observed pagination strategy; pagination page numbers in query strings and paths remain distinct during deduplication;
-- rejects seasonal/promotional pages (for example Christmas, offers, sales and brochures) and utility/institutional routes before category validation;
+- rejects seasonal/promotional pages (for example Christmas, offers, sales and brochures) and utility/institutional routes before category validation, using both link labels and URL/query signals (without blanket-rejecting category names such as “carritos”);
 - identifies product links using platform and page evidence, including common VTEX `/slug/p` and Magento product routes;
 - compares normalized product URL sets across categories to flag near-identical listings as duplicates, while keeping the original category;
 - queues product URLs only when a product URL or product-card pattern provides sufficient evidence.
