@@ -132,6 +132,9 @@ function categoryPathHint(url: URL): boolean {
 function productScore(url: URL, classHints = "", title = ""): number {
   let score = 0;
   if (/\/(producto|productos|product|products|item|articulo|articulos|p|dp|sku)\/[^/]+/i.test(url.pathname)) score += 3;
+  // VTEX product details commonly end in /<slug>/p; Magento exposes catalog/product/view.
+  if (/\/[^/]+\/p\/?$/i.test(url.pathname) || /\/(?:catalog\/)?product\/view(?:\/|$)/i.test(url.pathname)) score += 3;
+  if (/\/[^/]+-\d+\.html$/i.test(url.pathname)) score += 3;
   if (/[?&](sku|ean|gtin|product_id|id_product)=/i.test(url.search)) score += 2;
   if (/\b(product-card|product-item|product__|productbox|product_box|item-product|js-product|vtex-product-summary)\b/i.test(classHints)) score += 2;
   if (title.trim().length >= 8 && title.trim().length <= 120) score += 1;
@@ -338,8 +341,8 @@ function paginationInfo(list: Anchor[], current: URL, domain: string): {items:Ar
 }
 function humanize(value: string): string {
   const clean = decode(value.replace(/[-_]+/g, " ").replace(/\.(html?|php)$/i,""))
-    .replace(/\s+/g," ").trim().slice(0,120);
-  return clean.split(" ").map((word)=>word ? word.charAt(0).toLocaleUpperCase()+word.slice(1) : "").join(" ");
+    .replace(/\s+/g," ").trim().toLocaleLowerCase("es-AR").slice(0,120);
+  return clean.split(" ").map((word)=>word ? word.charAt(0).toLocaleUpperCase("es-AR")+word.slice(1) : "").join(" ");
 }
 function candidateRow(domain: string, url: URL, title: string, source: string,
   type: string, status: string, score: number, reason: string, evidence: Dict = {}): Dict {
