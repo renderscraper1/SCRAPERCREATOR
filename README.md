@@ -109,11 +109,11 @@ For read-only catalog queries, `global_product_offers` exposes each store's URL 
 
 Price tracking separates the latest successful page fetch from the last confirmed positive price:
 - `product_extractions.price_observed_at` records when a positive price was actually observed.
-- `product_extractions.price_observation_status` distinguishes `observed`, `missing`, `nonpositive`, `quote_required` (the store asks customers to contact it for a quote) and `out_of_stock`.
+- `product_extractions.price_observation_status` distinguishes `observed`, `missing`, `nonpositive`, `quote_required` (the store explicitly asks customers to consult), `out_of_stock` and `price_unpublished` (the product detail has a contact-only call to action and no price metadata).
 - If a later fetch cannot extract a positive price, a database trigger preserves the previous positive price, currency and original observation timestamp. The current page state remains explicit, so old prices stay visibly stale instead of being silently erased.
-- `global_product_quality_flags` surfaces missing names/brands/prices/currencies, quote-only pricing, out-of-stock products, partial records, low confidence, unverified identifiers, price observations older than 24 hours, product fetches older than seven days, and extraction/enrichment errors. These flags are diagnostic and do not invent or rewrite source values.
+- `global_product_quality_flags` surfaces missing names/brands/prices/currencies, quote-only or unpublished pricing, out-of-stock products, partial records, low confidence, unverified identifiers, price observations older than 24 hours, product fetches older than seven days, and extraction/enrichment errors. These flags are diagnostic and do not invent or rewrite source values.
 - `global_product_price_anomalies` flags price spreads of at least 50% only when the confirmed product identity, currency and at least two stores match. Out-of-stock listings are excluded from price summaries and spread comparisons. A flagged spread is not proof of a bad price: pack sizes, wholesale units, promotions, shipping and product variants can explain large differences.
-- `global_product_price_summary` includes the latest price-observation timestamp and counts offers whose positive price was observed within the last 24 hours.
+- `global_product_price_summary` includes only positive prices explicitly observed within the last seven days, plus the latest price-observation timestamp and the count observed in the last 24 hours. Quote-only, out-of-stock, unpublished and stale prices remain in the offer/quality data but are excluded from current price comparisons.
 
 A scheduled `product-price-refresh-worker` checks every 15 minutes and can requeue up to 50 of the oldest completed product URLs whose last fetch is at least 24 hours old. It prioritizes records without a positive price. To protect new discovery work, it does nothing while the main extraction backlog is at or above 5,000 pending/processing jobs. The existing three extraction workers continue to process refreshed URLs through the normal queue and retry rules.
 
@@ -123,7 +123,7 @@ The deterministic price parser also:
 - reads embedded commerce JSON when the product object has a name plus an offer, price, variant, SKU or product ID; a GTIN is not required for price parsing;
 - reads Magento `data-price-amount` values and prefers an explicit `finalPrice` marker, while rejecting ambiguous sets of unrelated price boxes;
 - normalizes structured locale formats such as `1.234,56` and `1,234.56`, and avoids allowing a zero-price placeholder to hide a later positive structured value;
-- classifies explicit `Consultar` and `SIN STOCK` signals near the product heading as quote-only or out-of-stock instead of treating them as zero/missing prices.
+- classifies explicit `Consultar`, `SIN STOCK` and contact-only product details with no price markup as quote-only, out-of-stock or unpublished-price states instead of treating them as zero/missing prices.
 
 HTTP 200 responses with an empty or whitespace-only body are not successful extractions. They are retried once and then marked failed if the response remains empty. HTTP 401/403/404 responses are terminal. These rules prevent empty or blocked pages from creating misleading partial products or being fetched repeatedly.
 
