@@ -49,9 +49,10 @@ export async function readLimitedResponseBody(
       let onAbort: (() => void) | undefined;
       const aborted = new Promise<never>((_resolve, reject) => {
         onAbort = () => {
+          // Reject first so reader.cancel() cannot win the race by resolving a pending read as done.
+          reject(new DOMException("Aborted", "AbortError"));
           // Do not wait for a remote stream to react to cancellation.
           void reader.cancel().catch(() => {});
-          reject(new DOMException("Aborted", "AbortError"));
         };
         signal.addEventListener("abort", onAbort, { once: true });
       });
