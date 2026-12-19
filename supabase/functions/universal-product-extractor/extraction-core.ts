@@ -226,7 +226,7 @@ export function productType(obj: Dict): boolean {
   return types.some((x) => /^(Product|ProductModel|Book)$/i.test(String(x || "").split("/").pop() ?? ""));
 }
 
-export function parseScripts(html: string): { jsonLd: unknown[]; states: unknown[]; scriptText: string } {
+export function parseScripts(html: string): { jsonLd: unknown[]; states: unknown[]; scriptText: string; scriptChunks: string[] } {
   const jsonLd: unknown[] = [], states: unknown[] = [];
   const scriptChunks: string[] = [];
   const re = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
@@ -244,7 +244,123 @@ export function parseScripts(html: string): { jsonLd: unknown[]; states: unknown
       try { states.push(JSON.parse(body.trim())); } catch { /* non-JSON script ignored */ }
     }
   }
-  return { jsonLd, states, scriptText: scriptChunks.join("\n") };
+  return { jsonLd, states, scriptText: scriptChunks.join("\n"), scriptChunks };
+}
+
+/** Normalize words used to correlate a script identifier with the current PDP. */
+function normalizedProductContext(value: string): string {
+  return decodeEntities(value).normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .toLowerCase().trim();
+}
+
+/**
+ * Return enclosing JavaScript object contexts for an identifier. The nearest
+ * object is considered first; parent objects are also checked for variants
+ * nested beneath a product object.
+ */
+function enclosingObjectContexts(source: string, position: number): string[] {
+  const stack: number[] = [];
+  let quote = "";
+  let escaped = false;
+  let lineComment = false;
+  let blockComment = false;
+
+  for (let i = 0; i < position; i++) {
+    const ch = source[i], next = source[i + 1];
+    if (lineComment) {
+      if (ch === "\n") lineComment = false;
+      continue;
+    }
+    if (blockComment) {
+      if (ch === "*" && next === "/") { blockComment = false; i++; }
+      continue;
+    }
+    if (quote) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === "/" && next === "/") { lineComment = true; i++; continue; }
+    if (ch === "/" && next === "*") { blockComment = true; i++; continue; }
+    if (ch === "'" || ch === '"' || ch === "`") { quote = ch; continue; }
+    if (ch === "{") stack.push(i);
+    else if (ch === "}") stack.pop();
+  }
+
+  const contexts: string[] = [];
+  for (const openAt of stack.slice(-4).reverse()) {
+    let depth = 0, stringQuote = "", stringEscape = false;
+    let line = false, block = false;
+    for (let i = openAt; i < source.length; i++) {
+      const ch = source[i], next = source[i + 1];
+      if (line) { if (ch === "\n") line = false; continue; }
+      if (block) { if (ch === "*" && next === "/") { block = false; i++; } continue; }
+      if (stringQuote) {
+        if (stringEscape) stringEscape = false;
+        else if (ch === "\\") stringEscape = true;
+        else if (ch === stringQuote) stringQuote = "";
+        continue;
+      }
+      if (ch === "/" && next === "/") { line = true; i++; continue; }
+      if (ch === "/" && next === "*") { block = true; i++; continue; }
+      if (ch === "'" || ch === '"' || ch === "`") { stringQuote = ch; continue; }
+      if (ch === "{") depth++;
+      else if (ch === "}" && --depth === 0) {
+        if (i >= position) contexts.push(source.slice(openAt, i + 1));
+        break;
+      }
+    }
+  }
+  return contexts;
+}
+
+function productNameMatchesContext(productName: string, context: string): boolean {
+  const target = normalizedProductContext(productName);
+  const normalizedContext = normalizedProductContext(context);
+  if (!target || !normalizedContext) return false;
+  if (normalizedContext.includes(target)) return true;
+
+  const stopWords = new Set([
+    "de","del","la","las","el","los","y","con","para","por","en","un","una","the","and","of",
+  ]);
+  const tokens = target.split(" ").filter((token) => token.length > 2 && !stopWords.has(token));
+  if (!tokens.length) return false;
+  const contextTokens = new Set(normalizedContext.split(" "));
+  const matches = tokens.filter((token) => contextTokens.has(token)).length;
+  const required = Math.min(tokens.length, Math.max(2, Math.ceil(tokens.length * 0.6)));
+  return matches >= required;
+}
+
+/**
+ * Script variables are accepted only when the identifier lives inside an
+ * object that also names the page's current product. A checksum alone is not
+ * enough: catalog widgets and recommendations can contain valid GTINs for
+ * unrelated products.
+ */
+function findScopedScriptIdentifier(
+  scriptChunks: string[],
+  productName: string,
+): { value: string; isIsbn: boolean } | null {
+  if (!productName.trim()) return null;
+  const keyed = /\b(isbn(?:10|13)?|gtin(?:8|12|13|14)?|ean(?:8|12|13|14)?|barcode|bar_code)\s*["']?\s*[:=]\s*["']?([0-9Xx][0-9Xx\s-]{8,16}[0-9Xx]|\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/gi;
+
+  for (const chunk of scriptChunks) {
+    keyed.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = keyed.exec(chunk))) {
+      const isIsbn = /^isbn/i.test(match[1]);
+      const value = isIsbn ? validIsbn(match[2]) : validGtin(match[2]);
+      if (!value) continue;
+      const contexts = enclosingObjectContexts(chunk, match.index);
+      if (contexts.some((context) => productNameMatchesContext(productName, context))) {
+        return { value, isIsbn };
+      }
+    }
+  }
+  return null;
 }
 
 export function fromProductObject(obj: Dict): Dict {
@@ -513,7 +629,7 @@ export function detectPlatform(html: string, headers: Headers, profilePlatform?:
 }
 
 export function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict; platformHints: Dict } {
-  const { jsonLd, states, scriptText } = parseScripts(html);
+  const { jsonLd, states, scriptText, scriptChunks } = parseScripts(html);
   const meta = extractMeta(html);
   const itemprops = extractItemprops(html);
   const products: Dict[] = [];
@@ -632,25 +748,33 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
   }
 
   if (!fields.ean) {
-    const keyed = /\b(isbn(?:10|13)?|gtin(?:8|12|13|14)?|ean(?:8|12|13|14)?|barcode|bar_code)\s*["']?\s*[:=]\s*["']?([0-9Xx][0-9Xx\s-]{8,16}[0-9Xx]|\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/gi;
-    let m: RegExpExecArray | null = keyed.exec(scriptText);
-    let identifierMethod = "script_variable";
-    let identifierConfidence = 0.90;
-    if (!m) {
+    const headingForIdentifier = /<h1\b[^>]*>([\s\S]*?)<\/h1>/i.exec(html);
+    const productNameHint = cleanText(headingForIdentifier?.[1]) ||
+      cleanText(fields.name || itemprops.name || meta["og:title"] || meta["twitter:title"]) ||
+      deriveUrlFallbackData(baseUrl.toString()).name;
+    const scriptIdentifier = findScopedScriptIdentifier(scriptChunks, productNameHint);
+
+    if (scriptIdentifier) {
+      fields.ean = scriptIdentifier.value;
+      evidence.ean = {
+        method: scriptIdentifier.isIsbn ? "script_or_attribute_isbn" : "script_variable",
+        confidence: scriptIdentifier.isIsbn ? 0.94 : 0.90,
+      };
+    } else {
       // Keep provenance accurate: inspect identifier-bearing HTML tags only,
       // not visible page text (handled by the labelled-field extraction below).
+      const keyed = /\b(isbn(?:10|13)?|gtin(?:8|12|13|14)?|ean(?:8|12|13|14)?|barcode|bar_code)\s*["']?\s*[:=]\s*["']?([0-9Xx][0-9Xx\s-]{8,16}[0-9Xx]|\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/gi;
       const identifierAttributes = [...html.matchAll(/<[^>]+\b(?:isbn(?:10|13)?|gtin(?:8|12|13|14)?|ean(?:8|12|13|14)?|barcode|bar_code)\b[^>]*>/gi)]
         .map((match) => match[0]).join(" ");
-      m = keyed.exec(identifierAttributes);
-      identifierMethod = "html_attribute_identifier";
-      identifierConfidence = 0.86;
-    }
-    if (m) {
-      const isIsbn = /^isbn/i.test(m[1]);
-      const ean = isIsbn ? validIsbn(m[2]) : validGtin(m[2]);
-      if (ean) {
-        fields.ean = ean;
-        evidence.ean = { method: isIsbn ? "script_or_attribute_isbn" : identifierMethod, confidence: isIsbn ? 0.94 : identifierConfidence };
+      const attributeMatch = keyed.exec(identifierAttributes);
+      if (attributeMatch) {
+        const isIsbn = /^isbn/i.test(attributeMatch[1]);
+        const ean = isIsbn ? validIsbn(attributeMatch[2]) : validGtin(attributeMatch[2]);
+        if (ean) {
+          fields.ean = ean;
+          evidence.ean = { method: isIsbn ? "script_or_attribute_isbn" : "html_attribute_identifier",
+            confidence: isIsbn ? 0.94 : 0.86 };
+        }
       }
     }
   }

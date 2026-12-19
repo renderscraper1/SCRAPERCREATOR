@@ -174,11 +174,38 @@ test("extracts visible labelled EAN and filters generic/product breadcrumbs",asy
   expect(result.fields.category).toBe("Higiene");
   expect(result.fields.subcategory).toBe("Jabones Y Ducha");
 });
-test("extracts a GTIN from a JavaScript product variable with script provenance",async ({page})=>{
+test("extracts a GTIN from a JavaScript product variable only when its object names the current product",async ({page})=>{
   const html=await loadFixture(page,"product-script-gtin.html");
   const result=extractData(html,new URL("https://fixture.example/producto/7791293046877-dove-original"));
   expect(result.fields.ean).toBe("7791293046877");
   expect(result.evidence.ean.method).toBe("script_variable");
+});
+
+test("ignores a valid GTIN from an unrelated product object in a page script",()=>{
+  const html=`<!doctype html><html><body>
+    <h1>Producto actual para el hogar</h1>
+    <script id="product-config">
+      window.recommendedProduct = { name: "Jabón Dove Original 90 g", ean: "7791293046877" };
+    </script>
+  </body></html>`;
+  const result=extractData(html,new URL("https://fixture.example/producto/producto-actual-hogar"));
+  expect(result.fields.ean).toBe("");
+  expect(result.evidence.ean).toBeUndefined();
+});
+
+test("selects the GTIN whose containing product object matches the current page",()=>{
+  const html=`<!doctype html><html><body>
+    <h1>Aguantadora Yerba Mate 500 g</h1>
+    <script id="product-config">
+      window.recommendations = [
+        { name: "Jabón Dove Original 90 g", ean: "7791293046877" },
+        { name: "Aguantadora Yerba Mate 500 g", ean: "7790326001302" }
+      ];
+    </script>
+  </body></html>`;
+  const result=extractData(html,new URL("https://fixture.example/producto/aguantadora-yerba-mate-500g"));
+  expect(result.fields.ean).toBe("7790326001302");
+  expect(result.evidence.ean).toMatchObject({method:"script_variable",confidence:0.90});
 });
 
 test("keeps HTML data-attribute GTIN provenance distinct from script and visible text", async ({page})=>{
