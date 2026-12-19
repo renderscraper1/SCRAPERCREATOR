@@ -347,12 +347,18 @@ function htmlBreadcrumbPath(html: string, pageUrl: URL, productName = ""): strin
   const voidTags = new Set([
     "area","base","br","col","embed","hr","img","input","link","meta","param","source","track","wbr",
   ]);
-  const tagPattern = /<\/?([a-z][a-z0-9:-]*)\b([^>]*)>/gi;
+  // Preserve source offsets while excluding comments and inert/script content
+  // from structural scanning; HTML-looking strings inside JavaScript are not DOM.
+  const structuralHtml = html.replace(
+    /<!--[\\s\\S]*?-->|<(script|style|template)\\b[\\s\\S]*?<\\/\\1\\s*>/gi,
+    (ignored) => " ".repeat(ignored.length),
+  );
+  const tagPattern = /<\\/?([a-z][a-z0-9:-]*)\\b([^>]*)>/gi;
   let tagMatch: RegExpExecArray | null;
 
   // Recognize explicit breadcrumb containers and links, including VTEX's
   // vtex-breadcrumb-* classes. Ordinary navigation menus are not breadcrumbs.
-  while ((tagMatch = tagPattern.exec(html))) {
+  while ((tagMatch = tagPattern.exec(structuralHtml))) {
     const tag = tagMatch[1].toLowerCase();
     const rawTag = tagMatch[0];
     if (rawTag.startsWith("</")) {
