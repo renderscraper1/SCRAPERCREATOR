@@ -1042,16 +1042,20 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
     const contextName = cleanText(catalogContext.category_name);
     const categoryFromPath = path.length >= 2 ? path[path.length - 2] : (path[0] || contextName);
     const subcategoryFromPath = path.length >= 2 ? path[path.length - 1] : "";
+    const pathSource = String(catalogContext.breadcrumb_source || "validated_catalog_listing");
+    const isHtmlBreadcrumb = pathSource === "html_breadcrumbs";
+    const pathMethod = isHtmlBreadcrumb ? "discovered_catalog_breadcrumbs" : "discovered_catalog_url_path";
+    const pathConfidence = isHtmlBreadcrumb ? 0.78 : 0.70;
     const provenance = {
       category_id: String(catalogContext.category_id || ""),
       category_url: String(catalogContext.category_url || ""),
-      source: String(catalogContext.breadcrumb_source || "validated_catalog_listing"),
+      source: pathSource,
     };
     if (!fields.category && categoryFromPath) {
       fields.category = categoryFromPath;
       evidence.category = {
-        method: path.length >= 2 ? "discovered_catalog_breadcrumbs" : "discovered_catalog_category",
-        confidence: path.length >= 2 ? 0.78 : 0.70,
+        method: path.length >= 2 ? pathMethod : "discovered_catalog_category",
+        confidence: path.length >= 2 ? pathConfidence : 0.68,
         ...provenance,
       };
     }
@@ -1062,8 +1066,8 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
     if (!fields.subcategory && subcategoryFromPath && (!fields.category || existingCategoryMatchesPath)) {
       fields.subcategory = subcategoryFromPath;
       evidence.subcategory = {
-        method: "discovered_catalog_breadcrumbs",
-        confidence: 0.78,
+        method: pathMethod,
+        confidence: pathConfidence,
         ...provenance,
       };
     }
