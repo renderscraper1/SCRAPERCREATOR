@@ -398,15 +398,56 @@ function extractItemprops(html: string): Dict {
   return out;
 }
 
-function breadcrumbPath(value: unknown): string[] {
-  const found: string[] = [];
+function breadcrumbPath(value: unknown, pageUrl?: URL, productName = ""): string[] {
+  const found: Array<{ name: string; itemUrl: string }> = [];
   walk(value, (obj) => {
-    if (String(obj["@type"] || "").endsWith("ListItem")) {
-      const name = cleanText(obj.name || obj.item?.name);
-      if (name && !found.includes(name)) found.push(name);
+    if (!String(obj["@type"] || "").endsWith("ListItem")) return;
+    const item = obj.item;
+    const name = cleanText(obj.name || (item && typeof item === "object" ? item.name : ""));
+    const itemUrl = typeof item === "string" ? item :
+      cleanText(item && typeof item === "object" ? (item["@id"] || item.url || item["@id"]?.["@id"]) : "");
+    if (name && !found.some((entry) => entry.name === name && entry.itemUrl === itemUrl)) {
+      found.push({ name, itemUrl });
     }
   });
-  return found.filter((x) => !/^(home|inicio|principal)$/i.test(x));
+
+  const normalizeLabel = (value: string) => value.normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/gi, " ").trim().toLowerCase();
+  const normalizeUrl = (value: string): string => {
+    try {
+      const url = new URL(value, pageUrl);
+      url.hash = "";
+      url.search = "";
+      url.hostname = url.hostname.toLowerCase().replace(/^www\./, "");
+      url.pathname = url.pathname.replace(/\/+$/, "") || "/";
+      return url.origin + url.pathname;
+    } catch { return ""; }
+  };
+
+  // Product detail pages often append the product itself as the final
+  // BreadcrumbList item. Remove that node instead of treating its title as a
+  // subcategory. URL comparison is preferred; normalized title is fallback.
+  if (found.length) {
+    const last = found[found.length - 1];
+    const lastUrl = last.itemUrl ? normalizeUrl(last.itemUrl) : "";
+    const currentUrl = pageUrl ? normalizeUrl(pageUrl.toString()) : "";
+    const normalizedProduct = normalizeLabel(productName);
+    const normalizedLast = normalizeLabel(last.name);
+    const sameProductTitle = normalizedProduct && normalizedLast &&
+      (normalizedLast === normalizedProduct ||
+       normalizedLast.startsWith(normalizedProduct + " ") ||
+       normalizedProduct.startsWith(normalizedLast + " "));
+    if ((lastUrl && currentUrl && lastUrl === currentUrl) || sameProductTitle) found.pop();
+  }
+
+  const ignored = /^(home|inicio|principal|portada|productos?|products?|product detail|detalle de producto|ficha de producto)$/i;
+  const result: string[] = [];
+  for (const entry of found) {
+    const label = entry.name.trim();
+    if (!label || ignored.test(label) || result.some((x) => normalizeLabel(x) === normalizeLabel(label))) continue;
+    result.push(label);
+  }
+  return result;
 }
 
 function splitCategory(value: string): { category: string; subcategory: string } {
@@ -561,7 +602,7 @@ function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict
   }
 
   if (!fields.category || !fields.subcategory) {
-    const paths = breadcrumbPath(allJson);
+    const paths = breadcrumbPath(allJson, baseUrl, fields.name || "");
     if (paths.length >= 2) {
       if (!fields.category) fields.category = paths.at(-2) || "";
       if (!fields.subcategory) fields.subcategory = paths.at(-1) || "";
