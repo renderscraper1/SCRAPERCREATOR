@@ -215,7 +215,7 @@ async function fetchPage(input: URL, domain: string): Promise<{html:string; url:
     }
     if (!response.ok) { clearTimeout(timer); throw new Error("http_" + response.status); }
     const contentType = response.headers.get("content-type") || "";
-    if (!/(text\/html|xhtml|xml|text\/plain|application\/json|\+json)/i.test(contentType)) throw new Error("not_html_content");
+    if (!/(text\/html|xhtml|xml|text\/plain|application\/json|\+json)/i.test(contentType)) { clearTimeout(timer); throw new Error("not_html_content"); }
     const reader = response.body?.getReader();
     if (!reader) { clearTimeout(timer); throw new Error("empty_response"); }
     const chunks: Uint8Array[] = [];
