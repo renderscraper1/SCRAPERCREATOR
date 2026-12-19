@@ -578,7 +578,7 @@ function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict
   }
   const priceCandidate = itemprops.price || meta["price"] ||
     meta["product:price:amount"] || meta["og:price:amount"];
-  if (fields.price == null && priceCandidate != null) {
+  if ((fields.price == null || Number(fields.price) <= 0) && priceCandidate != null) {
     const parsedPrice = parsePriceValue(priceCandidate, fields.currency);
     if (parsedPrice != null) {
       fields.price = parsedPrice;
@@ -592,7 +592,7 @@ function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict
   // Magento commonly exposes the final product price as data-price-amount
   // even when its page omits JSON-LD offers. Prefer finalPrice markers and
   // reject ambiguous pages containing several unrelated price boxes.
-  if (fields.price == null) {
+  if (fields.price == null || Number(fields.price) <= 0) {
     const priceTags = [...html.matchAll(/<[^>]*\bdata-price-amount\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)[^>]*>/gi)]
       .map((match) => ({ tag: match[0], attributes: attrs(match[0]) }))
       .filter((entry) => entry.attributes["data-price-amount"] != null);
