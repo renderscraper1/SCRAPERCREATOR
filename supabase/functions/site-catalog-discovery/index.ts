@@ -120,14 +120,15 @@ function categoryRoot(url: URL): string {
 }
 function isPromo(url: URL, title: string): boolean {
   const value = decode(url.pathname + " " + title).toLowerCase().replace(/[_-]+/g, " ");
-  return /(^|[\s/])(navidad|christmas|promociones?|promos?|ofertas?|rebajas|liquidaci[oó]n|outlet|cyber(?:monday)?|black friday|hot sale|temporada|regalos?|gift cards?|sale|landing|banners?)(?=$|[\s/])/i.test(value);
+  return /(^|[\s/])(navidad|christmas|promociones?|promos?|ofertas?|rebajas|liquidaci[oó]n|outlet|cyber(?:monday)?|black friday|hot sale|temporada|regalos?|gift cards?|sale|landing|banners?|folletos?)(?=$|[\s/])/i.test(value);
 }
 function isUtility(url: URL): boolean {
-  return /(^|\/)(carrito|cart|checkout|login|logout|account|cuenta|contacto?|blog|search|buscar|faq|ayuda|politicas?|envios?|devoluciones?|wishlist|favoritos|marcas?|brands?)(\/|$)/i.test(url.pathname);
+  return /(^|\/)(carrito|cart|checkout|login|logout|account|cuenta|contacto?|blog|search|buscar|faq|ayuda|politicas?|envios?|devoluciones?|wishlist|favoritos|marcas?|brands?|institucional|nosotros|about|company|preguntas-frecuentes|como-comprar|formas-de-entrega|formas-de-pago|sucursales|terminos|privacidad|legales)(\/|$)/i.test(url.pathname);
 }
 function pathDepth(url: URL): number { return url.pathname.split("/").filter(Boolean).length; }
 function categoryPathHint(url: URL): boolean {
-  return /(^|\/)(categorias?|category|categories|collections?|departamentos?|department|rubros?|familias?|catalogo|catalog)(\/|$)/i.test(url.pathname);
+  if (/productclusterids/i.test(url.search)) return true;
+  return /(^|\/)(categorias?|categoria-producto|category|categories|collections?|departamentos?|department|rubros?|familias?|catalogo|catalog)(\/|$)/i.test(url.pathname);
 }
 function productScore(url: URL, classHints = "", title = ""): number {
   let score = 0;
@@ -139,12 +140,11 @@ function productScore(url: URL, classHints = "", title = ""): number {
 }
 function categoryScore(url: URL, title: string, classHints = ""): number {
   if (isPromo(url, title) || isUtility(url)) return -10;
-  let score = 0;
-  if (categoryPathHint(url)) score += 3;
-  if (pathDepth(url) >= 1 && pathDepth(url) <= 4) score += 1;
-  if (title.trim().length >= 2 && title.trim().length <= 70) score += 1;
-  if (/\b(nav|menu|category|categor|depart|collection|rubro)\b/i.test(classHints)) score += 1;
-  return score;
+  if (categoryPathHint(url)) return 5;
+  const navigationEvidence = /\b(nav|menu|category|categor|depart|collection|rubro|mega-menu|sidebar-category)\b/i.test(classHints);
+  if (navigationEvidence && pathDepth(url) >= 1 && pathDepth(url) <= 4 &&
+      title.trim().length >= 2 && title.trim().length <= 70) return 3;
+  return -10;
 }
 type Anchor = { url: URL; title: string; rel: string; classHints: string; parentHints: string };
 function anchors(html: string, base: URL, domain: string): Anchor[] {
@@ -449,7 +449,7 @@ async function processHome(job: Dict): Promise<Dict> {
         continue;
       }
       const score = categoryScore(link.url,link.title,hints);
-      if (score >= 2 && pathDepth(link.url) > 0) {
+      if (score >= 3 && pathDepth(link.url) > 0) {
         await addCategoryPage(domain,link.url,link.title,page.url.toString());
         await saveCandidate(domain,link.url,link.title,page.url.toString(),"category","pending",Math.min(1,score/6),
           "category_link_candidate",{path_hint:categoryPathHint(link.url),navigation_hint:/nav|menu/i.test(hints)});
