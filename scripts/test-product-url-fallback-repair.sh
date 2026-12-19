@@ -12,6 +12,7 @@ if [[ -z "$MIGRATION_FILE" ]]; then
 fi
 
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/product-url-fallback-repair-schema.sql"
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/product-url-fallback-repair-seed.sql"
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$MIGRATION_FILE"
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/product-url-fallback-repair.sql"
 
