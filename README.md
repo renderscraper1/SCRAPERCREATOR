@@ -1,0 +1,123 @@
+# Universal Product Extractor
+
+A single Supabase Edge Function that extracts product identifiers and catalog fields from public product pages.
+
+## What it does
+
+- Accepts an individual product URL or up to 100 URLs for the background queue.
+- Detects common store stacks (WooCommerce, Shopify, PrestaShop, Magento, VTEX, Tienda Nube, Next.js/React, Nuxt/Vue, BigCommerce, OpenCart and custom sites).
+- Extracts GTIN/EAN, product name, brand, category, subcategory, image, price and currency from Schema.org JSON-LD, embedded JSON state, microdata, meta tags, scripts and visible HTML.
+- Validates GTIN-8/12/13/14 check digits before storing a barcode.
+- Uses Gemini only for missing required fields; it cannot invent an EAN because AI-returned EANs are accepted only when the exact valid code is also visible in the page text.
+- Stores evidence and confidence for each field, and separates complete from partial extraction.
+- Runs the queue every minute using pg_cron + pg_net. Failed jobs are retried with exponential backoff; expired worker leases are recovered.
+- Uses a daily atomic Gemini token reservation limit to bound spend.
+
+This is deliberately deterministic-first. A site that blocks server requests, requires sign-in, serves CAPTCHA, or does not expose product information cannot be guaranteed to be extractable. The service does not attempt to bypass access controls.
+
+## Supabase objects
+
+- `site_profiles`: 992 initial domain/platform profiles learned from the supplied JSON corpus.
+- `product_extractions`: normalized product data and evidence.
+- `product_extraction_queue`: URL work queue.
+- `product_extraction_runs`: execution and token diagnostics.
+- `gemini_daily_budget`: daily reserved-token ceiling.
+- `universal-product-extractor`: Edge Function.
+- `universal-product-extractor-worker`: one-minute pg_cron job.
+
+## Deployment / secrets
+
+The function expects the standard Supabase Edge runtime variables for the project's URL, service-role key and publishable/anon key.
+
+Set Gemini's key as an Edge Function secret (never commit it):
+
+```bash
+supabase secrets set GEMINI_API_KEY=YOUR_GEMINI_API_KEY --project-ref dqbutacrhqqdlvcaheuh
+```
+
+The deployed function defaults to `gemini-3.5-flash-lite`. Optional settings:
+- `GEMINI_MODEL`
+- `GEMINI_DAILY_INPUT_TOKEN_BUDGET` (default 80,000)
+- `GEMINI_DAILY_OUTPUT_TOKEN_BUDGET` (default 10,000)
+
+The code reserves 2,400 input and 180 output tokens per Gemini call before making the request. It sends at most 7,000 characters of visible page text and caps output at 180 tokens. No Gemini call is made when all required fields are already present or the budget cannot be reserved.
+
+Apply migrations with the Supabase CLI:
+
+```bash
+supabase link --project-ref dqbutacrhqqdlvcaheuh
+supabase db push
+supabase functions deploy universal-product-extractor --no-verify-jwt
+```
+
+Set `verify_jwt = false` for this function in `supabase/config.toml`; the function validates user access tokens itself and validates the scheduled worker using a private Vault token. Do not expose the worker token or the service-role key.
+
+## API
+
+Endpoint:
+
+```
+https://dqbutacrhqqdlvcaheuh.supabase.co/functions/v1/universal-product-extractor
+```
+
+For a single URL, send an authenticated Supabase user access token:
+
+```http
+POST /functions/v1/universal-product-extractor
+Authorization: Bearer <SUPABASE_USER_ACCESS_TOKEN>
+Content-Type: application/json
+
+{"action":"extract","url":"https://example.com/product/example","use_ai":true}
+```
+
+For the queue:
+
+```json
+{
+  "action": "enqueue",
+  "urls": [
+    "https://example.com/product/a",
+    "https://example.com/product/b"
+  ]
+}
+```
+
+The enqueue API accepts at most 100 distinct URLs per request. The worker processes up to two URLs per minute by default. Adjust the batch size/schedule only after measuring the site's rate limits and Supabase usage.
+
+## Result shape
+
+```json
+{
+  "url": "https://example.com/product/example",
+  "domain": "example.com",
+  "platform": "WooCommerce",
+  "ean": "7790895000232",
+  "ean_verified": true,
+  "name": "Example Product",
+  "brand": "Example Brand",
+  "category": "Beverages",
+  "subcategory": "Soft drinks",
+  "status": "complete",
+  "confidence": 0.91,
+  "evidence": {
+    "ean": {"method":"json_ld_or_embedded_product","confidence":0.98}
+  },
+  "ai_used": false,
+  "missing_fields": [],
+  "persisted": true
+}
+```
+
+## Corpus
+
+The source JSON contains 5,467 verified product URLs across 992 stores. The seed stores domain, platform and observed EAN extraction locations, not the entire 8.7 MB raw dataset. All 5,467 source EAN values were checked against their GTIN check digits before the engine was seeded.
+
+Run the lightweight corpus check:
+
+```bash
+node scripts/check-ean-corpus.mjs "urls_con_ean_verificado (1).json"
+```
+
+## Known limitation observed during live test
+
+A test URL from the source corpus at `super-uno.com.ar` returned HTTP 403 from the Edge Function's network fetch. The queue recorded that response and scheduled a retry. This is a site-side access restriction, not a parser failure. The extractor reports this accurately instead of claiming a successful scrape or attempting to bypass the site's controls.
