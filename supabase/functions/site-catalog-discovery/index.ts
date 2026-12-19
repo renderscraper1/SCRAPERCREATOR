@@ -1,3 +1,4 @@
+import { robotsAllowed as sharedRobotsAllowed } from "../_shared/robots-policy.ts";
 // Site Catalog Discovery Worker
 // Discovers real catalog categories, pagination and product URLs.
 // Deterministic only: no Gemini calls, no CAPTCHA/access-control bypass.
@@ -10,7 +11,6 @@ const CORS = {
 };
 const MAX_BYTES = 4_000_000;
 const USER_AGENT = "UniversalProductDiscovery/1.0";
-const robotsCache = new Map<string, { allowed: boolean; rules: Array<{path:string; allow:boolean}> }>();
 
 function json(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -234,58 +234,7 @@ async function fetchPage(input: URL, domain: string): Promise<{html:string; url:
   }
   throw new Error("redirect_limit");
 }
-function robotsPatternMatches(path: string, pattern: string): boolean {
-  const clean = pattern.replace(/\*+/g, ".*").replace(/\$/g, "$");
-  try { return new RegExp("^" + clean, "i").test(path); } catch { return path.startsWith(pattern.replace(/\*/g, "")); }
-}
-async function robotsAllowed(url: URL): Promise<boolean> {
-  const key = url.origin;
-  const cached = robotsCache.get(key);
-  if (cached) {
-    const matching = cached.rules.filter((r) => robotsPatternMatches(url.pathname + url.search, r.path))
-      .sort((a,b) => b.path.length - a.path.length);
-    return matching.length ? matching[0].allow : cached.allowed;
-  }
-  const rules: Array<{path:string;allow:boolean}> = [];
-  let allowed = true;
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4_000);
-    const response = await fetch(new URL("/robots.txt", url.origin), {
-      redirect: "manual", signal: controller.signal, headers: { "User-Agent": USER_AGENT },
-    });
-    clearTimeout(timer);
-    if (response.status === 401 || response.status === 403) allowed = false;
-    else if (response.ok) {
-      const raw = (await response.text()).slice(0, 100_000);
-      let agents: string[] = [];
-      let groupRules: Array<{path:string;allow:boolean}> = [];
-      const groups: Array<{agents:string[];rules:Array<{path:string;allow:boolean}>}> = [];
-      for (const line of raw.split(/\r?\n/)) {
-        const row = line.split("#")[0].trim();
-        if (!row) continue;
-        const sep = row.indexOf(":");
-        if (sep < 0) continue;
-        const keyName = row.slice(0,sep).trim().toLowerCase();
-        const value = row.slice(sep+1).trim();
-        if (keyName === "user-agent") {
-          if (groupRules.length) { groups.push({agents, rules:groupRules}); agents=[]; groupRules=[]; }
-          agents.push(value.toLowerCase());
-        } else if ((keyName === "disallow" || keyName === "allow") && agents.length && value) {
-          groupRules.push({ path:value, allow:keyName === "allow" });
-        }
-      }
-      if (agents.length) groups.push({agents, rules:groupRules});
-      const applicable = groups.filter((g) => g.agents.includes("*") ||
-        g.agents.some((a) => USER_AGENT.toLowerCase().includes(a)));
-      for (const group of applicable) rules.push(...group.rules);
-    }
-  } catch { /* temporary robots fetch errors do not trigger retries or bypass page-level blocks */ }
-  robotsCache.set(key, { allowed, rules });
-  const matching = rules.filter((r) => robotsPatternMatches(url.pathname + url.search, r.path))
-    .sort((a,b) => b.path.length - a.path.length);
-  return matching.length ? matching[0].allow : allowed;
-}
+
 async function dbFetch(path: string, options: RequestInit = {}): Promise<Response> {
   const base = env("SUPABASE_URL");
   const key = getServiceKey();
@@ -456,7 +405,7 @@ async function fetchPublicJsonDetailed(input:URL,domain:string):Promise<
  {ok:true;data:any;headers:Headers;url:URL} |
  {ok:false;reason:string;status?:number;content_type?:string}
 >{
- if(!(await robotsAllowed(input)))return{ok:false,reason:"robots_disallow"};
+ if(!(await sharedRobotsAllowed(input, USER_AGENT)))return{ok:false,reason:"robots_disallow"};
  try{
   const result=await fetchPage(input,domain);
   if(!/(application\/json|\+json)/i.test(result.contentType))
@@ -769,7 +718,7 @@ async function processHome(job: Dict): Promise<Dict> {
   const started = Date.now();
   const base = new URL(String(job.start_url));
   try {
-    if (!(await robotsAllowed(base))) {
+    if (!(await sharedRobotsAllowed(base, USER_AGENT))) {
       await dbFetch("site_crawl_jobs?domain=eq."+encodeURIComponent(domain),{
         method:"PATCH",body:JSON.stringify({status:"blocked",locked_at:null,last_error:"robots_disallow",
           updated_at:new Date().toISOString(),last_scanned_at:new Date().toISOString()}),
@@ -917,7 +866,7 @@ async function processCategoryPage(pageJob: Dict): Promise<Dict> {
   const domain = normalizeDomain(String(pageJob.domain || ""));
   const url = new URL(String(pageJob.page_url));
   try {
-    if (!(await robotsAllowed(url))) {
+    if (!(await sharedRobotsAllowed(url, USER_AGENT))) {
       await dbFetch("site_category_pages?id=eq."+encodeURIComponent(pageJob.id),{
         method:"PATCH",body:JSON.stringify({status:"ignored",locked_at:null,last_error:"robots_disallow",
           updated_at:new Date().toISOString()}),
