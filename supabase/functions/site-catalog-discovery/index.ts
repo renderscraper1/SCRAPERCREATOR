@@ -485,15 +485,10 @@ async function enqueueProducts(domain: string, links: Array<{url:URL;title:strin
   }
   const urls = [...unique.values()].slice(0,120);
   if (!urls.length) return 0;
-  const now = new Date().toISOString();
-  const rows = urls.map((url)=>({url:url.toString(),status:"pending",attempts:0,max_attempts:5,
-    next_attempt_at:now,locked_at:null,last_error:null,updated_at:now}));
-  const response = await dbFetch("product_extraction_queue?on_conflict=url",{
-    method:"POST",headers:{"Prefer":"resolution=ignore-duplicates,return=minimal"},body:JSON.stringify(rows),
-  });
-  if (!response.ok) throw new Error("product_queue_insert_" + response.status);
-  const candidates = urls.map((url)=>candidateRow(domain,url,"",source,"product","queued",0.92,
-    "product_url_pattern",{source}));
+  // Stage candidates only. A dedicated admission RPC feeds the extraction
+  // queue when its active backlog falls below the configured high-water mark.
+  const candidates = urls.map((url)=>candidateRow(domain,url,"",source,"product","pending",0.92,
+    "product_url_pattern",{source,admission:"awaiting_capacity"}));
   await insertRows("site_crawl_candidates",candidates,"domain,normalized_url");
   return urls.length;
 }
