@@ -1,5 +1,6 @@
 import { robotsAllowed as sharedRobotsAllowed } from "../_shared/robots-policy.ts";
 import { emptyResponseErrorCode, isEmptyResponseErrorCode, readLimitedResponseBody } from "../_shared/fetch-diagnostics.ts";
+import { buildEvidenceAwareEnrichmentContext, estimateGeminiInputTokenReservation, missingProductFields } from "../_shared/enrichment-planning.ts";
 import {
   validateUrl, decodeEntities, cleanText, parsePriceValue, validGtin,
   deriveUrlFallbackData, firstValue, firstStructuredValue, walk, productType,
@@ -158,15 +159,17 @@ async function loadCatalogCategoryContext(categoryId: string | null | undefined)
 }
 
 
-async function reserveGeminiBudget(): Promise<boolean> {
+async function reserveGeminiBudget(inputTokens: number, outputTokens = 180): Promise<boolean> {
   const inputBudget = Math.max(2_400, Number(env("GEMINI_DAILY_INPUT_TOKEN_BUDGET") || 80_000));
   const outputBudget = Math.max(180, Number(env("GEMINI_DAILY_OUTPUT_TOKEN_BUDGET") || 10_000));
+  const reservedInput = Math.max(512, Math.min(4_000, Math.ceil(Number(inputTokens) || 0)));
+  const reservedOutput = Math.max(1, Math.min(180, Math.ceil(Number(outputTokens) || 0)));
   try {
     const response = await dbFetch("rpc/reserve_gemini_daily_budget", {
       method: "POST",
       body: JSON.stringify({
-        p_input_tokens: 2_400,
-        p_output_tokens: 180,
+        p_input_tokens: reservedInput,
+        p_output_tokens: reservedOutput,
         p_daily_input_budget: inputBudget,
         p_daily_output_budget: outputBudget,
       }),
@@ -179,7 +182,6 @@ async function reserveGeminiBudget(): Promise<boolean> {
 async function geminiFallback(url: string, fields: Dict, pageExcerpt: string): Promise<Dict> {
   const apiKey = env("GEMINI_API_KEY");
   if (!apiKey) return { used: false, error: "gemini_api_key_not_configured", input_tokens: 0, output_tokens: 0 };
-  if (!(await reserveGeminiBudget())) return { used: false, error: "gemini_daily_budget_exhausted_or_unavailable", input_tokens: 0, output_tokens: 0 };
   const missing = ["ean","name","brand","category","subcategory"].filter((key) => !fields[key]);
   if (!missing.length) return { used: false, error: null, input_tokens: 0, output_tokens: 0 };
 
@@ -196,6 +198,10 @@ async function geminiFallback(url: string, fields: Dict, pageExcerpt: string): P
     "Missing: " + missing.join(","),
     "Page excerpt: " + pageExcerpt,
   ].join("\n");
+
+  if (!(await reserveGeminiBudget(estimateGeminiInputTokenReservation(prompt), 180))) {
+    return { used: false, error: "gemini_daily_budget_exhausted_or_unavailable", input_tokens: 0, output_tokens: 0 };
+  }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10_000);
@@ -574,7 +580,9 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
   for(const job of jobs){
     const startedAt=Date.now();
     try{
-      const productResponse=await dbFetch("product_extractions?url=eq."+encodeURIComponent(job.url)+"&select=*&limit=1");
+      // The service-only enriched view supplies conservative, GTIN-verified
+      // peer resolutions. They guide enrichment but never overwrite source data.
+      const productResponse=await dbFetch("product_extractions_enriched?url=eq."+encodeURIComponent(job.url)+"&select=*&limit=1");
       if(!productResponse.ok)throw new Error("enrichment_product_read_"+productResponse.status);
       const products=await productResponse.json();
       if(!Array.isArray(products)||!products.length){
@@ -586,18 +594,23 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
         continue;
       }
       const record=products[0] as Dict;
-      const fields:Dict={ean:record.ean||"",name:record.name||"",brand:record.brand||"",
-        category:record.category||"",subcategory:record.subcategory||""};
-      const missingBefore=["ean","name","brand","category","subcategory"].filter((key)=>!fields[key]);
+      const context=buildEvidenceAwareEnrichmentContext(record);
+      const rawFields=context.rawFields;
+      const fieldsForAi=context.fieldsForAi;
+      const peerResolvedFields=context.peerResolvedFields;
+      const missingBefore=missingProductFields(fieldsForAi);
       if(!missingBefore.length){
-        await dbFetch("product_enrichment_queue?id=eq."+encodeURIComponent(job.id),{
+        const queueResponse=await dbFetch("product_enrichment_queue?id=eq."+encodeURIComponent(job.id),{
           method:"PATCH",body:JSON.stringify({status:"completed",locked_at:null,last_error:null,page_excerpt:"",
             missing_fields:[],updated_at:new Date().toISOString()}),
         });
-        results.push({id:job.id,url:job.url,status:"already_complete"});
+        if(!queueResponse.ok)throw new Error("enrichment_queue_update_"+queueResponse.status);
+        results.push({id:job.id,url:job.url,status:"resolved_by_existing_evidence",
+          peer_resolved_fields:peerResolvedFields,raw_fields_missing:missingProductFields(rawFields)});
         continue;
       }
-      const ai=await geminiFallback(String(job.url),fields,String(job.page_excerpt||""));
+
+      const ai=await geminiFallback(String(job.url),fieldsForAi,String(job.page_excerpt||""));
       const aiError=String(ai.error||"");
       if(aiError==="gemini_daily_budget_exhausted_or_unavailable"||aiError==="gemini_api_key_not_configured"){
         const retryAt=nextGeminiBudgetReset();
@@ -605,7 +618,8 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
           method:"PATCH",body:JSON.stringify({status:"pending",attempts:Math.max(0,Number(job.attempts||1)-1),
             locked_at:null,last_error:aiError,next_attempt_at:retryAt,updated_at:new Date().toISOString()}),
         });
-        results.push({id:job.id,url:job.url,status:"deferred_until_budget_reset",retry_at:retryAt,error:aiError});
+        results.push({id:job.id,url:job.url,status:"deferred_until_budget_reset",retry_at:retryAt,error:aiError,
+          peer_resolved_fields:peerResolvedFields});
         continue;
       }
       const retryable=/^(gemini_rate_limited|gemini_timeout|gemini_request_failed|gemini_http_(408|429|500|502|503|504))$/.test(aiError);
@@ -617,7 +631,8 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
           method:"PATCH",body:JSON.stringify({status:nextStatus,locked_at:null,last_error:aiError,
             next_attempt_at:new Date(Date.now()+delayMinutes*60_000).toISOString(),updated_at:new Date().toISOString()}),
         });
-        results.push({id:job.id,url:job.url,status:nextStatus,error:aiError});
+        results.push({id:job.id,url:job.url,status:nextStatus,error:aiError,
+          peer_resolved_fields:peerResolvedFields});
         continue;
       }
       if(aiError){
@@ -628,27 +643,38 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
           method:"PATCH",body:JSON.stringify({status:"failed",locked_at:null,last_error:aiError,page_excerpt:"",
             updated_at:new Date().toISOString()}),
         });
-        results.push({id:job.id,url:job.url,status:"failed",error:aiError});
+        results.push({id:job.id,url:job.url,status:"failed",error:aiError,
+          peer_resolved_fields:peerResolvedFields});
         continue;
       }
+
       const evidence=record.evidence&&typeof record.evidence==="object"?{...record.evidence}:{};
       for(const [key,value] of Object.entries(ai.fields||{})){
-        if(!fields[key]&&value){
-          fields[key]=value;
+        // AI only fills genuinely absent source fields. Peer context is not copied back.
+        if(!rawFields[key as keyof typeof rawFields]&&value){
+          rawFields[key as keyof typeof rawFields]=String(value);
           evidence[key]={method:"gemini_evidence_limited_fallback",confidence:0.62};
         }
       }
-      const missing=["ean","name","brand","category","subcategory"].filter((key)=>!fields[key]);
-      const status=missing.length?"partial":"complete";
+      const rawMissing=missingProductFields(rawFields);
+      const effectiveFields={...fieldsForAi};
+      for(const [key,value] of Object.entries(ai.fields||{})){
+        if(!effectiveFields[key as keyof typeof effectiveFields]&&value){
+          effectiveFields[key as keyof typeof effectiveFields]=String(value);
+        }
+      }
+      const effectiveMissing=missingProductFields(effectiveFields);
+      // Raw status tracks source-store evidence; consensus stays in the enriched view.
+      const rawStatus=rawMissing.length?"partial":"complete";
       const now=new Date().toISOString();
       const update={
-        ean:fields.ean||null,ean_verified:Boolean(validGtin(fields.ean)),
-        name:fields.name||null,brand:fields.brand||null,category:fields.category||null,
-        subcategory:fields.subcategory||null,status,confidence:confidenceScore(evidence),evidence,
+        ean:rawFields.ean||null,ean_verified:Boolean(validGtin(rawFields.ean)),
+        name:rawFields.name||null,brand:rawFields.brand||null,category:rawFields.category||null,
+        subcategory:rawFields.subcategory||null,status:rawStatus,confidence:confidenceScore(evidence),evidence,
         ai_used:Boolean(ai.used)||Boolean(record.ai_used),ai_model:ai.model||record.ai_model||null,
         ai_input_tokens:Number(record.ai_input_tokens||0)+Number(ai.input_tokens||0),
         ai_output_tokens:Number(record.ai_output_tokens||0)+Number(ai.output_tokens||0),
-        last_error:missing.length?"ai_returned_no_new_evidence":null,updated_at:now,fetched_at:now,
+        last_error:effectiveMissing.length?"ai_returned_no_new_evidence":null,updated_at:now,fetched_at:now,
       };
       const updateResponse=await dbFetch("product_extractions?url=eq."+encodeURIComponent(job.url),{
         method:"PATCH",body:JSON.stringify(update),
@@ -657,17 +683,18 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
       try{
         await dbFetch("product_extraction_runs",{
           method:"POST",headers:{"Prefer":"return=minimal"},
-          body:JSON.stringify({url:job.url,domain:job.domain,status,platform:record.platform,ai_used:Boolean(ai.used),
+          body:JSON.stringify({url:job.url,domain:job.domain,status:rawStatus,platform:record.platform,ai_used:Boolean(ai.used),
             ai_model:ai.model||null,ai_input_tokens:Number(ai.input_tokens||0),ai_output_tokens:Number(ai.output_tokens||0),
-            duration_ms:Date.now()-startedAt,error_code:missing.length?"ai_returned_no_new_evidence":null}),
+            duration_ms:Date.now()-startedAt,error_code:effectiveMissing.length?"ai_returned_no_new_evidence":null}),
         });
       }catch{/* persisted product fields remain the source of truth */}
       const queueResponse=await dbFetch("product_enrichment_queue?id=eq."+encodeURIComponent(job.id),{
         method:"PATCH",body:JSON.stringify({status:"completed",locked_at:null,last_error:null,page_excerpt:"",
-          missing_fields:missing,updated_at:now}),
+          missing_fields:effectiveMissing,updated_at:now}),
       });
       if(!queueResponse.ok)throw new Error("enrichment_queue_update_"+queueResponse.status);
-      results.push({id:job.id,url:job.url,status:"completed",product_status:status,fields_missing:missing,
+      results.push({id:job.id,url:job.url,status:"completed",product_status:rawStatus,
+        fields_missing:effectiveMissing,raw_fields_missing:rawMissing,peer_resolved_fields:peerResolvedFields,
         ai_used:Boolean(ai.used),duration_ms:Date.now()-startedAt});
     }catch(error){
       const code=error instanceof Error?error.message.slice(0,120):"unknown_error";
