@@ -149,8 +149,20 @@ export function deriveUrlFallbackData(inputUrl: string): { name: string; ean: st
   const pathCodes = [...url.pathname.matchAll(/(?:^|[^0-9])(\d{14}|\d{13}|\d{12}|\d{8})(?=$|[^0-9])/g)]
     .map((match) => validGtin(match[1])).filter(Boolean);
   const ean = pathCodes.at(-1) || "";
-  let segment = url.pathname.split("/").filter(Boolean).at(-1) || "";
+  const pathSegments = url.pathname.split("/").filter(Boolean);
+  let segment = pathSegments.at(-1) || "";
   try { segment = decodeURIComponent(segment); } catch { /* keep raw segment */ }
+
+  // Some stores append an opaque UUID after the human-readable product slug,
+  // for example /p/smart-tv-model/<uuid>. Do not turn that identifier into a
+  // fabricated product name; use the descriptive segment immediately before it.
+  const terminalUuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(segment) ||
+    /^[0-9a-f]{32}$/i.test(segment);
+  if (terminalUuid) {
+    segment = pathSegments.at(-2) || "";
+    try { segment = decodeURIComponent(segment); } catch { /* keep raw segment */ }
+  }
+
   segment = segment.replace(/\.(?:html?|php|aspx?)$/i, "");
   if (ean) segment = segment.replace(new RegExp("[-_]?" + ean + "$", "i"), "");
   segment = segment.replace(/^\d{3,10}[-_]/, "").replace(/^[-_]+|[-_]+$/g, "");
