@@ -767,6 +767,30 @@ async function loadSiteProfile(domain: string): Promise<Dict | null> {
   } catch { return null; }
 }
 
+async function loadCatalogCategoryContext(categoryId: string | null | undefined): Promise<Dict | null> {
+  const id = String(categoryId || "").trim();
+  if (!id) return null;
+  try {
+    const response = await dbFetch("site_categories?id=eq." + encodeURIComponent(id) +
+      "&select=id,name,canonical_url,signals&limit=1");
+    if (!response.ok) return null;
+    const rows = await response.json();
+    if (!Array.isArray(rows) || !rows.length) return null;
+    const row = rows[0] as Dict;
+    const signals = row.signals && typeof row.signals === "object" ? row.signals : {};
+    const breadcrumbPath = Array.isArray(signals.breadcrumb_path)
+      ? signals.breadcrumb_path.map((value: unknown) => cleanText(value)).filter(Boolean).slice(-6)
+      : [];
+    return {
+      category_id: String(row.id || id),
+      category_name: cleanText(row.name),
+      category_url: String(row.canonical_url || ""),
+      breadcrumb_path: breadcrumbPath,
+      breadcrumb_source: String(signals.breadcrumb_source || "validated_catalog_listing"),
+    };
+  } catch { return null; }
+}
+
 
 async function reserveGeminiBudget(): Promise<boolean> {
   const inputBudget = Math.max(2_400, Number(env("GEMINI_DAILY_INPUT_TOKEN_BUDGET") || 80_000));
@@ -990,7 +1014,7 @@ async function persistUrlFallback(inputUrl: string, errorCode: string): Promise<
   return await saveExtraction(record, run);
 }
 
-async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcerpt = false): Promise<Dict> {
+async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcerpt = false, catalogContext: Dict | null = null): Promise<Dict> {
   const started = Date.now();
   const startUrl = validateUrl(inputUrl);
   const fetched = await fetchHtml(startUrl);
@@ -1010,6 +1034,41 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
     fields.ean = urlFallback.ean;
     evidence.ean = { method: "product_url_gtin", confidence: 0.93 };
   }
+
+  if (catalogContext) {
+    const path = Array.isArray(catalogContext.breadcrumb_path)
+      ? catalogContext.breadcrumb_path.map((value: unknown) => cleanText(value)).filter(Boolean).slice(-6)
+      : [];
+    const contextName = cleanText(catalogContext.category_name);
+    const categoryFromPath = path.length >= 2 ? path[path.length - 2] : (path[0] || contextName);
+    const subcategoryFromPath = path.length >= 2 ? path[path.length - 1] : "";
+    const provenance = {
+      category_id: String(catalogContext.category_id || ""),
+      category_url: String(catalogContext.category_url || ""),
+      source: String(catalogContext.breadcrumb_source || "validated_catalog_listing"),
+    };
+    if (!fields.category && categoryFromPath) {
+      fields.category = categoryFromPath;
+      evidence.category = {
+        method: path.length >= 2 ? "discovered_catalog_breadcrumbs" : "discovered_catalog_category",
+        confidence: path.length >= 2 ? 0.78 : 0.70,
+        ...provenance,
+      };
+    }
+    const normalizeLabel = (value: unknown) => String(value || "").normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+    const existingCategoryMatchesPath = path.length >= 2 && fields.category &&
+      normalizeLabel(fields.category) === normalizeLabel(path[path.length - 2]);
+    if (!fields.subcategory && subcategoryFromPath && (!fields.category || existingCategoryMatchesPath)) {
+      fields.subcategory = subcategoryFromPath;
+      evidence.subcategory = {
+        method: "discovered_catalog_breadcrumbs",
+        confidence: 0.78,
+        ...provenance,
+      };
+    }
+  }
+
   const excerpt = visibleText(fetched.html);
   const needsAi = ["ean","name","brand","category","subcategory"].some((key) => !fields[key]);
   const ai = useAi && needsAi
@@ -1273,8 +1332,10 @@ async function processQueue(batchSize: number, enrichmentBatchSize = 1): Promise
   for (const job of jobs) {
     const startedAt = Date.now();
     try {
+      // Catalog labels come from a previously validated listing page.
       // Deterministic extraction never waits on the AI budget.
-      const data = await extractOne(job.url, false, true);
+      const catalogContext = await loadCatalogCategoryContext(job.category_id ? String(job.category_id) : null);
+      const data = await extractOne(job.url, false, true, catalogContext);
       let enrichmentQueued = false;
       const missingFields = Array.isArray(data.missing_fields) ? data.missing_fields.map(String) : [];
       if (data.persisted && missingFields.length) {
