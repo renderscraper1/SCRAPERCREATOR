@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
-import { extractData, parsePriceValue, splitCategory, validGtin, validateUrl } from "../supabase/functions/universal-product-extractor/extraction-core.ts";
+import { extractData, parsePriceValue, splitCategory, validGtin, validIsbn, validateUrl } from "../supabase/functions/universal-product-extractor/extraction-core.ts";
 import { isRobotsPathAllowed, parseRobotsText } from "../supabase/functions/_shared/robots-policy.ts";
 import { getBrandFacetKeys } from "../supabase/functions/_shared/catalog-classification.ts";
 import { emptyResponseErrorCode, fetchBodyReadErrorCode, isEmptyResponseErrorCode, readLimitedResponseBody } from "../supabase/functions/_shared/fetch-diagnostics.ts";
@@ -55,6 +55,68 @@ test("preserves subcategory provenance when Schema.org Product.category contains
     confidence: 0.98,
   });
   expect(result.evidence.subcategory).toEqual(result.evidence.category);
+});
+
+test("normalizes valid ISBN-10 and ISBN-13 to a verified GTIN-13", () => {
+  expect(validIsbn("9788416605095")).toBe("9788416605095");
+  expect(validIsbn("0-306-40615-2")).toBe("9780306406157");
+  expect(validIsbn("0306406152")).toBe("9780306406157");
+  expect(validIsbn("0-306-40615-3")).toBe("");
+  expect(validIsbn("9788416605096")).toBe("");
+  expect(validIsbn("1234567890")).toBe("");
+});
+
+test("extracts ISBN and publisher from Schema.org Book JSON-LD", () => {
+  const html = `<!doctype html>
+    <html><head><script type="application/ld+json">
+      {
+        "@context":"https://schema.org",
+        "@type":"Book",
+        "name":"Libro de prueba",
+        "isbn":"0-306-40615-2",
+        "publisher":{"@type":"Organization","name":"Acme Publishing"}
+      }
+    </script></head><body><h1>Libro de prueba</h1></body></html>`;
+  const result = extractData(html, new URL("https://fixture.example/libro/libro-de-prueba"));
+
+  expect(result.fields.ean).toBe("9780306406157");
+  expect(result.fields.brand).toBe("Acme Publishing");
+  expect(result.evidence.ean).toMatchObject({method:"json_ld_isbn"});
+  expect(result.evidence.brand).toMatchObject({method:"json_ld_publisher"});
+});
+
+test("extracts explicitly labelled ISBN, publisher and category from book metadata", () => {
+  const html = `<!doctype html>
+    <html><body>
+      <h1>Libro de prueba</h1>
+      <div class="product-data">
+        <p>ISBN: 9788416605095</p>
+        <p>Categoría: Literatura infantil y juvenil</p>
+        <p>Editorial: COMANEGRA</p>
+        <p>Fecha de publicación: 2024</p>
+      </div>
+    </body></html>`;
+  const result = extractData(html, new URL("https://fixture.example/producto/libro-de-prueba"));
+
+  expect(result.fields.ean).toBe("9788416605095");
+  expect(result.fields.brand).toBe("COMANEGRA");
+  expect(result.fields.category).toBe("Literatura infantil y juvenil");
+  expect(result.evidence.ean).toMatchObject({method:"visible_labelled_isbn"});
+  expect(result.evidence.brand).toMatchObject({method:"visible_labelled_publisher"});
+  expect(result.evidence.category).toMatchObject({method:"visible_labelled_category"});
+});
+
+test("extracts a visible labelled subcategory without inferring from navigation text", () => {
+  const html = `<!doctype html>
+    <html><body>
+      <h1>Libro de prueba</h1>
+      <div>Subcategoría: Narrativa juvenil</div>
+      <nav>Libros / Literatura / Infantil</nav>
+    </body></html>`;
+  const result = extractData(html, new URL("https://fixture.example/producto/libro-de-prueba"));
+
+  expect(result.fields.subcategory).toBe("Narrativa juvenil");
+  expect(result.evidence.subcategory).toMatchObject({method:"visible_labelled_subcategory"});
 });
 
 test("extracts verified product fields from Schema.org Product JSON-LD",async ({page})=>{
