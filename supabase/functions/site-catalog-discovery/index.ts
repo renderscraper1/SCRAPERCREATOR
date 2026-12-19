@@ -191,6 +191,7 @@ function anchors(html: string, base: URL, domain: string): Anchor[] {
 async function fetchPage(input: URL, domain: string): Promise<{html:string; url:URL; status:number; contentType:string; headers:Headers}> {
   let current = input;
   for (let hop = 0; hop <= 4; hop++) {
+    if (!(await sharedRobotsAllowed(current, USER_AGENT))) throw new Error("robots_disallow");
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 10_000);
     let response: Response;
