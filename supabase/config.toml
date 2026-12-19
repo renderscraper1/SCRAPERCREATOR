@@ -1,0 +1,2 @@
+[functions.universal-product-extractor]
+verify_jwt = false
