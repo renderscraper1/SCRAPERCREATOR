@@ -627,12 +627,23 @@ function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict
   const outOfStock = /\bSIN\s+STOCK\b|\bAGOTADO\b|\bNO\s+DISPONIBLE\b/i.test(productRegionText);
   const quoteRequired = !outOfStock && productRegion.length > 0 &&
     /\bconsultar\b/i.test(productRegionText);
+  const productHasPriceMarkup = /itemprop=["']price["']|product:price:amount|og:price:amount|data-price-amount|our_price_display|price_amount|final_price/i.test(productRegion);
+  const hasProductCodeLabel = /\b(?:cod(?:igo)?\.?|c\.?\s*barras?)\s*:/i.test(productRegionText);
+  const priceUnpublished = !outOfStock && !quoteRequired &&
+    (fields.price == null || Number(fields.price) <= 0) &&
+    productRegion.length > 0 &&
+    !productHasPriceMarkup &&
+    hasProductCodeLabel &&
+    /\bcontactanos\b|\bcontacta(?:r|nos)\b/i.test(productRegionText);
   if (outOfStock && (fields.price == null || Number(fields.price) <= 0)) {
     fields.price = null;
     evidence.price = { method: "out_of_stock", confidence: 0.95 };
   } else if (quoteRequired && (fields.price == null || Number(fields.price) <= 0)) {
     fields.price = null;
     evidence.price = { method: "quote_required", confidence: 0.92 };
+  } else if (priceUnpublished) {
+    fields.price = null;
+    evidence.price = { method: "price_unpublished", confidence: 0.88 };
   }
 
   // Keep the discovered URL only if it is absolute and safe to render as a link.
@@ -908,6 +919,7 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
       ? "observed"
       : evidence.price?.method === "out_of_stock" ? "out_of_stock"
       : evidence.price?.method === "quote_required" ? "quote_required"
+      : evidence.price?.method === "price_unpublished" ? "price_unpublished"
       : fields.price == null ? "missing" : "nonpositive",
     currency: fields.currency || null,
     status,
