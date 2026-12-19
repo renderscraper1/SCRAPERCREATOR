@@ -31,6 +31,7 @@ This is deliberately deterministic-first. A site that blocks server requests, re
 - `global_product_offers`: one row per store listing linked to a confirmed global GTIN identity;
 - `global_product_price_summary`: minimum, maximum and average observed price, absolute spread and percentage spread grouped by GTIN and currency;
 - `global_product_identity_audit`: review view for cross-store GTIN groups whose brand or name fields disagree.
+- `product_identity_candidate_matches`: review view for exact normalized brand+full-name candidates found in more than one store; it never promotes a candidate to a confirmed identity.
 - `product_extraction_queue`: bounded deterministic URL extraction queue.
 - `site_crawl_candidates`: discovered product URLs wait here until a service-only admission function moves them into the extraction queue below its 10,000-job high-water mark.
 - `product_enrichment_queue`: delayed AI-only completion queue, linked to already persisted product records.
