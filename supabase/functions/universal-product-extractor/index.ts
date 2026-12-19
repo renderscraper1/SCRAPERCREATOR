@@ -911,6 +911,12 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
 }
 async function processQueue(batchSize: number, enrichmentBatchSize = 1): Promise<Dict> {
   const size = Math.max(1, Math.min(5, Math.trunc(batchSize || 2)));
+  const admissionResponse = await dbFetch("rpc/admit_site_product_candidates", {
+    method: "POST",
+    body: JSON.stringify({ p_limit: 100, p_backlog_limit: 1_000 }),
+  });
+  if (!admissionResponse.ok) throw new Error("product_candidate_admission_failed_" + admissionResponse.status);
+  const admitted = Number(await admissionResponse.json()) || 0;
   const claimedResponse = await dbFetch("rpc/claim_product_extraction_jobs", {
     method: "POST",
     body: JSON.stringify({ p_limit: size }),
@@ -963,7 +969,7 @@ async function processQueue(batchSize: number, enrichmentBatchSize = 1): Promise
   }
   const enrichmentLimit=Math.max(0,Math.min(2,Math.trunc(enrichmentBatchSize)));
   const enrichment=enrichmentLimit?await processEnrichmentQueue(enrichmentLimit):{claimed:0,results:[]};
-  return {claimed:jobs.length,results,enrichment};
+  return {admitted,claimed:jobs.length,results,enrichment};
 }
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS_HEADERS });
