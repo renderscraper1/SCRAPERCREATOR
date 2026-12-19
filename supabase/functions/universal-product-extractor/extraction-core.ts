@@ -204,7 +204,7 @@ export function walk(value: unknown, visit: (obj: Dict) => void, depth = 0, budg
 
 export function productType(obj: Dict): boolean {
   const types = Array.isArray(obj["@type"]) ? obj["@type"] : [obj["@type"]];
-  return types.some((x) => /^(Product|ProductModel)$/i.test(String(x || "").split("/").pop()));
+  return types.some((x) => /^(Product|ProductModel)$/i.test(String(x || "").split("/").pop() ?? ""));
 }
 
 export function parseScripts(html: string): { jsonLd: unknown[]; states: unknown[]; scriptText: string } {
@@ -570,7 +570,7 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
         const amount = /^[+-]?\d+(?:\.\d+)?$/.test(raw)
           ? Number(raw)
           : parsePriceValue(raw, fields.currency);
-        return Number.isFinite(amount) && amount > 0 ? amount : null;
+        return typeof amount === "number" && Number.isFinite(amount) && amount > 0 ? amount : null;
       })
       .filter((amount): amount is number => amount != null);
     const distinct = [...new Set(parsed)];
