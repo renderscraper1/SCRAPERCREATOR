@@ -218,3 +218,19 @@ node scripts/check-ean-corpus.mjs "urls_con_ean_verificado (1).json"
 Some stores refuse automated page access. For example, a test URL at `super-uno.com.ar` returned HTTP 403. HTTP 401/403/404 responses are now marked terminal in the extraction queue instead of being retried repeatedly. This is a site-side access restriction or missing page, not a parser failure. The extractor reports it accurately and does not attempt to bypass authentication, robots restrictions, CAPTCHA or anti-bot controls.
 
 The extractor reads Schema.org, Open Graph, embedded commerce-state JSON and supported platform price attributes. Some stores intentionally do not publish a numeric price: they may show `Consultar` or mark the product `SIN STOCK`. Such listings are classified as `quote_required` or `out_of_stock`, not as a parser-generated price. Product pages may also omit structured price markup entirely; the system does not invent an amount. Responses with an HTTP 200 status but an empty/whitespace-only body are treated as `empty_response` failures, retried once, and then marked failed if still empty; they are not persisted as successful extractions. A previous positive price is retained with its original `price_observed_at` when a later parse returns no positive price, and is explicitly marked as no longer confirmed by the latest fetch.
+
+## Deterministic extraction regression tests
+
+The deterministic parsing helpers live in `supabase/functions/universal-product-extractor/extraction-core.ts`. The Edge Function imports that same module; the tests do not maintain a second copy of the parser.
+
+Run locally with Node.js 22 or later:
+
+```bash
+npm install --ignore-scripts --no-package-lock
+npx playwright install chromium
+npm test
+```
+
+The suite runs the existing verified-EAN corpus check and offline Chromium fixture tests for Schema.org Product JSON-LD, visible labelled GTINs, breadcrumb filtering, locale-aware price parsing, GTIN check digits, and URL safety. It does not call live retailer sites, invoke Gemini, consume production queues, or mutate Supabase.
+
+GitHub Actions runs the suite on relevant pushes and pull requests to `main`; failed runs retain a Playwright HTML report and traces for diagnosis.
