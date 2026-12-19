@@ -353,8 +353,31 @@ async function fetchPublicJson(input:URL,domain:string):Promise<{data:any;header
   return {data:JSON.parse(result.html),headers:result.headers,url:result.url};
  }catch{return null;}
 }
-function categorySlugFromUrl(url:URL):string{return(new URL(categoryRoot(url)).pathname.split("/").filter(Boolean).at(-1)||"").toLowerCase();}
-function pageUrlForNumber(input:URL,number:number):URL{
+function normalizeVtexLabel(value:string):string {
+ return decode(value||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"")
+  .toLowerCase().replace(/[^a-z0-9]+/g," ").replace(/\s+/g," ").trim();
+}
+function findVtexCategoryPath(data:any,target:string):{ids:string[];name:string}|null {
+ const wanted=normalizeVtexLabel(target);
+ if(!wanted)return null;
+ const roots=unwrapArray(data);
+ const visit=(nodes:any[],parents:string[]=[]):{ids:string[];name:string}|null=>{
+  for(const node of nodes||[]){
+   if(!node||typeof node!=="object")continue;
+   const id=String(node.id??"").trim();
+   const path=id?[...parents,id]:parents;
+   const name=String(node.name||node.title||"");
+   const candidates=[name,String(node.url||""),String(node.slug||"")].map(normalizeVtexLabel);
+   if(candidates.includes(wanted)&&path.length)return {ids:path,name:name||target};
+   const children=Array.isArray(node.children)?node.children:[];
+   const found=visit(children,path);
+   if(found)return found;
+  }
+  return null;
+ };
+ return visit(roots);
+}
+function categorySlugFromUrl(function pageUrlForNumber(input:URL,number:number):URL{
  const url=new URL(input.toString());
  const match=url.pathname.match(/^(.*\/(?:page|pagina|p)\/)\d+(\/?)$/i);
  if(match) url.pathname=match[1]+number+match[2]; else url.searchParams.set("page",String(number));
@@ -410,16 +433,49 @@ async function fetchAdapterProductPage(pageUrl:URL,html:string,domain:string,pag
   const mapValue=String(pageUrl.searchParams.get("map")||"");
   const pathId=pageUrl.pathname.split("/").filter(Boolean).at(-1)||"";
   const clusterId=/^\d+$/.test(pathId)&&/productclusterids/i.test(mapValue)?pathId:String(pageUrl.searchParams.get("productClusterIds")||"");
-  if(!/^\d+$/.test(clusterId))return null;
+  let filter="";
+  let vtexStrategy:Dict={};
+  if(/^\d+$/.test(clusterId)){
+   filter="H:"+clusterId;
+   vtexStrategy={filter,collection_id:clusterId,filter_type:"collection"};
+  }else{
+   const categoryLabel=String(pageUrl.searchParams.get("categoria")||pageUrl.searchParams.get("category")||"").trim();
+   if(!categoryLabel)return null;
+   let categoryPath:string[]=[];
+   let categoryName=categoryLabel;
+   try{
+    const saved=await dbRows("site_categories?domain=eq."+encodeURIComponent(domain)+
+     "&canonical_url=eq."+encodeURIComponent(categoryRoot(pageUrl))+"&select=pagination_strategy&limit=1");
+    const savedPath=saved[0]?.pagination_strategy?.api?.category_path;
+    if(Array.isArray(savedPath)&&savedPath.length)categoryPath=savedPath.map(String);
+   }catch{/* resolve public category tree below */}
+   if(!categoryPath.length){
+    const treeUrl=new URL("/api/catalog_system/pub/category/tree/3",pageUrl.origin);
+    const tree=await fetchPublicJson(treeUrl,domain);
+    if(!tree)return null;
+    const match=findVtexCategoryPath(tree.data,categoryLabel);
+    if(!match)return null;
+    categoryPath=match.ids;
+    categoryName=match.name;
+   }
+   filter="C:/"+categoryPath.join("/")+"/";
+   vtexStrategy={filter,category_path:categoryPath,category_name:categoryName,filter_type:"category",
+    category_tree_endpoint:"/api/catalog_system/pub/category/tree/3"};
+  }
   const from=(page-1)*50,to=from+49;
   const apiUrl=new URL("/api/catalog_system/pub/products/search",pageUrl.origin);
-  apiUrl.searchParams.set("fq","H:"+clusterId);apiUrl.searchParams.set("_from",String(from));apiUrl.searchParams.set("_to",String(to));
+  apiUrl.searchParams.set("fq",filter);
+  apiUrl.searchParams.set("_from",String(from));apiUrl.searchParams.set("_to",String(to));
   const response=await fetchPublicJson(apiUrl,domain);if(!response)return null;
   const raw=unwrapArray(response.data),products:Anchor[]=[];
   for(const item of raw){const link=String(item?.link||item?.linkText||"").trim();if(!link)continue;
    try{products.push(productAnchor(safeUrl(link,pageUrl,domain),String(item?.productName||item?.name||""),adapter));}catch{/* skip external links */}}
-  return{adapter,products,hasMore:raw.length>=50&&page<50,pageSize:50,page,
-   strategy:{endpoint:"/api/catalog_system/pub/products/search",filter:"H:"+clusterId,from_parameter:"_from",to_parameter:"_to",page_size:50},totalPages:null};
+  const resources=response.headers.get("resources")||response.headers.get("x-vtex-resources")||"";
+  const totalProducts=Number(/\/(\d+)$/.exec(resources)?.[1]||0)||null;
+  const totalPages=totalProducts?Math.ceil(totalProducts/50):null;
+  return{adapter,products,hasMore:totalPages?page<totalPages:raw.length>=50&&page<50,pageSize:50,page,
+   strategy:{endpoint:"/api/catalog_system/pub/products/search",...vtexStrategy,from_parameter:"_from",
+    to_parameter:"_to",page_size:50,total_products:totalProducts,total_pages:totalPages},totalPages};
  }
  return null;
 }
