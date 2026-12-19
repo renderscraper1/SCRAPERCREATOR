@@ -6,8 +6,6 @@ on:
       - "supabase/functions/universal-product-extractor/**"
       - "supabase/functions/site-catalog-discovery/**"
       - "supabase/functions/_shared/**"
-      - "supabase/functions/site-catalog-discovery/**"
-      - "supabase/functions/_shared/**"
       - "supabase/migrations/**"
       - "scripts/**"
       - "tests/**"
