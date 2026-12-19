@@ -38,6 +38,35 @@ test("keeps HTML data-attribute GTIN provenance distinct from script and visible
   expect(result.evidence.ean.method).toBe("html_attribute_identifier");
 });
 
+
+test("extracts category and subcategory from explicitly marked VTEX HTML breadcrumbs",async ({page})=>{
+  const html=await loadFixture(page,"product-vtex-html-breadcrumbs.html");
+  const result=extractData(html,new URL("https://fixture.example/botella-c-shaker-ball-neg-33052/p"));
+  expect(result.fields.name).toBe("BOTELLA C/SHAKER BALL NEG");
+  expect(result.fields.category).toBe("Bazar");
+  expect(result.fields.subcategory).toBe("Baldes y herméticos");
+  expect(result.evidence.category).toMatchObject({method:"html_breadcrumbs",confidence:0.86});
+  expect(result.evidence.subcategory).toMatchObject({method:"html_breadcrumbs",confidence:0.86});
+});
+
+test("does not infer category from unrelated primary navigation links",async ({page})=>{
+  const html=await loadFixture(page,"product-unrelated-navigation.html");
+  const result=extractData(html,new URL("https://fixture.example/producto/example-123/p"));
+  expect(result.fields.category).toBe("");
+  expect(result.fields.subcategory).toBe("");
+  expect(result.evidence.category).toBeUndefined();
+  expect(result.evidence.subcategory).toBeUndefined();
+});
+
+test("prefers Schema.org BreadcrumbList over conflicting HTML breadcrumbs",async ({page})=>{
+  const html=await loadFixture(page,"product-schema-breadcrumbs-precedence.html");
+  const result=extractData(html,new URL("https://fixture.example/producto/dove-original-90g"));
+  expect(result.fields.category).toBe("Higiene");
+  expect(result.fields.subcategory).toBe("Jabones Y Ducha");
+  expect(result.evidence.category.method).toBe("schema_breadcrumbs");
+  expect(result.evidence.subcategory.method).toBe("schema_breadcrumbs");
+});
+
 test("does not infer a product from generic breadcrumb-only Schema.org data",async ({page})=>{
   const html=await loadFixture(page,"generic-breadcrumbs.html");
   const result=extractData(html,new URL("https://fixture.example/productos"));

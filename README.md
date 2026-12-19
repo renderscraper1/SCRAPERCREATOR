@@ -249,3 +249,9 @@ The migration backfills only pending extraction queue rows with unique matches. 
 
 For a read-only post-migration audit, run `scripts/validate-category-membership-resolution.sql`.
 
+## HTML breadcrumb extraction
+
+The deterministic extractor reads Schema.org `BreadcrumbList` first, then falls back to HTML breadcrumbs only when one or both category fields are still missing. HTML links must be explicitly marked by breadcrumb/crumb classes, labels, or structured attributes; unrelated primary navigation is not treated as a category hierarchy. Generic home/product labels and the current product terminal node are removed. HTML-derived values retain `html_breadcrumbs` provenance at lower confidence than Schema.org breadcrumbs.
+
+This supports VTEX storefronts that render `vtex-breadcrumb-*` anchor classes without JSON-LD breadcrumb data. The regression fixtures cover a VTEX-style path, unrelated navigation rejection, and Schema.org precedence. Tests remain offline and do not request retailer pages.
+
