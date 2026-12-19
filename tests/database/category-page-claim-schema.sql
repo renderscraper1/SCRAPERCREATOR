@@ -1,4 +1,4 @@
--- Minimal disposable schema matching the production columns used by the claim RPC.
+-- Disposable PostgreSQL schema matching the production columns used by the claim RPC.
 -- This file runs only against the PostgreSQL service container in GitHub Actions.
 
 DO $roles$
