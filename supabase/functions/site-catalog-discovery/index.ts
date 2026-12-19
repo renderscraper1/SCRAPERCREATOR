@@ -328,6 +328,21 @@ function breadcrumbCount(html: string): number {
   const m = /<(?:nav|ol|ul)\b[^>]*(?:breadcrumb|breadcrumbs)[^>]*>([\s\S]*?)<\/(?:nav|ol|ul)>/i.exec(html);
   return m ? (m[1].match(/<li\b/gi) || []).length : 0;
 }
+function breadcrumbPath(html: string): string[] {
+  const container = /<(?:nav|ol|ul)\b[^>]*(?:breadcrumb|breadcrumbs)[^>]*>([\s\S]*?)<\/(?:nav|ol|ul)>/i.exec(html);
+  if (!container) return [];
+  const body = container[1];
+  const items = [...body.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li\s*>/gi)].map((match) => match[1]);
+  const source = items.length ? items : [...body.matchAll(/<a\b[^>]*>([\s\S]*?)<\/a\s*>/gi)].map((match) => match[1]);
+  const ignored = /^(home|inicio|principal|portada|pagina principal|p[aá]gina principal)$/i;
+  const result: string[] = [];
+  for (const item of source) {
+    const name = textOf(item).replace(/[›»→]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
+    if (!name || ignored.test(name) || result.some((value) => value.toLocaleLowerCase("es-AR") === name.toLocaleLowerCase("es-AR"))) continue;
+    result.push(name);
+  }
+  return result.slice(-6);
+}
 function hasProductCardMarkup(html: string): boolean {
   return /\b(product-card|product-item|product__|productbox|product_box|item-product|vtex-product-summary|woocommerce-loop-product|grid-product)\b/i.test(html);
 }
@@ -939,7 +954,8 @@ async function processCategoryPage(pageJob: Dict): Promise<Dict> {
        pagination={...pagination,method:"api_page_parameter",parameter:"page",
         items:[...pagination.items,{url:nextUrl,number:apiPage.page+1}].sort((a,b)=>a.number-b.number).slice(0,4)};
     }
-    const crumbCount = breadcrumbCount(page.html);
+    const breadcrumb_path = breadcrumbPath(page.html);
+    const crumbCount = Math.max(breadcrumbCount(page.html), breadcrumb_path.length);
     const cardMarkup = hasProductCardMarkup(page.html);
     const pathHint = categoryPathHint(page.url);
     let score = 0;
@@ -988,8 +1004,9 @@ async function processCategoryPage(pageJob: Dict): Promise<Dict> {
     }
     const categoryId = await saveCategory(domain,root,normalizedName,Math.min(1,score/8),{
       product_links:products.length,product_url_keys:keys,pagination_method:pagination.method,
-      category_path_hint:pathHint,breadcrumb_count:crumbCount,product_card_markup:cardMarkup,
-      related_category_matches:categoryRelations.related,
+      category_path_hint:pathHint,breadcrumb_count:crumbCount,breadcrumb_path,
+      breadcrumb_source:breadcrumb_path.length ? "html_breadcrumbs" : null,
+      product_card_markup:cardMarkup,related_category_matches:categoryRelations.related,
     });
     const productCount = await enqueueProducts(domain,products,page.url.toString());
     await saveCandidate(domain,page.url,title,pageJob.discovered_from||"category_queue","category","accepted",
