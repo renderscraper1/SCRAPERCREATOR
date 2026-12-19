@@ -1,6 +1,7 @@
 import { robotsAllowed as sharedRobotsAllowed } from "../_shared/robots-policy.ts";
 import { emptyResponseErrorCode, isEmptyResponseErrorCode, readLimitedResponseBody } from "../_shared/fetch-diagnostics.ts";
 import { buildEvidenceAwareEnrichmentContext, estimateGeminiInputTokenReservation, missingProductFields } from "../_shared/enrichment-planning.ts";
+import { shouldWriteExtractionRun, type ExtractionRunOrigin } from "../_shared/extraction-run-policy.ts";
 import {
   validateUrl, decodeEntities, cleanText, parsePriceValue, validGtin,
   deriveUrlFallbackData, firstValue, firstStructuredValue, walk, productType,
@@ -289,7 +290,11 @@ async function verifyUserOrWorker(req: Request): Promise<"user" | "worker" | nul
   } catch { return null; }
 }
 
-async function saveExtraction(record: Dict, run: Dict): Promise<boolean> {
+async function saveExtraction(
+  record: Dict,
+  run: Dict,
+  runOrigin: ExtractionRunOrigin = "page_extraction",
+): Promise<boolean> {
   const response = await dbFetch(
     "product_extractions?on_conflict=url&select=price,currency,price_observed_at,price_observation_status",
     {
@@ -317,13 +322,15 @@ async function saveExtraction(record: Dict, run: Dict): Promise<boolean> {
       record.price_observation_status = saved[0].price_observation_status;
     }
   } catch { /* the persisted database row remains the source of truth */ }
-  try {
-    await dbFetch("product_extraction_runs", {
-      method: "POST",
-      headers: { "Prefer": "return=minimal" },
-      body: JSON.stringify(run),
-    });
-  } catch { /* extraction data is already saved */ }
+  if (shouldWriteExtractionRun(runOrigin)) {
+    try {
+      await dbFetch("product_extraction_runs", {
+        method: "POST",
+        headers: { "Prefer": "return=minimal" },
+        body: JSON.stringify(run),
+      });
+    } catch { /* extraction data is already saved */ }
+  }
   return true;
 }
 
@@ -383,7 +390,9 @@ async function persistUrlFallback(inputUrl: string, errorCode: string): Promise<
     url: url.toString(), domain, status: "partial", platform: null, ai_used: false,
     ai_input_tokens: 0, ai_output_tokens: 0, duration_ms: 0, error_code: errorCode,
   };
-  return await saveExtraction(record, run);
+  // processQueue's catch handler records this failed fetch once. Persist only
+  // the URL-derived product facts here to avoid a second, partial run event.
+  return await saveExtraction(record, run, "url_fallback");
 }
 
 async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcerpt = false, catalogContext: Dict | null = null): Promise<Dict> {
