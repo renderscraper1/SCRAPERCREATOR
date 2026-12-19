@@ -25,7 +25,9 @@ This is deliberately deterministic-first. A site that blocks server requests, re
 - `site_catalog_profiles`: persistent per-store platform/API profile, with a bounded `evidence.api_observations` ledger that retains each category's last successful strategy and most recent failure so known WooCommerce/VTEX category IDs and paths can be reused without repeating discovery.
 - `site_category_pages`: category pages and discovered pagination pages awaiting or completing analysis.
 - `site_crawl_candidates`: auditable accepted/rejected/duplicate/product URL candidates and their reasons.
-- `product_extractions`: normalized product data and evidence.
+- `product_extractions`: normalized source-store product data and evidence, with links to confirmed global products or provisional identity candidates;
+- `global_products`: confirmed cross-store identities keyed by checksum-valid 12–14 digit GTIN;
+- `product_identity_candidates`: provisional exact normalized brand + full-name groups; these are deliberately not treated as confirmed product merges.
 - `product_extraction_queue`: bounded deterministic URL extraction queue.
 - `site_crawl_candidates`: discovered product URLs wait here until a service-only admission function moves them into the extraction queue below its 10,000-job high-water mark.
 - `product_enrichment_queue`: delayed AI-only completion queue, linked to already persisted product records.
@@ -86,6 +88,16 @@ It uses public catalog adapters where a store exposes them: WooCommerce Store AP
 VTEX category pages can resolve a category name or URL slug through the public category tree and build the hierarchical `C:/.../` filter; collection pages use `H:<collectionId>`. Live validation on Pardo resolved `Televisores` to `C:/1/2/` (50 API products) and `Informática` to `C:/15/` (51 products, two pages). The second page was fetched with `_from=50` and `_to=99`. Other VTEX stores may disallow one or more public endpoints in `robots.txt`; those restrictions are recorded and never bypassed.
 
 The initial discovery queue is seeded from known `site_profiles` domains. Progress and decisions are available in `site_crawl_jobs`, `site_categories`, `site_category_pages` and `site_crawl_candidates`.
+
+## Global product identity
+
+A database trigger maintains identity links whenever a product extraction is inserted or its EAN, verification flag, name or brand changes:
+
+- A checksum-valid 12–14 digit GTIN links the source record to `global_products`. Multiple stores with the same GTIN share one global identity while each store's URL, price and other source-specific fields remain in `product_extractions`.
+- When no reliable 12–14 digit GTIN is available, an exact normalized brand + full product-name match is recorded in `product_identity_candidates`. This is provisional only: numeric model, size and pack tokens are preserved, and candidate groups are never silently promoted into confirmed products.
+- GTIN-8 values are still extracted and stored, but are not used as confirmed cross-store keys in this version. This guard prevents a truncated prefix of a longer barcode from merging unrelated items. The extractor's script/visible-label patterns now prefer 14/13/12 digits and require a digit boundary; legacy 8-digit records are requeued for deterministic revalidation.
+
+The source record exposes `global_product_id`, `identity_candidate_id`, `identity_status` and `identity_confidence`. New identity tables have RLS enabled and are restricted to the service role.
 
 ## API
 
