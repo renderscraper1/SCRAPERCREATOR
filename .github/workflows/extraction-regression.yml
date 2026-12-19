@@ -7,6 +7,7 @@ on:
       - "supabase/functions/site-catalog-discovery/**"
       - "supabase/functions/_shared/**"
       - "supabase/migrations/**"
+      - "supabase/migration-templates/**"
       - "scripts/**"
       - "tests/**"
       - "playwright.config.ts"
@@ -64,6 +65,23 @@ jobs:
       - run: npm install --ignore-scripts --no-package-lock --no-audit --no-fund
       - run: npx playwright install --with-deps chromium
       - run: npm test
+      - uses: supabase/setup-cli@v3
+        with:
+          version: latest
+      - name: Generate the category-page claim migration with the Supabase CLI
+        shell: bash
+        run: |
+          migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_domain_aware_category_page_claim.sql' -print -quit)"
+          if [[ -z "$migration_file" ]]; then
+            supabase migration new domain_aware_category_page_claim
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_domain_aware_category_page_claim.sql' -print -quit)"
+          fi
+          if [[ -z "$migration_file" ]]; then
+            echo "Supabase CLI did not create the expected migration file" >&2
+            exit 1
+          fi
+          cp supabase/migration-templates/domain_aware_category_page_claim.sql "$migration_file"
+          echo "Generated migration through Supabase CLI: $migration_file"
       - name: Install PostgreSQL client
         run: |
           sudo apt-get update
