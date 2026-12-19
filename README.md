@@ -25,7 +25,8 @@ This is deliberately deterministic-first. A site that blocks server requests, re
 - `site_category_pages`: category pages and discovered pagination pages awaiting or completing analysis.
 - `site_crawl_candidates`: auditable accepted/rejected/duplicate/product URL candidates and their reasons.
 - `product_extractions`: normalized product data and evidence.
-- `product_extraction_queue`: deterministic URL extraction queue.
+- `product_extraction_queue`: bounded deterministic URL extraction queue.
+- `site_crawl_candidates`: discovered product URLs wait here until a service-only admission function moves them into the extraction queue below its 10,000-job high-water mark.
 - `product_enrichment_queue`: delayed AI-only completion queue, linked to already persisted product records.
 - `product_extraction_runs`: execution and token diagnostics.
 - `gemini_daily_budget`: daily reserved-token ceiling.
@@ -112,7 +113,7 @@ For the queue:
 }
 ```
 
-The enqueue API accepts at most 100 distinct URLs per request. The deterministic extraction worker runs three parallel batches of three URLs per minute by default. A single enrichment lane processes up to one AI job per minute, bounded by the daily Gemini token budget. Adjust batch sizes only after measuring site rate limits and Supabase usage.
+The enqueue API accepts at most 100 distinct URLs per request. The deterministic extraction worker runs three parallel batches of five URLs per minute by default. A single enrichment lane processes up to one AI job per minute, bounded by the daily Gemini token budget. Adjust batch sizes only after measuring site rate limits and Supabase usage.
 
 ## Result shape
 
