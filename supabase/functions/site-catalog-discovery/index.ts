@@ -459,7 +459,11 @@ async function fetchAdapterProductPage(pageUrl:URL,html:string,domain:string,pag
   const clusterId=/^\d+$/.test(pathId)&&/productclusterids/i.test(mapValue)?pathId:String(pageUrl.searchParams.get("productClusterIds")||"");
   let filter="";
   let vtexStrategy:Dict={};
-  const categoryLabel=String(pageUrl.searchParams.get("categoria")||pageUrl.searchParams.get("category")||"").trim();
+  const pathSegments=pageUrl.pathname.split("/").filter(Boolean).map((segment)=>{
+   try{return decodeURIComponent(segment);}catch{return segment;}
+  });
+  const categoryLabel=String(pageUrl.searchParams.get("categoria")||pageUrl.searchParams.get("category")||
+    pathSegments.at(-1)||"").trim();
   if(!/^\d+$/.test(clusterId)&&!categoryLabel){
    pageJob.adapter_diagnostic={adapter,stage:"category_identification",reason:"collection_or_category_identifier_missing",
     path:pageUrl.pathname,query:Object.fromEntries(pageUrl.searchParams.entries()),path_id:pathId,map:mapValue};
@@ -469,7 +473,6 @@ async function fetchAdapterProductPage(pageUrl:URL,html:string,domain:string,pag
    filter="H:"+clusterId;
    vtexStrategy={filter,collection_id:clusterId,filter_type:"collection"};
   }else{
-   const categoryLabel=String(pageUrl.searchParams.get("categoria")||pageUrl.searchParams.get("category")||"").trim();
    if(!categoryLabel)return null;
    let categoryPath:string[]=[];
    let categoryName=categoryLabel;
