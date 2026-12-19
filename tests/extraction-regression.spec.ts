@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
-import { extractData, parsePriceValue, validGtin, validateUrl } from "../supabase/functions/universal-product-extractor/extraction-core.ts";
+import { extractData, parsePriceValue, splitCategory, validGtin, validateUrl } from "../supabase/functions/universal-product-extractor/extraction-core.ts";
 import { isRobotsPathAllowed, parseRobotsText } from "../supabase/functions/_shared/robots-policy.ts";
 import { emptyResponseErrorCode, fetchBodyReadErrorCode, isEmptyResponseErrorCode, readLimitedResponseBody } from "../supabase/functions/_shared/fetch-diagnostics.ts";
 import { buildEvidenceAwareEnrichmentContext, estimateGeminiInputTokenReservation, missingProductFields } from "../supabase/functions/_shared/enrichment-planning.ts";
@@ -12,6 +12,33 @@ async function loadFixture(page: any, name: string): Promise<string> {
   await page.setContent(html,{waitUntil:"domcontentloaded"});
   return page.content();
 }
+test("splits common category hierarchy separators into the final two levels", () => {
+  expect(splitCategory("Higiene | Jabones y ducha"))
+    .toEqual({ category: "Higiene", subcategory: "Jabones y ducha" });
+  expect(splitCategory("Cuidado Personal » Jabones"))
+    .toEqual({ category: "Cuidado Personal", subcategory: "Jabones" });
+  expect(splitCategory("Hogar › Cocina › Almacenamiento"))
+    .toEqual({ category: "Cocina", subcategory: "Almacenamiento" });
+  expect(splitCategory("Electrónica"))
+    .toEqual({ category: "Electrónica", subcategory: "" });
+});
+
+test("preserves subcategory provenance when Schema.org Product.category contains a pipe-separated path", () => {
+  const html = `<!doctype html>
+    <html><head><script type="application/ld+json">
+      {"@context":"https://schema.org","@type":"Product","name":"Cafetera de ejemplo","category":"Hogar | Cocina"}
+    </script></head><body><h1>Cafetera de ejemplo</h1></body></html>`;
+  const result = extractData(html, new URL("https://fixture.example/product/cafetera"));
+
+  expect(result.fields.category).toBe("Hogar");
+  expect(result.fields.subcategory).toBe("Cocina");
+  expect(result.evidence.category).toMatchObject({
+    method: "json_ld_or_embedded_product",
+    confidence: 0.98,
+  });
+  expect(result.evidence.subcategory).toEqual(result.evidence.category);
+});
+
 test("extracts verified product fields from Schema.org Product JSON-LD",async ({page})=>{
   const html=await loadFixture(page,"product-jsonld.html");
   const result=extractData(html,new URL("https://fixture.example/product/dove-original-90g"));
