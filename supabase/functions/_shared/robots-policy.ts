@@ -23,7 +23,9 @@ const robotsCache = new Map<string, CachedPolicy>();
 const robotsInFlight = new Map<string, Promise<RobotsPolicy>>();
 
 function escapeRegex(value: string): string {
-  return value.replace(/[|\\{}()[\]^$+?.]/g, "\\$&");
+  return [...value].map((character) =>
+    "\\^$.*+?()[]{}|".includes(character) ? "\\" + character : character
+  ).join("");
 }
 
 function ruleSpecificity(rule: RobotsRule): number {
@@ -57,7 +59,7 @@ export function parseRobotsText(raw: string, userAgent: string): RobotsRule[] {
     hasDirectives = false;
   };
 
-  for (const sourceLine of raw.split(/\\r?\\n/)) {
+  for (const sourceLine of raw.split(/\r?\n/)) {
     const commentAt = sourceLine.indexOf("#");
     const line = (commentAt >= 0 ? sourceLine.slice(0, commentAt) : sourceLine).trim();
     if (!line) continue;
