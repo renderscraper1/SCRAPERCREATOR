@@ -1,0 +1,636 @@
+// Site Catalog Discovery Worker
+// Discovers real catalog categories, pagination and product URLs.
+// Deterministic only: no Gemini calls, no CAPTCHA/access-control bypass.
+type Dict = Record<string, any>;
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "content-type, x-worker-token",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+};
+const MAX_BYTES = 2_000_000;
+const USER_AGENT = "UniversalProductDiscovery/1.0";
+const robotsCache = new Map<string, { allowed: boolean; rules: Array<{path:string; allow:boolean}> }>();
+
+function json(data: unknown, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { ...CORS, "Content-Type": "application/json; charset=utf-8" },
+  });
+}
+function env(name: string): string { return (Deno.env.get(name) || "").trim(); }
+function getServiceKey(): string {
+  const direct = env("SUPABASE_SERVICE_ROLE_KEY") || env("SUPABASE_SECRET_KEY");
+  if (direct) return direct;
+  for (const keyName of ["SUPABASE_SECRET_KEYS"]) {
+    try {
+      const parsed = JSON.parse(env(keyName));
+      if (parsed && typeof parsed.default === "string") return parsed.default;
+      if (typeof parsed === "string") return parsed;
+    } catch { /* old key format is handled above */ }
+  }
+  return "";
+}
+function normalizeDomain(value: string): string {
+  return value.toLowerCase().trim().replace(/^www\./, "").replace(/\.$/, "");
+}
+function isPrivateIPv4(host: string): boolean {
+  const parts = host.split(".").map(Number);
+  if (parts.length !== 4 || parts.some((x) => !Number.isInteger(x) || x < 0 || x > 255)) return false;
+  const a = parts[0], b = parts[1];
+  return a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) ||
+    (a === 198 && (b === 18 || b === 19));
+}
+function safeUrl(input: string, base: URL, domain: string): URL {
+  let url: URL;
+  try { url = new URL(input, base); } catch { throw new Error("invalid_url"); }
+  if (!["https:", "http:"].includes(url.protocol)) throw new Error("unsupported_protocol");
+  if (url.username || url.password) throw new Error("url_credentials_not_allowed");
+  if (url.port && url.port !== "80" && url.port !== "443") throw new Error("nonstandard_port_not_allowed");
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
+      host.endsWith(".internal") || host.endsWith(".test") || host.endsWith(".invalid") ||
+      host === "metadata.google.internal" || host === "169.254.169.254" ||
+      host.includes(":") || isPrivateIPv4(host)) throw new Error("private_host_not_allowed");
+  const root = normalizeDomain(domain);
+  if (host !== root && !host.endsWith("." + root) && root !== host.replace(/^www\./, "")) {
+    throw new Error("offsite_url_rejected");
+  }
+  url.hash = "";
+  return url;
+}
+function decode(value: string): string {
+  return value.replace(/&nbsp;|&#160;/gi, " ").replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, "<").replace(/&gt;/gi, ">")
+    .replace(/&#x([0-9a-f]+);/gi, (_m, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(parseInt(n, 10)));
+}
+function textOf(html: string): string {
+  return decode(html.replace(/<script\b[\s\S]*?<\/script\s*>/gi, " ")
+    .replace(/<style\b[\s\S]*?<\/style\s*>/gi, " ")
+    .replace(/<[^>]*>/g, " ").replace(/\s+/g, " ")).trim().slice(0, 240);
+}
+function attrs(raw: string): Dict {
+  const out: Dict = {};
+  const re = /([a-zA-Z_:][a-zA-Z0-9_:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(raw))) out[m[1].toLowerCase()] = decode(m[2] ?? m[3] ?? m[4] ?? "");
+  return out;
+}
+function normalizeUrl(input: URL): string {
+  const url = new URL(input.toString());
+  url.hash = "";
+  url.hostname = url.hostname.toLowerCase();
+  if ((url.protocol === "https:" && url.port === "443") || (url.protocol === "http:" && url.port === "80")) url.port = "";
+  for (const key of [...url.searchParams.keys()]) {
+    const k = key.toLowerCase();
+    if (k.startsWith("utm_") || ["gclid","fbclid","yclid","mc_cid","mc_eid","ref","referrer",
+      "sort","sort_by","order","view","filter","filters","page","pagina","p","page_number",
+      "pagenumber","product-page","start","offset","limit"].includes(k) || k.startsWith("filter.")) {
+      url.searchParams.delete(key);
+    }
+  }
+  url.pathname = url.pathname.replace(/\/{2,}/g, "/").replace(/\/+$/, "") || "/";
+  url.searchParams.sort();
+  return url.toString();
+}
+function pageNumber(url: URL): number {
+  const path = url.pathname.match(/\/(?:page|pagina|p)\/(\d+)(?:\/|$)/i);
+  if (path) return Number(path[1]);
+  for (const key of ["page","pagina","p","page_number","pageNumber","product-page"]) {
+    const value = url.searchParams.get(key);
+    if (value && /^\d+$/.test(value)) return Number(value);
+  }
+  const start = Number(url.searchParams.get("start") || url.searchParams.get("offset"));
+  const limit = Number(url.searchParams.get("limit"));
+  if (Number.isFinite(start) && start > 0 && Number.isFinite(limit) && limit > 0) return Math.floor(start / limit) + 1;
+  return 1;
+}
+function categoryRoot(url: URL): string {
+  const root = new URL(url.toString());
+  root.hash = "";
+  root.pathname = root.pathname.replace(/\/(?:page|pagina|p)\/\d+\/?$/i, "/").replace(/\/+$/, "") || "/";
+  for (const key of [...root.searchParams.keys()]) {
+    if (/^(page|pagina|p|page_number|pagenumber|product-page|start|offset|limit)$/i.test(key)) root.searchParams.delete(key);
+  }
+  return normalizeUrl(root);
+}
+function isPromo(url: URL, title: string): boolean {
+  const value = decode(url.pathname + " " + title).toLowerCase().replace(/[_-]+/g, " ");
+  return /(^|[\s/])(navidad|christmas|promociones?|promos?|ofertas?|rebajas|liquidaci[oó]n|outlet|cyber(?:monday)?|black friday|hot sale|temporada|regalos?|gift cards?|sale|landing|banners?)(?=$|[\s/])/i.test(value);
+}
+function isUtility(url: URL): boolean {
+  return /(^|\/)(carrito|cart|checkout|login|logout|account|cuenta|contacto?|blog|search|buscar|faq|ayuda|politicas?|envios?|devoluciones?|wishlist|favoritos|marcas?|brands?)(\/|$)/i.test(url.pathname);
+}
+function pathDepth(url: URL): number { return url.pathname.split("/").filter(Boolean).length; }
+function categoryPathHint(url: URL): boolean {
+  return /(^|\/)(categorias?|category|categories|collections?|departamentos?|department|rubros?|familias?|catalogo|catalog)(\/|$)/i.test(url.pathname);
+}
+function productScore(url: URL, classHints = "", title = ""): number {
+  let score = 0;
+  if (/\/(producto|productos|product|products|item|articulo|articulos|p|dp|sku)\/[^/]+/i.test(url.pathname)) score += 3;
+  if (/[?&](sku|ean|gtin|product_id|id_product)=/i.test(url.search)) score += 2;
+  if (/\b(product-card|product-item|product__|productbox|product_box|item-product|js-product|vtex-product-summary)\b/i.test(classHints)) score += 2;
+  if (title.trim().length >= 8 && title.trim().length <= 120) score += 1;
+  return score;
+}
+function categoryScore(url: URL, title: string, classHints = ""): number {
+  if (isPromo(url, title) || isUtility(url)) return -10;
+  let score = 0;
+  if (categoryPathHint(url)) score += 3;
+  if (pathDepth(url) >= 1 && pathDepth(url) <= 4) score += 1;
+  if (title.trim().length >= 2 && title.trim().length <= 70) score += 1;
+  if (/\b(nav|menu|category|categor|depart|collection|rubro)\b/i.test(classHints)) score += 1;
+  return score;
+}
+type Anchor = { url: URL; title: string; rel: string; classHints: string; parentHints: string };
+function anchors(html: string, base: URL, domain: string): Anchor[] {
+  const out: Anchor[] = [];
+  const re = /<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html)) && out.length < 450) {
+    const a = attrs(m[1]);
+    if (!a.href || /^(javascript:|mailto:|tel:|data:)/i.test(a.href)) continue;
+    let url: URL;
+    try { url = safeUrl(a.href, base, domain); } catch { continue; }
+    const title = textOf(m[2]) || String(a.title || a["aria-label"] || "").trim().slice(0, 160);
+    const parent = html.slice(Math.max(0, m.index - 420), m.index);
+    const parentHints = ((parent.match(/class\s*=\s*["'][^"']+["']/gi) || []).slice(-5).join(" ")).slice(-500);
+    out.push({ url, title, rel: String(a.rel || "").toLowerCase(), classHints: String(a.class || ""), parentHints });
+  }
+  return out;
+}
+async function fetchPage(input: URL, domain: string): Promise<{html:string; url:URL; status:number; contentType:string}> {
+  let current = input;
+  for (let hop = 0; hop <= 4; hop++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10_000);
+    let response: Response;
+    try {
+      response = await fetch(current.toString(), {
+        method: "GET", redirect: "manual", signal: controller.signal,
+        headers: { "Accept": "text/html,application/xhtml+xml,application/xml,text/xml;q=0.9,*/*;q=0.5",
+          "Accept-Language": "es-AR,es;q=0.9,en;q=0.7", "User-Agent": USER_AGENT },
+      });
+    } catch (e) {
+      clearTimeout(timer);
+      throw new Error(e instanceof Error && e.name === "AbortError" ? "fetch_timeout" : "fetch_failed");
+    }
+    clearTimeout(timer);
+    if ([301,302,303,307,308].includes(response.status)) {
+      const location = response.headers.get("location");
+      if (!location || hop === 4) throw new Error("redirect_limit");
+      current = safeUrl(location, current, domain);
+      continue;
+    }
+    if (!response.ok) throw new Error("http_" + response.status);
+    const contentType = response.headers.get("content-type") || "";
+    if (!/(text\/html|xhtml|xml|text\/plain)/i.test(contentType)) throw new Error("not_html_content");
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error("empty_response");
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const part = await reader.read();
+        if (part.done) break;
+        total += part.value.byteLength;
+        if (total > MAX_BYTES) { await reader.cancel(); throw new Error("page_too_large"); }
+        chunks.push(part.value);
+      }
+    } finally { try { reader.releaseLock(); } catch { /* ignored */ } }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) { merged.set(chunk, offset); offset += chunk.byteLength; }
+    return { html: new TextDecoder().decode(merged), url: current, status: response.status, contentType };
+  }
+  throw new Error("redirect_limit");
+}
+function robotsPatternMatches(path: string, pattern: string): boolean {
+  const clean = pattern.replace(/\*+/g, ".*").replace(/\$/g, "$");
+  try { return new RegExp("^" + clean, "i").test(path); } catch { return path.startsWith(pattern.replace(/\*/g, "")); }
+}
+async function robotsAllowed(url: URL): Promise<boolean> {
+  const key = url.origin;
+  const cached = robotsCache.get(key);
+  if (cached) {
+    const matching = cached.rules.filter((r) => robotsPatternMatches(url.pathname + url.search, r.path))
+      .sort((a,b) => b.path.length - a.path.length);
+    return matching.length ? matching[0].allow : cached.allowed;
+  }
+  const rules: Array<{path:string;allow:boolean}> = [];
+  let allowed = true;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4_000);
+    const response = await fetch(new URL("/robots.txt", url.origin), {
+      redirect: "manual", signal: controller.signal, headers: { "User-Agent": USER_AGENT },
+    });
+    clearTimeout(timer);
+    if (response.status === 401 || response.status === 403) allowed = false;
+    else if (response.ok) {
+      const raw = (await response.text()).slice(0, 100_000);
+      let agents: string[] = [];
+      let groupRules: Array<{path:string;allow:boolean}> = [];
+      const groups: Array<{agents:string[];rules:Array<{path:string;allow:boolean}>}> = [];
+      for (const line of raw.split(/\r?\n/)) {
+        const row = line.split("#")[0].trim();
+        if (!row) continue;
+        const sep = row.indexOf(":");
+        if (sep < 0) continue;
+        const keyName = row.slice(0,sep).trim().toLowerCase();
+        const value = row.slice(sep+1).trim();
+        if (keyName === "user-agent") {
+          if (groupRules.length) { groups.push({agents, rules:groupRules}); agents=[]; groupRules=[]; }
+          agents.push(value.toLowerCase());
+        } else if ((keyName === "disallow" || keyName === "allow") && agents.length && value) {
+          groupRules.push({ path:value, allow:keyName === "allow" });
+        }
+      }
+      if (agents.length) groups.push({agents, rules:groupRules});
+      const applicable = groups.filter((g) => g.agents.includes("*") ||
+        g.agents.some((a) => USER_AGENT.toLowerCase().includes(a)));
+      for (const group of applicable) rules.push(...group.rules);
+    }
+  } catch { /* temporary robots fetch errors do not trigger retries or bypass page-level blocks */ }
+  robotsCache.set(key, { allowed, rules });
+  const matching = rules.filter((r) => robotsPatternMatches(url.pathname + url.search, r.path))
+    .sort((a,b) => b.path.length - a.path.length);
+  return matching.length ? matching[0].allow : allowed;
+}
+async function dbFetch(path: string, options: RequestInit = {}): Promise<Response> {
+  const base = env("SUPABASE_URL");
+  const key = getServiceKey();
+  if (!base || !key) throw new Error("supabase_service_key_missing");
+  const headers = new Headers(options.headers || {});
+  headers.set("apikey", key);
+  headers.set("Authorization", "Bearer " + key);
+  headers.set("Content-Type", "application/json");
+  return await fetch(base + "/rest/v1/" + path, { ...options, headers });
+}
+async function dbRows(path: string): Promise<Dict[]> {
+  const response = await dbFetch(path);
+  if (!response.ok) throw new Error("database_read_" + response.status);
+  const data = await response.json();
+  return Array.isArray(data) ? data : [];
+}
+async function insertRows(path: string, rows: Dict[], conflict: string): Promise<void> {
+  if (!rows.length) return;
+  const response = await dbFetch(path + "?on_conflict=" + encodeURIComponent(conflict), {
+    method:"POST", headers:{"Prefer":"resolution=ignore-duplicates,return=minimal"}, body:JSON.stringify(rows),
+  });
+  if (!response.ok) throw new Error("database_insert_" + response.status);
+}
+async function verifyWorker(req: Request): Promise<boolean> {
+  const token = req.headers.get("x-worker-token") || "";
+  if (!token) return false;
+  try {
+    const response = await dbFetch("rpc/verify_extractor_worker_token", {
+      method:"POST", body:JSON.stringify({p_token:token}),
+    });
+    return response.ok && (await response.json()) === true;
+  } catch { return false; }
+}
+function pageTitle(html: string): string {
+  const h1 = /<h1\b[^>]*>([\s\S]*?)<\/h1\s*>/i.exec(html);
+  const title = h1?.[1] || /<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(html)?.[1] || "";
+  return textOf(title).slice(0,160);
+}
+function breadcrumbCount(html: string): number {
+  const m = /<(?:nav|ol|ul)\b[^>]*(?:breadcrumb|breadcrumbs)[^>]*>([\s\S]*?)<\/(?:nav|ol|ul)>/i.exec(html);
+  return m ? (m[1].match(/<li\b/gi) || []).length : 0;
+}
+function hasProductCardMarkup(html: string): boolean {
+  return /\b(product-card|product-item|product__|productbox|product_box|item-product|vtex-product-summary|woocommerce-loop-product|grid-product)\b/i.test(html);
+}
+function isLikelyProduct(url: URL, title: string, hints = ""): boolean {
+  return !isPromo(url,title) && !isUtility(url) && productScore(url,hints,title) >= 3;
+}
+function paginationInfo(list: Anchor[], current: URL, domain: string): {items:Array<{url:URL;number:number}>;method:string;parameter:string} {
+  const root = categoryRoot(current);
+  const items: Array<{url:URL;number:number}> = [];
+  let method = "";
+  let parameter = "";
+  for (const item of list) {
+    const n = pageNumber(item.url);
+    const explicitNext = /^(next|siguiente|›|»|→|cargar m[aá]s|ver m[aá]s)$/i.test(item.title.trim()) ||
+      /(^|[\s_-])(next|siguiente|pagination|pager|load-more)([\s_-]|$)/i.test(item.rel + " " + item.classHints + " " + item.parentHints);
+    const hasPageSyntax = n > 1 && categoryRoot(item.url) === root;
+    if (!hasPageSyntax && !explicitNext) continue;
+    if (categoryRoot(item.url) !== root) continue;
+    if (normalizeUrl(item.url) === normalizeUrl(current)) continue;
+    const number = n > pageNumber(current) ? n : pageNumber(current) + 1;
+    if (number > 50) continue;
+    if (!items.some((x)=>normalizeUrl(x.url)===normalizeUrl(item.url))) {
+      items.push({url:item.url, number});
+      if (/\/(?:page|pagina|p)\/\d+/i.test(item.url.pathname)) method = "path_segment";
+      else if ([...item.url.searchParams.keys()].some((k)=>/^(page|pagina|p|page_number|pagenumber|product-page)$/i.test(k))) {
+        method = "query_parameter";
+        parameter = [...item.url.searchParams.keys()].find((k)=>/^(page|pagina|p|page_number|pagenumber|product-page)$/i.test(k)) || "";
+      } else if (item.rel === "next") method = "rel_next";
+      else if (!method) method = "numbered_links";
+    }
+  }
+  items.sort((a,b)=>a.number-b.number);
+  return {items:items.slice(0,4), method:method || "none", parameter};
+}
+function humanize(value: string): string {
+  return decode(value.replace(/[-_]+/g, " ").replace(/\.(html?|php)$/i,""))
+    .replace(/\s+/g," ").trim().replace(/\b\p{L}/gu,(m)=>m.toUpperCase()).slice(0,120);
+}
+async function saveCandidate(domain: string, url: URL, title: string, source: string,
+  type: string, status: string, score: number, reason: string, evidence: Dict = {}): Promise<void> {
+  await insertRows("site_crawl_candidates", [{
+    domain, url:url.toString(), normalized_url:normalizeUrl(url), title:title.slice(0,160) || null,
+    discovered_from:source, candidate_type:type, status, score:Math.min(1,Math.max(0,score)),
+    reason, evidence, first_seen_at:new Date().toISOString(), last_seen_at:new Date().toISOString(),
+  }], "domain,normalized_url");
+}
+async function addCategoryPage(domain: string, url: URL, title: string, source: string): Promise<void> {
+  const root = new URL(categoryRoot(url));
+  const number = pageNumber(url);
+  await insertRows("site_category_pages", [{
+    domain, category_url:root.toString(), page_url:url.toString(), normalized_url:normalizeUrl(url),
+    page_number:number, status:"pending", attempts:0, max_attempts:4,
+    next_attempt_at:new Date().toISOString(), discovered_from:source,
+    created_at:new Date().toISOString(), updated_at:new Date().toISOString(),
+  }], "domain,normalized_url");
+}
+async function enqueueProducts(domain: string, links: Array<{url:URL;title:string;hints:string}>, source: string): Promise<number> {
+  const unique = new Map<string,URL>();
+  for (const link of links) {
+    if (!isLikelyProduct(link.url,link.title,link.hints)) continue;
+    unique.set(link.url.toString(),link.url);
+  }
+  const urls = [...unique.values()].slice(0,120);
+  if (!urls.length) return 0;
+  const now = new Date().toISOString();
+  const rows = urls.map((url)=>({url:url.toString(),status:"pending",attempts:0,max_attempts:5,
+    next_attempt_at:now,locked_at:null,last_error:null,updated_at:now}));
+  const response = await dbFetch("product_extraction_queue?on_conflict=url",{
+    method:"POST",headers:{"Prefer":"resolution=ignore-duplicates,return=minimal"},body:JSON.stringify(rows),
+  });
+  if (!response.ok) throw new Error("product_queue_insert_" + response.status);
+  for (const url of urls) {
+    await saveCandidate(domain,url,"",source,"product","queued",0.92,"product_url_pattern",{source});
+  }
+  return urls.length;
+}
+async function discoverSitemap(home: URL, domain: string): Promise<{products:number;categories:number}> {
+  let products = 0, categories = 0;
+  const sitemapUrls = [new URL("/sitemap.xml",home.origin), new URL("/sitemap_index.xml",home.origin)];
+  const seen = new Set<string>();
+  for (const sitemapUrl of sitemapUrls) {
+    let raw = "";
+    try { raw = (await fetchPage(sitemapUrl,domain)).html; } catch { continue; }
+    let locs = [...raw.matchAll(/<loc\b[^>]*>([\s\S]*?)<\/loc>/gi)].map((m)=>decode(m[1].trim())).slice(0,350);
+    const childMaps = locs.filter((loc)=>/\.xml(?:\?|$)/i.test(loc)).slice(0,2);
+    for (const child of childMaps) {
+      try {
+        const childUrl = safeUrl(child,sitemapUrl,domain);
+        const childRaw = (await fetchPage(childUrl,domain)).html;
+        locs.push(...[...childRaw.matchAll(/<loc\b[^>]*>([\s\S]*?)<\/loc>/gi)].map((m)=>decode(m[1].trim())).slice(0,250));
+      } catch { /* inaccessible child sitemap is skipped */ }
+    }
+    for (const loc of locs) {
+      let url: URL;
+      try { url = safeUrl(loc,sitemapUrl,domain); } catch { continue; }
+      const key = normalizeUrl(url);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (isPromo(url,"")) {
+        await saveCandidate(domain,url,"",sitemapUrl.toString(),"promo","rejected",0,"seasonal_or_promotional");
+      } else if (isLikelyProduct(url,"")) {
+        products += await enqueueProducts(domain,[{url,title:"",hints:""}],sitemapUrl.toString());
+      } else if (categoryPathHint(url) && !isUtility(url)) {
+        await addCategoryPage(domain,url,humanize(url.pathname.split("/").filter(Boolean).at(-1)||""),sitemapUrl.toString());
+        await saveCandidate(domain,url,humanize(url.pathname.split("/").filter(Boolean).at(-1)||""),sitemapUrl.toString(),
+          "category","pending",0.7,"category_path_in_sitemap",{source:"sitemap"});
+        categories++;
+      }
+    }
+    if (seen.size) break;
+  }
+  return {products,categories};
+}
+async function processHome(job: Dict): Promise<Dict> {
+  const domain = normalizeDomain(String(job.domain || ""));
+  const started = Date.now();
+  const base = new URL(String(job.start_url));
+  try {
+    if (!(await robotsAllowed(base))) {
+      await dbFetch("site_crawl_jobs?domain=eq."+encodeURIComponent(domain),{
+        method:"PATCH",body:JSON.stringify({status:"blocked",locked_at:null,last_error:"robots_disallow",
+          updated_at:new Date().toISOString(),last_scanned_at:new Date().toISOString()}),
+      });
+      return {domain,status:"blocked",reason:"robots_disallow"};
+    }
+    const page = await fetchPage(base,domain);
+    const list = anchors(page.html,page.url,domain);
+    const productLinks: Array<{url:URL;title:string;hints:string}> = [];
+    let categoryCount = 0, rejectedPromos = 0;
+    for (const link of list) {
+      if (link.url.pathname === page.url.pathname && link.url.search === page.url.search) continue;
+      const hints = link.classHints + " " + link.parentHints;
+      if (isPromo(link.url,link.title)) {
+        await saveCandidate(domain,link.url,link.title,page.url.toString(),"promo","rejected",0,"seasonal_or_promotional");
+        rejectedPromos++;
+        continue;
+      }
+      if (isUtility(link.url)) {
+        await saveCandidate(domain,link.url,link.title,page.url.toString(),"utility","rejected",0,"utility_or_non_catalog_page");
+        continue;
+      }
+      if (isLikelyProduct(link.url,link.title,hints)) {
+        productLinks.push({url:link.url,title:link.title,hints});
+        continue;
+      }
+      const score = categoryScore(link.url,link.title,hints);
+      if (score >= 2 && pathDepth(link.url) > 0) {
+        await addCategoryPage(domain,link.url,link.title,page.url.toString());
+        await saveCandidate(domain,link.url,link.title,page.url.toString(),"category","pending",Math.min(1,score/6),
+          "category_link_candidate",{path_hint:categoryPathHint(link.url),navigation_hint:/nav|menu/i.test(hints)});
+        categoryCount++;
+      }
+    }
+    const productCount = await enqueueProducts(domain,productLinks,page.url.toString());
+    const sitemap = await discoverSitemap(base,domain);
+    await dbFetch("site_crawl_jobs?domain=eq."+encodeURIComponent(domain),{
+      method:"PATCH",body:JSON.stringify({status:"completed",locked_at:null,last_error:null,pages_scanned:1,
+        categories_found:categoryCount+sitemap.categories,product_urls_found:productCount+sitemap.products,
+        last_scanned_at:new Date().toISOString(),updated_at:new Date().toISOString()}),
+    });
+    return {domain,status:"completed",categories:categoryCount+sitemap.categories,
+      products:productCount+sitemap.products,promo_links_rejected:rejectedPromos,duration_ms:Date.now()-started};
+  } catch (error) {
+    const reason = error instanceof Error ? error.message.slice(0,120) : "unknown_error";
+    const attempts = Number(job.attempts || 1);
+    const blocked = /^http_(401|403)$/.test(reason);
+    const terminal = blocked || attempts >= Number(job.max_attempts || 4);
+    const retryAt = new Date(Date.now()+Math.min(360,Math.pow(2,attempts)*5)*60_000).toISOString();
+    await dbFetch("site_crawl_jobs?domain=eq."+encodeURIComponent(domain),{
+      method:"PATCH",body:JSON.stringify({status:blocked?"blocked":terminal?"failed":"pending",locked_at:null,
+        last_error:reason,next_attempt_at:retryAt,updated_at:new Date().toISOString()}),
+    });
+    return {domain,status:blocked?"blocked":terminal?"failed":"pending",error:reason};
+  }
+}
+async function saveCategory(domain: string, canonical: string, name: string, score: number, signals: Dict): Promise<string> {
+  const existing = await dbRows("site_categories?domain=eq."+encodeURIComponent(domain)+
+    "&canonical_url=eq."+encodeURIComponent(canonical)+"&select=id,pages_seen,product_urls_discovered&limit=1");
+  const now = new Date().toISOString();
+  if (existing.length) {
+    const row = existing[0];
+    await dbFetch("site_categories?id=eq."+encodeURIComponent(row.id),{
+      method:"PATCH",body:JSON.stringify({name:name||"Categoría",pages_seen:Number(row.pages_seen||0)+1,
+        product_urls_discovered:Number(row.product_urls_discovered||0)+Number(signals.product_links||0),
+        confidence:score,signals,last_crawled_at:now,updated_at:now}),
+    });
+    return String(row.id);
+  }
+  const response = await dbFetch("site_categories?on_conflict=domain,canonical_url",{
+    method:"POST",headers:{"Prefer":"resolution=ignore-duplicates,return=representation"},
+    body:JSON.stringify({domain,canonical_url:canonical,name:name||"Categoría",pages_seen:1,
+      product_urls_discovered:Number(signals.product_links||0),confidence:score,signals,last_crawled_at:now,
+      updated_at:now,first_seen_at:now}),
+  });
+  if (!response.ok) throw new Error("category_persist_"+response.status);
+  const saved = await response.json();
+  if (Array.isArray(saved) && saved[0]?.id) return String(saved[0].id);
+  const reread = await dbRows("site_categories?domain=eq."+encodeURIComponent(domain)+
+    "&canonical_url=eq."+encodeURIComponent(canonical)+"&select=id&limit=1");
+  if (!reread.length) throw new Error("category_id_missing");
+  return String(reread[0].id);
+}
+async function processCategoryPage(pageJob: Dict): Promise<Dict> {
+  const domain = normalizeDomain(String(pageJob.domain || ""));
+  const url = new URL(String(pageJob.page_url));
+  try {
+    if (!(await robotsAllowed(url))) {
+      await dbFetch("site_category_pages?id=eq."+encodeURIComponent(pageJob.id),{
+        method:"PATCH",body:JSON.stringify({status:"ignored",locked_at:null,last_error:"robots_disallow",
+          updated_at:new Date().toISOString()}),
+      });
+      return {domain,url:url.toString(),status:"ignored",reason:"robots_disallow"};
+    }
+    const page = await fetchPage(url,domain);
+    const title = pageTitle(page.html) || String(pageJob.category_url).split("/").filter(Boolean).at(-1) || "";
+    if (isPromo(page.url,title)) {
+      await dbFetch("site_category_pages?id=eq."+encodeURIComponent(pageJob.id),{
+        method:"PATCH",body:JSON.stringify({status:"ignored",locked_at:null,last_error:"seasonal_or_promotional",
+          updated_at:new Date().toISOString()}),
+      });
+      await saveCandidate(domain,page.url,title,pageJob.discovered_from||"category_queue","promo","rejected",0,"seasonal_or_promotional");
+      return {domain,url:page.url.toString(),status:"ignored",reason:"seasonal_or_promotional"};
+    }
+    const list = anchors(page.html,page.url,domain);
+    const products = list.filter((a)=>isLikelyProduct(a.url,a.title,a.classHints+" "+a.parentHints));
+    const pagination = paginationInfo(list,page.url,domain);
+    const crumbCount = breadcrumbCount(page.html);
+    const cardMarkup = hasProductCardMarkup(page.html);
+    const pathHint = categoryPathHint(page.url);
+    let score = 0;
+    if (products.length >= 2) score += 2;
+    if (pagination.items.length) score += 2;
+    if (cardMarkup) score += 1;
+    if (crumbCount >= 2) score += 1;
+    if (pathHint) score += 2;
+    if (title.length >= 3 && title.length <= 100) score += 1;
+    const accepted = products.length >= 2 && score >= 4;
+    const root = categoryRoot(page.url);
+    if (!accepted) {
+      await dbFetch("site_category_pages?id=eq."+encodeURIComponent(pageJob.id),{
+        method:"PATCH",body:JSON.stringify({status:"ignored",locked_at:null,last_error:"not_a_product_category",
+          updated_at:new Date().toISOString()}),
+      });
+      await saveCandidate(domain,page.url,title,pageJob.discovered_from||"category_queue","unknown","rejected",
+        Math.min(1,score/8),"not_a_product_listing_page",{product_links:products.length,pagination:pagination.items.length,card_markup:cardMarkup});
+      return {domain,url:page.url.toString(),status:"rejected",reason:"not_a_product_listing_page",
+        product_links:products.length,score};
+    }
+    const normalizedName = humanize(title);
+    const categoryId = await saveCategory(domain,root,normalizedName,Math.min(1,score/8),{
+      product_links:products.length,pagination_method:pagination.method,category_path_hint:pathHint,
+      breadcrumb_count:crumbCount,product_card_markup:cardMarkup,
+    });
+    const productCount = await enqueueProducts(domain,products,page.url.toString());
+    await saveCandidate(domain,page.url,title,pageJob.discovered_from||"category_queue","category","accepted",
+      Math.min(1,score/8),"validated_product_listing",{product_links:products.length,pagination:pagination.items.length});
+    await dbFetch("site_category_pages?id=eq."+encodeURIComponent(pageJob.id),{
+      method:"PATCH",body:JSON.stringify({status:"completed",category_id:categoryId,locked_at:null,last_error:null,
+        updated_at:new Date().toISOString()}),
+    });
+    for (const next of pagination.items) {
+      if (next.number <= 50 && categoryRoot(next.url) === root) {
+        await addCategoryPage(domain,next.url,normalizedName,page.url.toString());
+        await saveCandidate(domain,next.url,normalizedName,page.url.toString(),"pagination","pending",0.96,
+          "pagination_link_detected",{page_number:next.number,method:pagination.method});
+      }
+    }
+    const strategy = {
+      method:pagination.method,
+      parameter:pagination.parameter || null,
+      current_page:pageNumber(page.url),
+      next_urls:pagination.items.map((x)=>({url:x.url.toString(),page:x.number})),
+      max_page_observed:pagination.items.reduce((n,x)=>Math.max(n,x.number),pageNumber(page.url)),
+      max_pages_per_category:50,
+    };
+    await dbFetch("site_categories?id=eq."+encodeURIComponent(categoryId),{
+      method:"PATCH",body:JSON.stringify({pagination_strategy:strategy,last_crawled_at:new Date().toISOString(),
+        updated_at:new Date().toISOString()}),
+    });
+    return {domain,url:page.url.toString(),status:"accepted",category:normalizedName,
+      product_urls_queued:productCount,pagination:strategy};
+  } catch (error) {
+    const reason = error instanceof Error ? error.message.slice(0,120) : "unknown_error";
+    const attempts = Number(pageJob.attempts || 1);
+    const blocked = /^http_(401|403)$/.test(reason);
+    const terminal = blocked || attempts >= Number(pageJob.max_attempts || 4);
+    const retryAt = new Date(Date.now()+Math.min(180,Math.pow(2,attempts)*5)*60_000).toISOString();
+    await dbFetch("site_category_pages?id=eq."+encodeURIComponent(pageJob.id),{
+      method:"PATCH",body:JSON.stringify({status:blocked?"ignored":terminal?"failed":"pending",locked_at:null,
+        last_error:reason,next_attempt_at:retryAt,updated_at:new Date().toISOString()}),
+    });
+    return {domain,url:url.toString(),status:blocked?"ignored":terminal?"failed":"pending",error:reason};
+  }
+}
+async function processBatch(homeLimit: number, pageLimit: number): Promise<Dict> {
+  const [homeResponse,pageResponse] = await Promise.all([
+    dbFetch("rpc/claim_site_crawl_jobs",{method:"POST",body:JSON.stringify({p_limit:homeLimit})}),
+    dbFetch("rpc/claim_site_category_pages",{method:"POST",body:JSON.stringify({p_limit:pageLimit})}),
+  ]);
+  if (!homeResponse.ok) throw new Error("claim_site_crawl_jobs_"+homeResponse.status);
+  if (!pageResponse.ok) throw new Error("claim_site_category_pages_"+pageResponse.status);
+  const homeJobs = await homeResponse.json();
+  const pageJobs = await pageResponse.json();
+  const homeResults: Dict[] = [];
+  const pageResults: Dict[] = [];
+  for (const job of Array.isArray(homeJobs)?homeJobs:[]) homeResults.push(await processHome(job));
+  for (const job of Array.isArray(pageJobs)?pageJobs:[]) pageResults.push(await processCategoryPage(job));
+  return {home_claimed:homeResults.length,page_claimed:pageResults.length,home_results:homeResults,page_results:pageResults};
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") return new Response("ok",{headers:CORS});
+  if (req.method === "GET") return json({service:"site-catalog-discovery",version:"1.0.0",worker:"scheduled",actions:["process"]});
+  if (req.method !== "POST") return json({error:"method_not_allowed"},405);
+  if (!(await verifyWorker(req))) return json({error:"unauthorized"},401);
+  let body: Dict;
+  try {
+    const raw = await req.text();
+    if (raw.length > 10_000) return json({error:"request_too_large"},413);
+    body = JSON.parse(raw);
+  } catch { return json({error:"invalid_json"},400); }
+  if (String(body.action||"process") !== "process") return json({error:"unknown_action"},400);
+  try {
+    return json(await processBatch(
+      Math.max(1,Math.min(2,Number(body.home_batch)||1)),
+      Math.max(1,Math.min(3,Number(body.page_batch)||2)),
+    ));
+  } catch (error) {
+    return json({error:error instanceof Error?error.message:"unexpected_error"},502);
+  }
+});
