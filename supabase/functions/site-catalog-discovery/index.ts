@@ -345,13 +345,27 @@ async function saveCatalogProfile(domain:string,platform:string,adapter:CatalogA
   method:"POST",headers:{"Prefer":"resolution=merge-duplicates,return=minimal"},body:JSON.stringify([row])});
  if(!response.ok) throw new Error("catalog_profile_upsert_"+response.status);
 }
-async function fetchPublicJson(input:URL,domain:string):Promise<{data:any;headers:Headers;url:URL}|null>{
+async function fetchPublicJsonDetailed(input:URL,domain:string):Promise<
+ {ok:true;data:any;headers:Headers;url:URL} |
+ {ok:false;reason:string;status?:number;content_type?:string}
+>{
+ if(!(await robotsAllowed(input)))return{ok:false,reason:"robots_disallow"};
  try{
-  if(!(await robotsAllowed(input))) return null;
   const result=await fetchPage(input,domain);
-  if(!/(application\/json|\+json)/i.test(result.contentType)) return null;
-  return {data:JSON.parse(result.html),headers:result.headers,url:result.url};
- }catch{return null;}
+  if(!/(application\/json|\+json)/i.test(result.contentType))
+   return{ok:false,reason:"public_api_unexpected_content_type",status:result.status,content_type:result.contentType};
+  try{
+   return{ok:true,data:JSON.parse(result.html),headers:result.headers,url:result.url};
+  }catch{
+   return{ok:false,reason:"public_api_invalid_json",status:result.status,content_type:result.contentType};
+  }
+ }catch(error){
+  return{ok:false,reason:error instanceof Error?error.message.slice(0,100):"public_api_fetch_failed"};
+ }
+}
+async function fetchPublicJson(input:URL,domain:string):Promise<{data:any;headers:Headers;url:URL}|null>{
+ const result=await fetchPublicJsonDetailed(input,domain);
+ return result.ok?{data:result.data,headers:result.headers,url:result.url}:null;
 }
 function normalizeVtexLabel(value:string):string {
  return decode(value||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"")
@@ -396,7 +410,13 @@ async function fetchAdapterProductPage(pageUrl:URL,html:string,domain:string,pag
   const prefix=match[1]==="/"?"":match[1].replace(/\/$/,"");
   const apiUrl=new URL(prefix+"/collections/"+encodeURIComponent(match[2])+"/products.json",pageUrl.origin);
   apiUrl.searchParams.set("limit","250");apiUrl.searchParams.set("page",String(page));
-  const response=await fetchPublicJson(apiUrl,domain);if(!response)return null;
+  const apiResult=await fetchPublicJsonDetailed(apiUrl,domain);
+  if(!apiResult.ok){
+   pageJob.adapter_diagnostic={adapter,stage:"category_product_search",...apiResult,
+    filter,request_url:apiUrl.toString(),vtex_strategy:vtexStrategy};
+   return null;
+  }
+  const response=apiResult;
   const raw=unwrapArray(response.data),products:Anchor[]=[];
   for(const item of raw){const handle=String(item?.handle||"").trim();if(!handle)continue;
    const productUrl=safeUrl(prefix+"/products/"+encodeURIComponent(handle),pageUrl,domain);
@@ -455,10 +475,20 @@ async function fetchAdapterProductPage(pageUrl:URL,html:string,domain:string,pag
    }catch{/* resolve public category tree below */}
    if(!categoryPath.length){
     const treeUrl=new URL("/api/catalog_system/pub/category/tree/3",pageUrl.origin);
-    const tree=await fetchPublicJson(treeUrl,domain);
-    if(!tree)return null;
+    const tree=await fetchPublicJsonDetailed(treeUrl,domain);
+    if(!tree.ok){
+     pageJob.adapter_diagnostic={adapter,stage:"category_tree_fetch",...tree,request_url:treeUrl.toString()};
+     return null;
+    }
     const match=findVtexCategoryPath(tree.data,categoryLabel);
-    if(!match)return null;
+    if(!match){
+     const rootNodes=unwrapArray(tree.data);
+     const topLevelNames=rootNodes.slice(0,12).map((node)=>String(node?.name||node?.title||"")).filter(Boolean);
+     pageJob.adapter_diagnostic={adapter,stage:"category_tree_match",reason:"category_name_not_found",
+      category_label:categoryLabel,top_level_categories:topLevelNames,tree_nodes:rootNodes.length,
+      request_url:treeUrl.toString()};
+     return null;
+    }
     categoryPath=match.ids;
     categoryName=match.name;
    }
@@ -476,6 +506,10 @@ async function fetchAdapterProductPage(pageUrl:URL,html:string,domain:string,pag
    try{products.push(productAnchor(safeUrl(link,pageUrl,domain),String(item?.productName||item?.name||""),adapter));}catch{/* skip external links */}}
   const resources=response.headers.get("resources")||response.headers.get("x-vtex-resources")||"";
   const totalProducts=Number(/\/(\d+)$/.exec(resources)?.[1]||0)||null;
+  if(products.length===0){
+   pageJob.adapter_diagnostic={adapter,stage:"category_product_search",reason:"zero_products_returned",
+    filter,api_count:raw.length,resources,request_url:apiUrl.toString(),vtex_strategy:vtexStrategy};
+  }
   const totalPages=totalProducts?Math.ceil(totalProducts/50):null;
   return{adapter,products,hasMore:totalPages?page<totalPages:raw.length>=50&&page<50,pageSize:50,page,
    strategy:{endpoint:"/api/catalog_system/pub/products/search",...vtexStrategy,from_parameter:"_from",
@@ -794,14 +828,21 @@ async function processCategoryPage(pageJob: Dict): Promise<Dict> {
     const accepted = (products.length >= 2 || Boolean(apiPage && apiPage.products.length >= 1)) && score >= 4;
     const root = categoryRoot(page.url);
     if (!accepted) {
+      const adapterDiagnostic=pageJob.adapter_diagnostic||null;
+      const rejectionReason=adapterDiagnostic
+        ? "api_adapter_"+String(adapterDiagnostic.stage||"failure")+"_"+String(adapterDiagnostic.reason||"unavailable")
+        : "not_a_product_listing_page";
       await dbFetch("site_category_pages?id=eq."+encodeURIComponent(pageJob.id),{
-        method:"PATCH",body:JSON.stringify({status:"ignored",locked_at:null,last_error:"not_a_product_category",
+        method:"PATCH",body:JSON.stringify({status:"ignored",locked_at:null,last_error:rejectionReason.slice(0,120),
           updated_at:new Date().toISOString()}),
       });
       await saveCandidate(domain,page.url,title,pageJob.discovered_from||"category_queue","unknown","rejected",
-        Math.min(1,score/8),"not_a_product_listing_page",{product_links:products.length,pagination:pagination.items.length,card_markup:cardMarkup});
-      return {domain,url:page.url.toString(),status:"rejected",reason:"not_a_product_listing_page",
-        product_links:products.length,score};
+        Math.min(1,score/8),rejectionReason,{
+          product_links:products.length,pagination:pagination.items.length,card_markup:cardMarkup,
+          adapter:adapterDiagnostic?.adapter||adapter,adapter_diagnostic:adapterDiagnostic,
+        });
+      return {domain,url:page.url.toString(),status:"rejected",reason:rejectionReason,
+        product_links:products.length,score,adapter_diagnostic:adapterDiagnostic};
     }
     const normalizedName = humanize(title);
     const keys = productUrlKeys(products);
