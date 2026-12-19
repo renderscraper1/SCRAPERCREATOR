@@ -621,9 +621,9 @@ function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict
   // no positive price was extracted, so footer/menu text cannot trigger it.
   const productHeadingIndex = html.search(/<h1\b/i);
   const productRegion = productHeadingIndex >= 0
-    ? html.slice(Math.max(0, productHeadingIndex - 3_000), productHeadingIndex + 8_000)
+    ? html.slice(Math.max(0, productHeadingIndex - 3_000), productHeadingIndex + 35_000)
     : "";
-  const productRegionText = productRegion ? visibleText(productRegion) : "";
+  const productRegionText = productRegion ? visibleText(productRegion, 20_000) : "";
   const outOfStock = /\bSIN\s+STOCK\b|\bAGOTADO\b|\bNO\s+DISPONIBLE\b/i.test(productRegionText);
   const quoteRequired = !outOfStock && productRegion.length > 0 &&
     /\bconsultar\b/i.test(productRegionText);
@@ -667,11 +667,17 @@ function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict
       has_h1: hasH1,
       has_html_title: hasHtmlTitle,
       product_price_markers: productPriceMarkers,
+      product_region_chars: productRegion.length,
+      product_region_has_contact_cta: /\bcontactanos\b|\bcontacta(?:r|nos)\b/i.test(productRegionText),
+      product_region_has_code_label: /\b(?:cod(?:igo)?\.?|c\.?\s*barras?)\s*:/i.test(productRegionText),
+      product_region_has_price_markup: productHasPriceMarkup,
+      product_region_has_out_of_stock: outOfStock,
+      product_region_has_quote_request: quoteRequired,
     },
   };
 }
 
-function visibleText(html: string): string {
+function visibleText(html: string, maxChars = MAX_AI_CHARS): string {
   return decodeEntities(html
     .replace(/<script\b[\s\S]*?<\/script\s*>/gi, " ")
     .replace(/<style\b[\s\S]*?<\/style\s*>/gi, " ")
@@ -679,7 +685,7 @@ function visibleText(html: string): string {
     .replace(/<noscript\b[\s\S]*?<\/noscript\s*>/gi, " ")
     .replace(/<!--[\s\S]*?-->/g, " ")
     .replace(/<[^>]+>/g, " "))
-    .replace(/\s+/g, " ").trim().slice(0, MAX_AI_CHARS);
+    .replace(/\s+/g, " ").trim().slice(0, Math.max(0, maxChars));
 }
 
 function confidenceScore(evidence: Dict): number {
