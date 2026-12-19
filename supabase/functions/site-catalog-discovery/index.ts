@@ -357,12 +357,68 @@ async function getKnownPlatform(domain:string):Promise<string> {
  catch { return ""; }
 }
 async function saveCatalogProfile(domain:string,platform:string,adapter:CatalogAdapter,verified=false,strategy:Dict={},evidence:Dict={}):Promise<void> {
- const row:Dict={domain,platform:platform||"unknown",adapter,confidence:adapter==="html"?0.35:0.75,
-  evidence:{...evidence,last_observed_at:new Date().toISOString()},updated_at:new Date().toISOString()};
- if(verified){row.api_verified=true;row.api_strategy=strategy;row.last_tested_at=new Date().toISOString();row.confidence=0.98;}
+ const now=new Date().toISOString();
+ const existingRows=await dbRows("site_catalog_profiles?domain=eq."+encodeURIComponent(domain)+
+  "&select=api_verified,api_strategy,confidence,evidence,last_tested_at,adapter&limit=1");
+ const existing=existingRows[0]||{};
+ const oldEvidence=existing.evidence&&typeof existing.evidence==="object"?existing.evidence:{};
+ const observations=Array.isArray(oldEvidence.api_observations)?oldEvidence.api_observations.slice():[];
+ if(!observations.length&&existing.api_verified&&existing.api_strategy&&oldEvidence.category_url){
+  observations.push({category_url:String(oldEvidence.category_url),adapter:String(existing.adapter||adapter),
+   platform:String(platform||"unknown"),last_observed_at:String(existing.last_tested_at||now),
+   last_success:{strategy:existing.api_strategy,observed_at:String(existing.last_tested_at||now),
+    products_found:Number(oldEvidence.products_found||0)}});
+ }
+ const categoryUrl=String(evidence.category_url||"");
+ if(categoryUrl){
+  const index=observations.findIndex((item:Dict)=>String(item?.category_url||"")===categoryUrl&&
+   String(item?.adapter||adapter)===adapter);
+  const previous=index>=0?observations[index]:{};
+  const observation:Dict={...previous,category_url:categoryUrl,adapter,
+   platform:platform||"unknown",last_observed_at:now};
+  if(verified){
+   observation.last_success={strategy,observed_at:now,products_found:Number(evidence.products_found||0)};
+   observation.last_status="verified";
+  }else{
+   const diagnostic=evidence.failure&&typeof evidence.failure==="object"?evidence.failure:{};
+   observation.last_failure={observed_at:now,stage:String(diagnostic.stage||"adapter"),
+    reason:String(diagnostic.reason||"adapter_returned_no_products").slice(0,120),
+    status:diagnostic.status==null?null:Number(diagnostic.status)||null,
+    content_type:String(diagnostic.content_type||"").slice(0,100)};
+   observation.last_status="failed";
+  }
+  if(index>=0)observations[index]=observation;else observations.push(observation);
+ }
+ observations.sort((a:Dict,b:Dict)=>String(b.last_observed_at||"").localeCompare(String(a.last_observed_at||"")));
+ const retained=observations.slice(0,50);
+ const mergedEvidence:Dict={...oldEvidence,...evidence,last_observed_at:now,
+  api_observations:retained,api_observation_count:retained.length,
+  api_success_count:retained.filter((item:Dict)=>Boolean(item?.last_success)).length,
+  api_failure_count:retained.filter((item:Dict)=>Boolean(item?.last_failure)).length};
+ const wasVerified=Boolean(existing.api_verified);
+ const row:Dict={domain,platform:platform||"unknown",adapter,
+  confidence:verified?0.98:(wasVerified?Number(existing.confidence||0.98):0.35),
+  evidence:mergedEvidence,updated_at:now,last_tested_at:now,
+  api_verified:verified||wasVerified};
+ if(verified)row.api_strategy=strategy;
  const response=await dbFetch("site_catalog_profiles?on_conflict=domain",{
   method:"POST",headers:{"Prefer":"resolution=merge-duplicates,return=minimal"},body:JSON.stringify([row])});
  if(!response.ok) throw new Error("catalog_profile_upsert_"+response.status);
+}
+async function getLearnedApiStrategy(domain:string,categoryUrl:string,adapter:CatalogAdapter):Promise<Dict|null>{
+ try{
+  const rows=await dbRows("site_catalog_profiles?domain=eq."+encodeURIComponent(domain)+
+   "&select=api_verified,api_strategy,evidence&limit=1");
+  const profile=rows[0];if(!profile)return null;
+  const observations=Array.isArray(profile.evidence?.api_observations)?profile.evidence.api_observations:[];
+  const match=observations.filter((item:Dict)=>String(item?.category_url||"")===categoryUrl&&
+   String(item?.adapter||"")===adapter&&item?.last_success?.strategy)
+   .sort((a:Dict,b:Dict)=>String(b.last_success?.observed_at||"").localeCompare(String(a.last_success?.observed_at||"")))[0];
+  if(match?.last_success?.strategy)return match.last_success.strategy as Dict;
+  if(profile.api_verified&&profile.api_strategy&&String(profile.evidence?.category_url||"")===categoryUrl)
+   return profile.api_strategy as Dict;
+ }catch{/* the category-local strategy remains the primary source */}
+ return null;
 }
 async function fetchPublicJsonDetailed(input:URL,domain:string):Promise<
  {ok:true;data:any;headers:Headers;url:URL} |
@@ -450,7 +506,11 @@ async function fetchAdapterProductPage(pageUrl:URL,html:string,domain:string,pag
    const saved=await dbRows("site_categories?domain=eq."+encodeURIComponent(domain)+"&canonical_url=eq."+
     encodeURIComponent(categoryRoot(pageUrl))+"&select=pagination_strategy&limit=1");
    categoryId=String(saved[0]?.pagination_strategy?.api?.category_id||"");
-  }catch{/* first page: resolve through public categories endpoint */}
+   if(!categoryId){
+    const learned=await getLearnedApiStrategy(domain,categoryRoot(pageUrl),adapter);
+    categoryId=String(learned?.category_id||"");
+   }
+  }catch{/* public category endpoint remains the fallback */}
   if(!categoryId){
    const categoryUrl=new URL("/wp-json/wc/store/v1/products/categories",pageUrl.origin);
    categoryUrl.searchParams.set("per_page","100");categoryUrl.searchParams.set("page","1");
@@ -500,7 +560,12 @@ async function fetchAdapterProductPage(pageUrl:URL,html:string,domain:string,pag
      "&canonical_url=eq."+encodeURIComponent(categoryRoot(pageUrl))+"&select=pagination_strategy&limit=1");
     const savedPath=saved[0]?.pagination_strategy?.api?.category_path;
     if(Array.isArray(savedPath)&&savedPath.length)categoryPath=savedPath.map(String);
-   }catch{/* resolve public category tree below */}
+    if(!categoryPath.length){
+     const learned=await getLearnedApiStrategy(domain,categoryRoot(pageUrl),adapter);
+     const learnedPath=learned?.category_path;
+     if(Array.isArray(learnedPath)&&learnedPath.length)categoryPath=learnedPath.map(String);
+    }
+   }catch{/* public category tree remains the fallback */}
    if(!categoryPath.length){
     const treeUrl=new URL("/api/catalog_system/pub/category/tree/3",pageUrl.origin);
     const tree=await fetchPublicJsonDetailed(treeUrl,domain);
@@ -845,6 +910,12 @@ async function processCategoryPage(pageJob: Dict): Promise<Dict> {
        if(saved[0]?.adapter)adapter=String(saved[0].adapter) as CatalogAdapter;}catch{/* HTML fallback remains available */}
     }
     const apiPage=adapter==="html"?null:await fetchAdapterProductPage(page.url,page.html,domain,pageJob,adapter);
+    if(adapter!=="html"&&(!apiPage||apiPage.products.length===0)){
+      const diagnostic=pageJob.adapter_diagnostic||{stage:"adapter",reason:"adapter_returned_no_products"};
+      await saveCatalogProfile(domain,adapterPlatform(adapter),adapter,false,{},{ 
+        source:"category_api",category_url:categoryRoot(page.url),failure:diagnostic,
+      });
+    }
     const htmlProducts=list.filter((a)=>isLikelyProduct(a.url,a.title,a.classHints+" "+a.parentHints));
     const productMap=new Map<string,Anchor>();
     for(const item of htmlProducts)productMap.set(normalizeUrl(item.url),item);
