@@ -1,6 +1,6 @@
 import { robotsAllowed as sharedRobotsAllowed } from "../_shared/robots-policy.ts";
 import { readLimitedResponseBody } from "../_shared/fetch-diagnostics.ts";
-import { getBrandFacetKeys } from "../_shared/catalog-classification.ts";
+import { getBrandFacetKeys, isProductDetailUrl } from "../_shared/catalog-classification.ts";
 // Site Catalog Discovery Worker
 // Discovers real catalog categories, pagination and product URLs.
 // Deterministic only: no Gemini calls, no CAPTCHA/access-control bypass.
@@ -152,15 +152,13 @@ function isUtility(url: URL, title = ""): boolean {
 function pathDepth(url: URL): number { return url.pathname.split("/").filter(Boolean).length; }
 function categoryPathHint(url: URL): boolean {
   if (/productclusterids/i.test(url.search)) return true;
-  return /(^|\/)(categorias?|categoria-producto|category|categories|collections?|departamentos?|department|rubros?|familias?|catalogo|catalog)(\/|$)/i.test(url.pathname);
+  // /productos/<slug> is commonly a Spanish category/catalog route. Keep
+  // Shopify's /products/<handle> route in the product-detail classifier.
+  return /(^|\/)(productos|categorias?|categoria-producto|category|categories|collections?|departamentos?|department|rubros?|familias?|catalogo|catalog)(\/|$)/i.test(url.pathname);
 }
 function productScore(url: URL, classHints = "", title = ""): number {
   let score = 0;
-  if (/\/(producto|productos|product|products|item|articulo|articulos|p|dp|sku)\/[^/]+/i.test(url.pathname)) score += 3;
-  // VTEX product details commonly end in /<slug>/p; Magento exposes catalog/product/view.
-  if (/\/[^/]+\/p\/?$/i.test(url.pathname) || /\/(?:catalog\/)?product\/view(?:\/|$)/i.test(url.pathname)) score += 3;
-  if (/\/[^/]+-\d+\.html$/i.test(url.pathname)) score += 3;
-  if (/[?&](sku|ean|gtin|product_id|id_product)=/i.test(url.search)) score += 2;
+  if (isProductDetailUrl(url)) score += 3;
   if (/\b(product-card|product-item|product__|productbox|product_box|item-product|js-product|vtex-product-summary)\b/i.test(classHints)) score += 2;
   if (title.trim().length >= 8 && title.trim().length <= 120) score += 1;
   return score;
