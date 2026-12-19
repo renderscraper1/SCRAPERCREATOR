@@ -456,17 +456,28 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
   }
 
   if (!fields.ean) {
-    const keyed = /(?:gtin(?:8|12|13|14)?|ean(?:8|12|13|14)?|barcode|bar_code)\s*["']?\s*[:=]\s*["']?(\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/gi;
-    let m: RegExpExecArray | null;
-    while ((m = keyed.exec(scriptText + "\n" + html))) {
+    const keyed = /(?:gtin(?:8|12|13|14)?|ean(?:8|12|13|14)?|barcode|bar_code)\\s*["']?\\s*[:=]\\s*["']?(\\d{14}|\\d{13}|\\d{12}|\\d{8})(?!\\d)/gi;
+    let m: RegExpExecArray | null = keyed.exec(scriptText);
+    let identifierMethod = "script_variable";
+    let identifierConfidence = 0.90;
+    if (!m) {
+      // Keep provenance accurate: inspect identifier-bearing HTML tags only,
+      // not visible page text (handled by the labelled-field extraction below).
+      const identifierAttributes = [...html.matchAll(/<[^>]+\\b(?:gtin(?:8|12|13|14)?|ean(?:8|12|13|14)?|barcode|bar_code)\\b[^>]*>/gi)]
+        .map((match) => match[0]).join("\\n");
+      m = keyed.exec(identifierAttributes);
+      identifierMethod = "html_attribute_identifier";
+      identifierConfidence = 0.86;
+    }
+    if (m) {
       const ean = validGtin(m[1]);
       if (ean) {
         fields.ean = ean;
-        evidence.ean = { method: "script_variable", confidence: 0.90 };
-        break;
+        evidence.ean = { method: identifierMethod, confidence: identifierConfidence };
       }
     }
   }
+
   if (!fields.ean) {
     const visible = html.replace(/<script\b[\s\S]*?<\/script\s*>/gi, " ")
       .replace(/<style\b[\s\S]*?<\/style\s*>/gi, " ")
