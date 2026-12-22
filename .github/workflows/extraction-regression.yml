@@ -83,6 +83,20 @@ jobs:
           fi
           cp supabase/migration-templates/domain_aware_category_page_claim.sql "$migration_file"
           echo "Generated migration through Supabase CLI: $migration_file"
+      - name: Generate the category-page claim performance migration with the Supabase CLI
+        shell: bash
+        run: |
+          migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_category_page_claim_performance.sql' -print -quit)"
+          if [[ -z "$migration_file" ]]; then
+            supabase migration new category_page_claim_performance
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_category_page_claim_performance.sql' -print -quit)"
+          fi
+          if [[ -z "$migration_file" ]]; then
+            echo "Supabase CLI did not create the expected category-page claim performance migration" >&2
+            exit 1
+          fi
+          cp supabase/migration-templates/category_page_claim_performance.sql "$migration_file"
+          echo "Generated category-page claim performance migration through Supabase CLI: $migration_file"
       - name: Generate the product extraction claim migration with the Supabase CLI
         shell: bash
         run: |
@@ -132,6 +146,11 @@ jobs:
       - name: Test domain-aware category page claims on isolated PostgreSQL
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
+        run: bash scripts/test-category-page-claim.sh
+      - name: Test indexed category-page claims on isolated PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
+          CATEGORY_CLAIM_MIGRATION_GLOB: "*_category_page_claim_performance.sql"
         run: bash scripts/test-category-page-claim.sh
       - name: Test domain-aware product extraction claims on isolated PostgreSQL
         env:
