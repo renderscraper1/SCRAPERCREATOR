@@ -4,7 +4,8 @@ set -euo pipefail
 : "${DATABASE_URL:?DATABASE_URL must point to an isolated PostgreSQL test database}"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MIGRATION_FILE="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_domain_aware_category_page_claim.sql' -print -quit)"
+MIGRATION_GLOB="${CATEGORY_CLAIM_MIGRATION_GLOB:-*_domain_aware_category_page_claim.sql}"
+MIGRATION_FILE="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name "$MIGRATION_GLOB" -print -quit)"
 
 if [[ -z "$MIGRATION_FILE" ]]; then
   echo "FAIL: Supabase CLI-generated domain_aware_category_page_claim migration was not found" >&2
