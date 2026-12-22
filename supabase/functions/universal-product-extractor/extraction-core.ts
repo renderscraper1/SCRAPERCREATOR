@@ -673,7 +673,7 @@ export function isUsableProductCategory(value: unknown): boolean {
   if (label.length < 2 || label.length > 120) return false;
   if (REJECTED_CATEGORY_LABELS.has(label)) return false;
   if (/\b(?:oferta|ofertas|promocion|promociones|descuento|descuentos|clearance|black friday|cyber monday)\b/.test(label)) return false;
-  if (/^(?:navidad|navidena|navideno|christmas|holiday|holidays|halloween)(?: \d{4})?$/.test(label)) return false;
+  if (/\b(?:navidad|navidena|navideno|christmas|holiday|holidays|halloween)(?: \s+\d{4})?\b/.test(label)) return false;
   return true;
 }
 
