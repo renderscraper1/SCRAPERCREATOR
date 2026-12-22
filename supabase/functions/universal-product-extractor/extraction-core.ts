@@ -1158,6 +1158,243 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
       rejected_candidate_count: qualityRejections.length,
     };
   }
+  // Hash-based 25% sample keeps the cross-domain strategy lab representative
+  // while bounding CPU overhead on the production extractor.
+  const strategyShadowHash = [...baseUrl.toString()].reduce(
+    (hash, character) => (Math.imul(hash ^ character.charCodeAt(0), 16777619) >>> 0),
+    2166136261,
+  );
+  const strategyShadowSampled = strategyShadowHash % 4 === 3;
+  evidence._strategy_shadow = {
+    version: 1,
+    mode: "shadow",
+    sampled: strategyShadowSampled,
+    sample_rate: 0.25,
+    selection_changed: false,
+  };
+  if (strategyShadowSampled) {
+  // Shadow strategy lab: execute the same reusable source families independently
+  // of the legacy winner, so the engine learns which methods discover valid fields
+  // across domains. This telemetry never changes the selected extraction result.
+  type StrategyCandidate = { value: string; normalized: string; valid: boolean };
+  type StrategyTrial = {
+    field: string;
+    strategy_id: string;
+    strategy_kind: string;
+    attempted: true;
+    candidate_found: boolean;
+    candidate_count: number;
+    valid_candidate_count: number;
+    selected: boolean;
+    candidate_values: Array<{value:string;valid:boolean;selected:boolean;corroborated:boolean;reason:string|null}>;
+  };
+  const trialMethods: Record<string,string[]> = {
+    ean: ["json_ld_or_embedded_product","json_ld_isbn","product_meta_identifier","microdata_gtin",
+      "book_isbn_metadata","script_variable","script_or_attribute_isbn","visible_labelled_isbn",
+      "visible_labelled_barcode","product_url_gtin"],
+    name: ["json_ld_or_embedded_product","microdata_name","open_graph_title","visible_h1"],
+    brand: ["json_ld_or_embedded_product","json_ld_publisher","product_meta_or_microdata",
+      "microdata_publisher","visible_labelled_brand","visible_labelled_publisher"],
+    category: ["json_ld_or_embedded_product","product_itemprop_category","schema_breadcrumbs",
+      "html_breadcrumbs","category_meta","visible_labelled_category"],
+    subcategory: ["json_ld_or_embedded_product","product_itemprop_category","schema_breadcrumbs",
+      "html_breadcrumbs","category_meta","visible_labelled_category","visible_labelled_subcategory"],
+    price: ["json_ld_or_embedded_product","schema_itemprop_price","price_meta","magento_data_price_amount"],
+    currency: ["json_ld_or_embedded_product","price_meta_currency","script_currency"],
+    image_url: ["json_ld_or_embedded_product","open_graph_image"],
+  };
+  const trialMap = new Map<string,{field:string;method:string;candidates:StrategyCandidate[]}>();
+  const trialKey = (field:string,method:string) => field+"|"+method;
+  const touchTrial = (field:string,method:string) => {
+    const key=trialKey(field,method);
+    if(!trialMap.has(key))trialMap.set(key,{field,method,candidates:[]});
+  };
+  for(const [field,methods] of Object.entries(trialMethods)) {
+    for(const method of methods)touchTrial(field,method);
+  }
+  const normalizeTrialValue = (value:string) => value.normalize("NFD")
+    .replace(/[\u0300-\u036f]/g,"").toLocaleLowerCase("es-AR")
+    .replace(/[’'"]/g,"").replace(/[^a-z0-9]+/g," ").trim().replace(/\s+/g," ");
+  const trialValidity = (field:string,value:string):{valid:boolean;reason:string|null} => {
+    const cleaned=cleanText(value);
+    const normalized=normalizeTrialValue(cleaned);
+    if(!cleaned)return{valid:false,reason:"empty_candidate"};
+    if(field==="ean")return(validGtin(cleaned)||validIsbn(cleaned))
+      ?{valid:true,reason:null}:{valid:false,reason:"invalid_gtin_or_isbn_checksum"};
+    if(field==="name"){
+      const valid=cleaned.length>=2&&cleaned.length<=240&&
+        !new Set(["home","inicio","producto","product","products","catalogo","catalog"]).has(normalized);
+      return valid?{valid:true,reason:null}:{valid:false,reason:"placeholder_or_invalid_name"};
+    }
+    if(field==="brand")return isUsableProductBrand(cleaned,baseUrl)
+      ?{valid:true,reason:null}:{valid:false,reason:"placeholder_or_retailer_brand"};
+    if(field==="category"||field==="subcategory")return isUsableProductCategory(cleaned)
+      ?{valid:true,reason:null}:{valid:false,reason:"navigation_or_campaign_taxonomy"};
+    if(field==="price"){
+      const number=typeof value==="string"?parsePriceValue(value,fields.currency):Number(value);
+      return typeof number==="number"&&Number.isFinite(number)&&number>0
+        ?{valid:true,reason:null}:{valid:false,reason:"non_positive_or_unparseable_price"};
+    }
+    if(field==="currency")return /^[A-Z]{3}$/i.test(cleaned)
+      ?{valid:true,reason:null}:{valid:false,reason:"invalid_currency_code"};
+    if(field==="image_url"){
+      try{
+        const parsed=new URL(cleaned,baseUrl);
+        return /^https?:$/.test(parsed.protocol)
+          ?{valid:true,reason:null}:{valid:false,reason:"unsafe_image_protocol"};
+      }catch{return{valid:false,reason:"invalid_image_url"};}
+    }
+    return{valid:true,reason:null};
+  };
+  const addTrialCandidate=(field:string,method:string,value:unknown)=>{
+    touchTrial(field,method);
+    if(value==null)return;
+    const cleaned=cleanText(value);
+    if(!cleaned)return;
+    const normalized=normalizeTrialValue(cleaned);
+    if(!normalized)return;
+    const trial=trialMap.get(trialKey(field,method))!;
+    if(trial.candidates.some(item=>item.normalized===normalized))return;
+    const check=trialValidity(field,cleaned);
+    trial.candidates.push({value:cleaned.slice(0,160),normalized,valid:check.valid});
+  };
+  const strategyKind=(method:string)=>{
+    if(/breadcrumb|category_meta/i.test(method))return"taxonomy_path";
+    if(/script/i.test(method))return"embedded_script";
+    if(/url/i.test(method))return"url_pattern";
+    if(/magento/i.test(method))return"platform_markup";
+    if(/visible/i.test(method))return"visible_dom";
+    if(/meta|microdata|itemprop/i.test(method))return"metadata";
+    return"structured_product_data";
+  };
+
+  // Structured Product/Book objects, including multiple product objects and variants.
+  for(const product of products){
+    const mapped=fromProductObject(product);
+    addTrialCandidate("ean",mapped.ean_method||"json_ld_or_embedded_product",mapped.ean);
+    addTrialCandidate("name","json_ld_or_embedded_product",mapped.name);
+    addTrialCandidate("brand",mapped.brand_method||"json_ld_or_embedded_product",mapped.brand);
+    const split=splitCategory(cleanText(mapped.category||""));
+    addTrialCandidate("category","json_ld_or_embedded_product",split.category);
+    addTrialCandidate("subcategory","json_ld_or_embedded_product",split.subcategory);
+    addTrialCandidate("price","json_ld_or_embedded_product",mapped.price);
+    addTrialCandidate("currency","json_ld_or_embedded_product",mapped.currency);
+    addTrialCandidate("image_url","json_ld_or_embedded_product",mapped.image_url);
+  }
+
+  // Metadata and Microdata alternatives are evaluated even when a stronger
+  // source already populated the field in the legacy precedence chain.
+  const shadowMetaEan=metaEanKeys.map(key=>meta[key]||itemprops[key.replace(/^itemprop:/,"")]).find(value=>value!=null);
+  addTrialCandidate("ean","product_meta_identifier",shadowMetaEan);
+  addTrialCandidate("ean","microdata_gtin",
+    itemprops.gtin13||itemprops.gtin12||itemprops.gtin14||itemprops.gtin8||itemprops.ean);
+  addTrialCandidate("ean","book_isbn_metadata",
+    meta["isbn"]||meta["book:isbn"]||meta["isbn13"]||itemprops.isbn||itemprops.isbn13);
+  addTrialCandidate("name","microdata_name",itemprops.name);
+  addTrialCandidate("name","open_graph_title",meta["og:title"]||meta["twitter:title"]);
+  addTrialCandidate("brand","product_meta_or_microdata",
+    itemprops.brand||meta["product:brand"]||meta["brand"]);
+  addTrialCandidate("brand","microdata_publisher",
+    itemprops.publisher||itemprops.imprint||meta["book:publisher"]);
+  const shadowItemCategory=splitCategory(cleanText(itemprops.category||""));
+  addTrialCandidate("category","product_itemprop_category",shadowItemCategory.category);
+  addTrialCandidate("subcategory","product_itemprop_category",shadowItemCategory.subcategory);
+  addTrialCandidate("image_url","open_graph_image",
+    itemprops.image||meta["og:image"]||meta["twitter:image"]);
+  addTrialCandidate("price","schema_itemprop_price",itemprops.price);
+  addTrialCandidate("price","price_meta",
+    meta["price"]||meta["product:price:amount"]||meta["og:price:amount"]);
+  addTrialCandidate("currency","price_meta_currency",
+    itemprops.pricecurrency||meta["pricecurrency"]||meta["product:price:currency"]||meta["og:price:currency"]);
+
+  // Breadcrumb strategies are executed in shadow mode on every product page.
+  const shadowSchemaPath=breadcrumbPath(allJson,baseUrl,fields.name||"");
+  addTrialCandidate("category","schema_breadcrumbs",shadowSchemaPath.at(-2)||"");
+  addTrialCandidate("subcategory","schema_breadcrumbs",shadowSchemaPath.at(-1)||"");
+  const shadowHtmlPath=htmlBreadcrumbPath(html,baseUrl,fields.name||"");
+  addTrialCandidate("category","html_breadcrumbs",shadowHtmlPath.at(-2)||"");
+  addTrialCandidate("subcategory","html_breadcrumbs",shadowHtmlPath.at(-1)||"");
+  const shadowMetaCategory=splitCategory(cleanText(
+    meta["product:category"]||meta["article:section"]||meta["og:section"]||""));
+  addTrialCandidate("category","category_meta",shadowMetaCategory.category);
+  addTrialCandidate("subcategory","category_meta",shadowMetaCategory.subcategory);
+
+  // Product-scoped visible labels are collected independently of the legacy winner.
+  const shadowVisibleBrand=/(?:^|\s)(?:marca|brand|fabricante|manufacturer|vendor)\s*:\s*(.{1,80}?)(?=\s+(?:(?:sku|ean|gtin|isbn|c[oó]digo(?:\s+de\s+barras?)?|categor[ií]as?|category|etiquetas?|tags?|modelo|descripci[oó]n|informaci[oó]n adicional|condici[oó]n(?:\s+del\s+(?:[ií]tem|art[ií]culo))?|formato\s+de\s+venta|altura(?:\s+del)?\s+paquete(?:\s+del\s+seller)?|largo(?:\s+del)?\s+paquete(?:\s+del\s+seller)?|peso(?:\s+del)?\s+paquete(?:\s+del\s+seller)?|ancho(?:\s+del)?\s+paquete(?:\s+del\s+seller)?|cantidad\s+de\s+envases|presentaci[oó]n|contenido(?:\s+neto)?|sabor|color|unidad(?:es)?)\s*:|open filters\b|barra lateral\b|mi cuenta\b|carrito\b|empresa\b|compra online\b|m[eé]todos de pago\b|redes sociales\b)|$)/i.exec(productMetadataText);
+  addTrialCandidate("brand","visible_labelled_brand",shadowVisibleBrand?.[1]);
+  const shadowPublisher=/(?:^|\s)(?:editorial|publisher|publishing house|imprint)\s*[:#]\s*(.{1,80}?)(?=\s+(?:(?:isbn(?:[-\s]?(?:10|13))?|categor[ií]a|category|subcategor[ií]a|subcategory|fecha(?:\s+de\s+publicaci[oó]n)?|autor|author|especificaciones|specifications|sinopsis|descripci[oó]n|description)\b)|$)/i.exec(productMetadataText);
+  addTrialCandidate("brand","visible_labelled_publisher",shadowPublisher?.[1]);
+  const shadowVisibleCategory=/(?:^|\s)(?:categor[ií]a|category)\s*[:#]\s*(.{2,120}?)(?=\s+(?:(?:subcategor[ií]a|subcategory|editorial|publisher|isbn(?:[-\s]?(?:10|13))?|autor|author|fecha(?:\s+de\s+publicaci[oó]n)?|especificaciones|specifications|descripci[oó]n|description)\b)|$)/i.exec(productMetadataText);
+  const shadowSplitCategory=splitCategory(cleanText(shadowVisibleCategory?.[1]||""));
+  addTrialCandidate("category","visible_labelled_category",shadowSplitCategory.category);
+  addTrialCandidate("subcategory","visible_labelled_category",shadowSplitCategory.subcategory);
+  const shadowVisibleSubcategory=/(?:^|\s)(?:subcategor[ií]a|subcategory)\s*[:#]\s*(.{2,100}?)(?=\s+(?:(?:editorial|publisher|isbn(?:[-\s]?(?:10|13))?|categor[ií]a|category|fecha(?:\s+de\s+publicaci[oó]n)?|autor|author|especificaciones|descripci[oó]n|description)\b|(?:libros?|books?)\s*\/)|$)/i.exec(productMetadataText);
+  addTrialCandidate("subcategory","visible_labelled_subcategory",shadowVisibleSubcategory?.[1]);
+  const shadowH1=/<h1\b[^>]*>([\s\S]*?)<\/h1>/i.exec(html);
+  addTrialCandidate("name","visible_h1",shadowH1?.[1]);
+
+  // Script identifiers and URL identifiers are also evaluated, even if the
+  // legacy parser already found an EAN through a different source.
+  const shadowNameHint=cleanText(shadowH1?.[1])||
+    cleanText(fields.name||itemprops.name||meta["og:title"]||meta["twitter:title"])||
+    deriveUrlFallbackData(baseUrl.toString()).name;
+  const shadowScriptIdentifier=findScopedScriptIdentifier(scriptChunks,shadowNameHint);
+  addTrialCandidate("ean",shadowScriptIdentifier?.isIsbn?"script_or_attribute_isbn":"script_variable",
+    shadowScriptIdentifier?.value);
+  const shadowVisibleIsbn=/\bISBN(?:[-\s]?(?:10|13))?\s*[:#]?\s*([0-9Xx][0-9Xx\s-]{8,16}[0-9Xx])/i.exec(productMetadataText||productRegionText);
+  addTrialCandidate("ean","visible_labelled_isbn",shadowVisibleIsbn?.[1]);
+  const shadowVisibleBarcode=/(?:EAN(?:[-\s]?(?:8|12|13|14))?|GTIN(?:[-\s]?(?:8|12|13|14))?|c[oó]digo\s+de\s+barras|barcode)\D{0,45}(\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/i.exec(productRegionText);
+  addTrialCandidate("ean","visible_labelled_barcode",shadowVisibleBarcode?.[1]);
+  addTrialCandidate("ean","product_url_gtin",pathGtin);
+
+  // Platform markup and script-derived price/currency candidates.
+  const shadowMagentoTags=[...html.matchAll(/<[^>]*\bdata-price-amount\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)[^>]*>/gi)]
+    .map(match=>attrs(match[0])).filter(entry=>entry["data-price-amount"]!=null);
+  const shadowMagentoFinal=shadowMagentoTags.filter(entry=>String(entry["data-price-type"]||"").toLowerCase()==="finalprice");
+  const shadowMagentoCandidates=shadowMagentoFinal.length?shadowMagentoFinal:shadowMagentoTags;
+  for(const item of shadowMagentoCandidates.slice(0,5)){
+    addTrialCandidate("price","magento_data_price_amount",item["data-price-amount"]);
+  }
+  const shadowCurrency=/(?:priceCurrency|price_currency|currencyCode)\s*[:=]\s*["']([A-Z]{3})["']/i.exec(scriptText+"\n"+html);
+  addTrialCandidate("currency","script_currency",shadowCurrency?.[1]);
+
+  const strategyValues=new Map<string,Set<string>>();
+  for(const trial of trialMap.values()){
+    for(const candidate of trial.candidates){
+      const key=trial.field+"|"+candidate.normalized;
+      if(!strategyValues.has(key))strategyValues.set(key,new Set());
+      strategyValues.get(key)!.add(trial.method);
+    }
+  }
+  const strategyTrials:StrategyTrial[]=[...trialMap.values()].map(trial=>{
+    const selectedMethod=String(evidence[trial.field]?.method||"");
+    const selectedValue=normalizeTrialValue(cleanText(fields[trial.field]??""));
+    const candidateValues=trial.candidates.slice(0,3).map(candidate=>{
+      const selected=selectedMethod===trial.method&&selectedValue===candidate.normalized;
+      const corroborated=(strategyValues.get(trial.field+"|"+candidate.normalized)?.size||0)>=2;
+      const valid=trialValidity(trial.field,candidate.value);
+      return{value:candidate.value,valid:valid.valid,selected,corroborated,reason:valid.reason};
+    });
+    return{
+      field:trial.field,strategy_id:trial.field+":"+trial.method,strategy_kind:strategyKind(trial.method),
+      attempted:true as const,candidate_found:trial.candidates.length>0,candidate_count:trial.candidates.length,
+      valid_candidate_count:candidateValues.filter(item=>item.valid).length,
+      selected:candidateValues.some(item=>item.selected),candidate_values:candidateValues,
+    };
+  });
+  evidence._strategy_trials={
+    version:1,
+    mode:"shadow",
+    selection_changed:false,
+    strategy_count:strategyTrials.length,
+    candidate_count:strategyTrials.reduce((sum,item)=>sum+item.candidate_count,0),
+    valid_candidate_count:strategyTrials.reduce((sum,item)=>sum+item.valid_candidate_count,0),
+    selected_strategy_count:strategyTrials.filter(item=>item.selected).length,
+    corroborated_candidate_count:strategyTrials.reduce((sum,item)=>sum+item.candidate_values.filter(value=>value.corroborated).length,0),
+    trials:strategyTrials,
+  };
+  }
+
   return {
     fields,
     evidence,
@@ -1178,6 +1415,9 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
       product_region_has_out_of_stock: outOfStock,
       product_region_has_quote_request: quoteRequired,
       quality_rejected_candidate_count: qualityRejections.length,
+      strategy_shadow_sampled: strategyShadowSampled,
+      strategy_trial_count: Number(evidence._strategy_trials?.strategy_count || 0),
+      strategy_candidate_count: Number(evidence._strategy_trials?.candidate_count || 0),
     },
   };
 }
