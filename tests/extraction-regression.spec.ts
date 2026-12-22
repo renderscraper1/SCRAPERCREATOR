@@ -69,11 +69,11 @@ test("rejects a retailer identity masquerading as brand without rejecting ordina
 });
 
 test("records rejected structured brand and category values instead of treating them as product data", () => {
-  const html = \`<!doctype html>
+  const html = `<!doctype html>
     <html><head><script type="application/ld+json">
       {"@context":"https://schema.org","@type":"Product","name":"Caldo de pollo Knorr Suiza 3.5 kg",
        "brand":{"@type":"Brand","name":"TSMXSUPERMARKET"},"category":"Nuevo"}
-    </script></head><body><h1>Caldo de pollo Knorr Suiza 3.5 kg</h1></body></html>\`;
+    </script></head><body><h1>Caldo de pollo Knorr Suiza 3.5 kg</h1></body></html>`;
   const result = extractData(html, new URL("https://tsmxsupermarket.com/products/caldo-knorr"));
 
   expect(result.fields.brand).toBe("");
