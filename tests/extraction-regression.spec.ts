@@ -123,7 +123,7 @@ test("rejects catalog sort and filter controls as a visible product brand", () =
 });
 
 test("extracts an explicit product brand before Shopify condition and package metadata labels", () => {
-  const html = \`<!doctype html>
+  const html = `<!doctype html>
     <html><head><script type="application/ld+json">
       {"@context":"https://schema.org","@type":"Product",
        "name":"Caldo De Pollo Knorr Suiza 3.5 Kg Ts",
@@ -141,7 +141,7 @@ test("extracts an explicit product brand before Shopify condition and package me
         <p>Ancho del paquete del seller: 23 cm</p>
         <p>SKU: Sam's</p>
       </section>
-    </body></html>\`;
+    </body></html>`;
   const result = extractData(html, new URL("https://tsmxsupermarket.com/products/caldo-de-pollo-knorr"));
 
   expect(result.fields.brand).toBe("KNORR SUIZA");
