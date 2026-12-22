@@ -124,6 +124,25 @@ END;
 $test$;
 
 -- Product extraction: 20,000 pending URLs across one hot store and 720 other stores.
+-- This is a deliberate over-capacity historical fixture used to benchmark claim
+-- fairness on an already-populated queue. Temporarily suspend only the row
+-- counter trigger while loading the synthetic rows, then reconcile the counter
+-- to the seeded count before re-enabling it. The production cap remains active
+-- for every normal insert/requeue path and the TRUNCATE reset trigger stays on.
+DO $disable_backlog_row_trigger$
+BEGIN
+  IF EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_trigger
+    WHERE tgrelid = 'public.product_extraction_queue'::regclass
+      AND tgname = 'product_extraction_queue_backlog_state_row_trg'
+      AND NOT tgisinternal
+  ) THEN
+    EXECUTE 'ALTER TABLE public.product_extraction_queue DISABLE TRIGGER product_extraction_queue_backlog_state_row_trg';
+  END IF;
+END;
+$disable_backlog_row_trigger$;
+
 TRUNCATE public.product_extraction_queue;
 TRUNCATE private.product_extraction_domain_claim_activity;
 
@@ -144,6 +163,21 @@ SELECT
   now() - interval '2 days' + n * interval '1 millisecond',
   now() - interval '2 days' + n * interval '1 millisecond'
 FROM generate_series(1, 20000) n;
+
+-- Keep the private test counter accurate for this intentionally over-capacity
+-- fixture. Claiming pending -> processing is an active-neutral transition.
+DO $reconcile_backlog_fixture$
+BEGIN
+  IF to_regclass('private.product_extraction_queue_backlog_state') IS NOT NULL THEN
+    UPDATE private.product_extraction_queue_backlog_state
+    SET active_count = 20000,
+        updated_at = clock_timestamp()
+    WHERE singleton;
+
+    EXECUTE 'ALTER TABLE public.product_extraction_queue ENABLE TRIGGER product_extraction_queue_backlog_state_row_trg';
+  END IF;
+END;
+$reconcile_backlog_fixture$;
 
 ANALYZE public.product_extraction_queue;
 

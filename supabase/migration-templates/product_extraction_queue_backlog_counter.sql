@@ -55,10 +55,29 @@ BEGIN
           ELSE active_count
         END,
         updated_at = pg_catalog.clock_timestamp()
-    WHERE singleton;
+    WHERE singleton
+      -- This is the final global guard for every writer, including direct
+      -- enqueues that do not use admit_site_product_candidates(). The
+      -- singleton UPDATE serializes concurrent status transitions/inserts;
+      -- PostgreSQL rechecks this predicate after waiting for the row lock.
+      AND (
+        NOT initialized
+        OR delta <= 0
+        OR active_count + delta <= hard_limit
+      );
 
     IF NOT FOUND THEN
-      RAISE EXCEPTION 'product extraction queue backlog counter is not initialized';
+      IF EXISTS (
+        SELECT 1
+        FROM private.product_extraction_queue_backlog_state
+        WHERE singleton
+      ) THEN
+        RAISE EXCEPTION USING
+          ERRCODE = 'P0001',
+          MESSAGE = 'active product extraction queue hard limit (10000) exceeded';
+      END IF;
+
+      RAISE EXCEPTION 'product extraction queue backlog counter is missing';
     END IF;
   END IF;
 
