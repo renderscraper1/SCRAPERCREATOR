@@ -1,4 +1,6 @@
 -- Replace per-claim full-queue domain aggregation with a compact activity ledger.
+CREATE SCHEMA IF NOT EXISTS private AUTHORIZATION postgres;
+GRANT USAGE ON SCHEMA private TO service_role;
 -- Each claim updates one row per selected domain in the same transaction.
 -- Unseen domains sort first; previously claimed domains rotate by last_claimed_at.
 
