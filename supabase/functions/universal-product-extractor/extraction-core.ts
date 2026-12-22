@@ -347,6 +347,33 @@ function productNameMatchesContext(productName: string, context: string): boolea
 }
 
 /**
+ * Read an explicit product-name field from the nearest enclosing object.
+ * A broad parent may contain both the current PDP and unrelated recommendations;
+ * a child with its own different name must not inherit the parent's match.
+ */
+function firstExplicitProductName(context: string): string {
+  const match = /(?:^|[,{]\s*)(?:"|')?(?:name|title|productName|product_name|displayName|display_name)(?:"|')?\s*:\s*(?:"([^"]*)"|'([^']*)')/i.exec(context);
+  return cleanText(match?.[1] ?? match?.[2] ?? "");
+}
+
+/**
+ * Inspect enclosing objects from nearest to farthest. The first object with
+ * an explicit name owns the GTIN decision. Unnamed variant wrappers may inherit
+ * the nearest parent object's explicit product name.
+ */
+function scriptIdentifierMatchesCurrentProduct(
+  productName: string,
+  contexts: string[],
+): boolean {
+  for (const context of contexts) {
+    const explicitName = firstExplicitProductName(context);
+    if (!explicitName) continue;
+    return productNameMatchesContext(productName, explicitName);
+  }
+  return false;
+}
+
+/**
  * Script variables are accepted only when the identifier lives inside an
  * object that also names the page's current product. A checksum alone is not
  * enough: catalog widgets and recommendations can contain valid GTINs for
@@ -367,7 +394,7 @@ function findScopedScriptIdentifier(
       const value = isIsbn ? validIsbn(match[2]) : validGtin(match[2]);
       if (!value) continue;
       const contexts = enclosingObjectContexts(chunk, match.index);
-      if (contexts.some((context) => productNameMatchesContext(productName, context))) {
+      if (scriptIdentifierMatchesCurrentProduct(productName, contexts)) {
         return { value, isIsbn };
       }
     }
@@ -800,16 +827,16 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
       .replace(/<style\b[\s\S]*?<\/style\s*>/gi, " ")
       .replace(/<[^>]+>/g, " ");
     const labelledIsbn = /\bISBN(?:[-\s]?(?:10|13))?\s*[:#]?\s*([0-9Xx][0-9Xx\s-]{8,16}[0-9Xx])/i.exec(decodeEntities(visibleIsbnRegion));
-    const visible = html.replace(/<script\b[\s\S]*?<\/script\s*>/gi, " ")
-      .replace(/<style\b[\s\S]*?<\/style\s*>/gi, " ")
-      .replace(/<[^>]+>/g, " ");
-    const visibleTextValue = decodeEntities(visible);
     const isbn = validIsbn(labelledIsbn?.[1]);
     if (isbn) {
       fields.ean = isbn;
       evidence.ean = { method: "visible_labelled_isbn", confidence: 0.94 };
     } else {
-      const labelled = /(?:EAN(?:[-\s]?(?:8|12|13|14))?|GTIN(?:[-\s]?(?:8|12|13|14))?|c[oó]digo\s+de\s+barras|barcode)\D{0,45}(\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/i.exec(visibleTextValue);
+      // Visible identifiers must come from the bounded product region around
+      // the current H1, never from recommendations, footer text or the whole page.
+      const labelled = /(?:EAN(?:[-\s]?(?:8|12|13|14))?|GTIN(?:[-\s]?(?:8|12|13|14))?|c[oó]digo\s+de\s+barras|barcode)\D{0,45}(\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/i.exec(
+        productHeadingForIsbn >= 0 ? decodeEntities(visibleIsbnRegion) : ""
+      );
       const ean = validGtin(labelled?.[1]);
       if (ean) {
         fields.ean = ean;
