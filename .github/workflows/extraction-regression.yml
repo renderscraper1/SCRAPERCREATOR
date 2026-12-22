@@ -96,6 +96,20 @@ jobs:
           fi
           cp supabase/migration-templates/domain_aware_product_extraction_claim.sql "$migration_file"
           echo "Generated product extraction migration through Supabase CLI: $migration_file"
+      - name: Generate the site product candidate admission performance migration with the Supabase CLI
+        shell: bash
+        run: |
+          migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_site_product_candidate_admission_performance.sql' -print -quit)"
+          if [[ -z "$migration_file" ]]; then
+            supabase migration new site_product_candidate_admission_performance
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_site_product_candidate_admission_performance.sql' -print -quit)"
+          fi
+          if [[ -z "$migration_file" ]]; then
+            echo "Supabase CLI did not create the expected candidate admission migration" >&2
+            exit 1
+          fi
+          cp supabase/migration-templates/site_product_candidate_admission_performance.sql "$migration_file"
+          echo "Generated candidate admission migration through Supabase CLI: $migration_file"
       - name: Generate the product URL fallback name repair migration with the Supabase CLI
         shell: bash
         run: |
@@ -122,6 +136,10 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
         run: bash scripts/test-product-extraction-claim.sh
+      - name: Test indexed, non-blocking product candidate admission on isolated PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
+        run: bash scripts/test-site-product-candidate-admission.sh
       - name: Test historical URL fallback name repair on isolated PostgreSQL
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test

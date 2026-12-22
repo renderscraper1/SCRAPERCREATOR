@@ -262,3 +262,12 @@ The product extractor distinguishes three empty-body outcomes: no readable respo
 ## Full-response fetch deadlines
 
 The extractor and catalog-discovery request timers remain active until the complete response body is consumed, not just until response headers arrive. Body-stream aborts are recorded as `fetch_timeout`; other stream failures become `fetch_body_failed`; `page_too_large` remains distinct. The existing byte limits, per-request timeout values and queue retry rules are unchanged.
+
+
+## Product-candidate admission performance
+
+Discovered product candidates are admitted to `product_extraction_queue` under the active-backlog high-water mark. The admission RPC uses a transaction advisory lock with a bounded try-lock loop (at most 500 ms): the three scheduled workers normally serialize their short admission batches and each retain their existing throughput. If a pathological holder persists, a contending worker returns without waiting until PostgREST's statement timeout and can continue claiming work already in the extraction queue.
+
+The pending-product candidate scan is backed by a partial `(first_seen_at, id)` index. Category-page context is looked up only after the small candidate batch has been locked, using a `(domain, page_url) INCLUDE (category_id)` index. The validated source-page category remains higher priority than the unique catalog-membership resolver. Candidates outside the batch, promotional candidates, and ambiguous category matches remain unchanged.
+
+The isolated PostgreSQL regression suite checks category precedence, resolver fallback, the active-backlog limit, service-role-only execution, non-blocking lock contention, and a 170,000-candidate / 48,538-category-page workload. The scale test verifies the actual selection and lookup indexes and requires the five-row admission to complete within three seconds.
