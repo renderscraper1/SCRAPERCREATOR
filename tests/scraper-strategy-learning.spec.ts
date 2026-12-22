@@ -389,3 +389,31 @@ test("the benchmark uses product holdout for domain strategies and domain holdou
   expect(benchmark.evaluations.some((item) => item.scope === "domain")).toBe(true);
   expect(benchmark.evaluations.some((item) => item.scope === "platform" || item.scope === "global")).toBe(false);
 });
+test("held-out evaluation rejects a valid strategy that does not improve on the legacy baseline", () => {
+  const training = Array.from({ length: 40 }, (_, index) =>
+    makeRecord(index, "shop-a.example", {
+      structuredValid: true,
+      structuredCorroborated: true,
+      legacyValid: true,
+    })
+  );
+  const holdout = Array.from({ length: 12 }, (_, index) =>
+    makeRecord(index + 100, "shop-a.example", {
+      structuredValid: true,
+      structuredCorroborated: true,
+      legacyValid: true,
+    })
+  );
+
+  const evaluations = evaluateStrategyLearningHoldout(training, holdout, { scopes: ["domain"] });
+  const strategy = evaluations.find((item) =>
+    item.scope === "domain" &&
+    item.strategy_id === "brand:json_ld_or_embedded_product"
+  );
+
+  expect(strategy?.holdout_corroborated_valid_page_rate).toBe(1);
+  expect(strategy?.baseline_legacy_selected_valid_page_rate).toBe(1);
+  expect(strategy?.corroborated_improvement_over_legacy).toBe(0);
+  expect(strategy?.recommendation).toBe("holdout_rejected");
+  expect(strategy?.recommendation_reasons).toContain("holdout_did_not_improve_over_legacy");
+});
