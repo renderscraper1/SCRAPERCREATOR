@@ -153,6 +153,76 @@ test("extracts an explicit product brand before Shopify condition and package me
   ]));
 });
 
+test("records cross-domain strategy trials without changing the legacy extraction winner", () => {
+  const html = \`<!doctype html>
+    <html><head><script type="application/ld+json">
+      {"@context":"https://schema.org","@type":"Product",
+       "name":"Caldo De Pollo Knorr Suiza 3.5 Kg Ts",
+       "brand":{"@type":"Brand","name":"TSMXSUPERMARKET"},
+       "category":"Nuevo"}
+    </script></head><body>
+      <h1>Caldo De Pollo Knorr Suiza 3.5 Kg Ts</h1>
+      <section class="product-details">
+        <p>Marca: KNORR SUIZA</p>
+        <p>Condición del ítem: Nuevo</p>
+        <p>Formato de venta: Unidad</p>
+      </section>
+    </body></html>\`;
+  const result = extractData(html, new URL("https://tsmxsupermarket.com/products/caldo-de-pollo-knorr"));
+  const trials = result.evidence._strategy_trials;
+  const brandStructured = trials.trials.find((item:any) =>
+    item.strategy_id === "brand:json_ld_or_embedded_product");
+  const brandVisible = trials.trials.find((item:any) =>
+    item.strategy_id === "brand:visible_labelled_brand");
+  const categoryStructured = trials.trials.find((item:any) =>
+    item.strategy_id === "category:json_ld_or_embedded_product");
+
+  expect(result.fields.brand).toBe("KNORR SUIZA");
+  expect(trials.mode).toBe("shadow");
+  expect(trials.selection_changed).toBe(false);
+  expect(trials.strategy_count).toBeGreaterThan(10);
+  expect(brandStructured).toMatchObject({attempted:true,candidate_found:true,valid_candidate_count:0,selected:false});
+  expect(brandStructured.candidate_values[0]).toMatchObject({
+    value:"TSMXSUPERMARKET",valid:false,reason:"placeholder_or_retailer_brand",
+  });
+  expect(brandVisible).toMatchObject({attempted:true,candidate_found:true,valid_candidate_count:1,selected:true});
+  expect(brandVisible.candidate_values[0]).toMatchObject({
+    value:"KNORR SUIZA",valid:true,selected:true,
+  });
+  expect(categoryStructured.candidate_values[0]).toMatchObject({
+    value:"Nuevo",valid:false,reason:"navigation_or_campaign_taxonomy",
+  });
+});
+
+test("records visible labelled ISBN as a validated cross-domain strategy candidate", () => {
+  const html = \`<!doctype html>
+    <html><body>
+      <main id="main">
+        <div class="product type-product" id="product-30040">
+          <div class="product-main">
+            <div class="product-info summary">
+              <h1 class="product-title">CRIADOR DE GORILAS</h1>
+              <div class="product_meta">
+                <span class="sku_wrapper">ISBN: <span class="sku">9789876132558</span></span>
+                <span class="posted_in">Categoría: <a href="/ficcion/literatura-general/">Literatura general</a></span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+    </body></html>\`;
+  const result = extractData(html, new URL("https://cuspide.com/producto/criador-de-gorilas/"));
+  const isbnTrial = result.evidence._strategy_trials.trials.find((item:any) =>
+    item.strategy_id === "ean:visible_labelled_isbn");
+
+  expect(isbnTrial).toMatchObject({
+    attempted:true,candidate_found:true,valid_candidate_count:1,selected:true,
+  });
+  expect(isbnTrial.candidate_values[0]).toMatchObject({
+    value:"9789876132558",valid:true,selected:true,
+  });
+});
+
 test("keeps a real visible product brand after filtering out catalog controls", () => {
   const html = `<!doctype html>
     <html><body>
