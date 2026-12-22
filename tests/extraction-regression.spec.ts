@@ -122,6 +122,37 @@ test("rejects catalog sort and filter controls as a visible product brand", () =
   expect(result.evidence.brand).toBeUndefined();
 });
 
+test("extracts an explicit product brand before Shopify condition and package metadata labels", () => {
+  const html = \`<!doctype html>
+    <html><head><script type="application/ld+json">
+      {"@context":"https://schema.org","@type":"Product",
+       "name":"Caldo De Pollo Knorr Suiza 3.5 Kg Ts",
+       "brand":{"@type":"Brand","name":"TSMXSUPERMARKET"},
+       "category":"Nuevo"}
+    </script></head><body>
+      <h1>Caldo De Pollo Knorr Suiza 3.5 Kg Ts</h1>
+      <section class="product-details">
+        <p>Marca: KNORR SUIZA</p>
+        <p>Condición del ítem: Nuevo</p>
+        <p>Formato de venta: Unidad</p>
+        <p>Altura del paquete del seller: 34 cm</p>
+        <p>Largo del paquete del seller: 13 cm</p>
+        <p>Peso del paquete del seller: 2504 g</p>
+        <p>Ancho del paquete del seller: 23 cm</p>
+        <p>SKU: Sam's</p>
+      </section>
+    </body></html>\`;
+  const result = extractData(html, new URL("https://tsmxsupermarket.com/products/caldo-de-pollo-knorr"));
+
+  expect(result.fields.brand).toBe("KNORR SUIZA");
+  expect(result.evidence.brand).toMatchObject({method:"visible_labelled_brand",confidence:0.88});
+  expect(result.fields.category).toBe("");
+  expect(result.evidence._quality.rejected_candidates).toEqual(expect.arrayContaining([
+    expect.objectContaining({field:"brand",value:"TSMXSUPERMARKET",reason:"retailer_or_placeholder_brand"}),
+    expect.objectContaining({field:"category",value:"Nuevo",reason:"navigation_or_campaign_category"}),
+  ]));
+});
+
 test("keeps a real visible product brand after filtering out catalog controls", () => {
   const html = `<!doctype html>
     <html><body>
