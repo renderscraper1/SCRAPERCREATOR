@@ -649,6 +649,49 @@ export function splitCategory(value: string): { category: string; subcategory: s
   return { category: parts[0] || "", subcategory: "" };
 }
 
+
+function normalizedQualityLabel(value: unknown): string {
+  return cleanText(value).normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .toLocaleLowerCase("es-AR").replace(/[’'"]/g, "")
+    .replace(/[^a-z0-9]+/g, " ").trim().replace(/\s+/g, " ");
+}
+
+const REJECTED_CATEGORY_LABELS = new Set([
+  "home", "inicio", "principal", "portada", "productos", "producto", "products", "product",
+  "product detail", "detalle de producto", "ficha de producto", "catalogo", "catalog",
+  "collections", "collection", "all", "todos", "todo", "all products", "nuevo", "new",
+  "novedades", "new arrivals", "ofertas", "oferta", "promociones", "promocion",
+  "descuentos", "descuento", "sale", "sales", "clearance", "black friday", "cyber monday",
+  "navidad", "navidena", "navideno", "christmas", "holiday", "holidays", "halloween",
+  "temporada", "sin categoria", "uncategorized", "default", "default category",
+  "categorias", "categories", "marcas", "brands",
+]);
+
+/** Reject navigation, campaign and placeholder labels before they become product taxonomy. */
+export function isUsableProductCategory(value: unknown): boolean {
+  const label = normalizedQualityLabel(value);
+  if (label.length < 2 || label.length > 120) return false;
+  if (REJECTED_CATEGORY_LABELS.has(label)) return false;
+  if (/\b(?:oferta|ofertas|promocion|promociones|descuento|descuentos|clearance|black friday|cyber monday)\b/.test(label)) return false;
+  if (/^(?:navidad|navidena|navideno|christmas|holiday|holidays|halloween)(?: \d{4})?$/.test(label)) return false;
+  return true;
+}
+
+/** Reject placeholders and obvious retailer identity values masquerading as product brands. */
+export function isUsableProductBrand(value: unknown, baseUrl?: URL): boolean {
+  const label = normalizedQualityLabel(value);
+  if (label.length < 2 || label.length > 80) return false;
+  if (new Set(["sin marca", "no brand", "unknown", "desconocido", "generic", "generico", "default", "n a", "na", "marca", "brand"]).has(label)) return false;
+  if (/^(?:filtrar por|filter by|ordenar por|sort by)\b/.test(label)) return false;
+  if (baseUrl) {
+    const hostRoot = normalizedQualityLabel(baseUrl.hostname.split(".")[0]).replace(/ /g, "");
+    const brandRoot = label.replace(/ /g, "");
+    const retailerMarker = /(?:supermercado|supermarket|market|retail|store|shop|tienda|distribuidora|mayorista|farmacia|libreria|online|outlet|bazar)$/i;
+    if (brandRoot === hostRoot && retailerMarker.test(brandRoot)) return false;
+  }
+  return true;
+}
+
 export function detectPlatform(html: string, headers: Headers, profilePlatform?: string): string {
   const source = html.slice(0, 1_500_000).toLowerCase();
   const server = (headers.get("server") || "").toLowerCase();
@@ -706,6 +749,13 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
     image_url: "", price: null, currency: "",
   };
   const evidence: Dict = {};
+  const qualityRejections: Array<{field:string;value:string;method:string;reason:string}> = [];
+  const rejectQuality = (field:string, value:unknown, reason:string) => {
+    const cleanValue = cleanText(value);
+    if (!cleanValue) return;
+    qualityRejections.push({field,value:cleanValue.slice(0,120),
+      method:String(evidence[field]?.method||"unknown"),reason});
+  };
   for (const product of products) {
     const mapped = fromProductObject(product);
     for (const key of ["ean","name","brand","category","image_url","price","currency"]) {
@@ -724,6 +774,20 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
       if (split.subcategory && evidence.category && !evidence.subcategory) {
         evidence.subcategory = { ...evidence.category };
       }
+    }
+  }
+
+  // Structured data is useful, but category and brand values still need semantic checks.
+  if (fields.brand && !isUsableProductBrand(fields.brand, baseUrl)) {
+    rejectQuality("brand",fields.brand,"retailer_or_placeholder_brand");
+    fields.brand = "";
+    delete evidence.brand;
+  }
+  for (const key of ["category","subcategory"]) {
+    if (fields[key] && !isUsableProductCategory(fields[key])) {
+      rejectQuality(key,fields[key],"navigation_or_campaign_category");
+      fields[key] = "";
+      delete evidence[key];
     }
   }
 
@@ -760,23 +824,30 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
   }
   if (!fields.brand) {
     const brand = itemprops.brand || meta["product:brand"] || meta["brand"];
-    if (brand) {
+    if (brand && isUsableProductBrand(brand, baseUrl)) {
       fields.brand = cleanText(brand);
       evidence.brand = { method: "product_meta_or_microdata", confidence: 0.83 };
     } else {
+      if (brand) rejectQuality("brand",brand,"retailer_or_placeholder_brand");
       const publisher = itemprops.publisher || itemprops.imprint || meta["book:publisher"];
-      if (publisher) {
+      if (publisher && isUsableProductBrand(publisher, baseUrl)) {
         fields.brand = cleanText(publisher);
         evidence.brand = { method: "microdata_publisher", confidence: 0.84 };
-      }
+      } else if (publisher) rejectQuality("brand",publisher,"retailer_or_placeholder_brand");
     }
   }
   if (!fields.category && itemprops.category) {
     const split = splitCategory(cleanText(itemprops.category));
-    fields.category = split.category;
-    if (split.subcategory && !fields.subcategory) fields.subcategory = split.subcategory;
-    evidence.category = { method: "product_itemprop_category", confidence: 0.84 };
-    if (split.subcategory) evidence.subcategory = { method: "product_itemprop_category", confidence: 0.82 };
+    if (isUsableProductCategory(split.category)) {
+      fields.category = split.category;
+      evidence.category = { method: "product_itemprop_category", confidence: 0.84 };
+    } else rejectQuality("category",split.category,"navigation_or_campaign_category");
+    if (split.subcategory && !fields.subcategory) {
+      if (isUsableProductCategory(split.subcategory)) {
+        fields.subcategory = split.subcategory;
+        evidence.subcategory = { method: "product_itemprop_category", confidence: 0.82 };
+      } else rejectQuality("subcategory",split.subcategory,"navigation_or_campaign_category");
+    }
   }
   if (!fields.image_url) {
     const image = itemprops.image || meta["og:image"] || meta["twitter:image"];
@@ -862,12 +933,18 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
     const paths = breadcrumbPath(allJson, baseUrl, fields.name || "");
     if (paths.length >= 2) {
       if (!fields.category) {
-        fields.category = paths.at(-2) || "";
-        evidence.category = { method: "schema_breadcrumbs", confidence: 0.88 };
+        const candidate = paths.at(-2) || "";
+        if (isUsableProductCategory(candidate)) {
+          fields.category = candidate;
+          evidence.category = { method: "schema_breadcrumbs", confidence: 0.88 };
+        } else rejectQuality("category",candidate,"navigation_or_campaign_category");
       }
       if (!fields.subcategory) {
-        fields.subcategory = paths.at(-1) || "";
-        evidence.subcategory = { method: "schema_breadcrumbs", confidence: 0.88 };
+        const candidate = paths.at(-1) || "";
+        if (isUsableProductCategory(candidate)) {
+          fields.subcategory = candidate;
+          evidence.subcategory = { method: "schema_breadcrumbs", confidence: 0.88 };
+        } else rejectQuality("subcategory",candidate,"navigation_or_campaign_category");
       }
     }
   }
@@ -875,12 +952,18 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
     const htmlPaths = htmlBreadcrumbPath(html, baseUrl, fields.name || "");
     if (htmlPaths.length >= 2) {
       if (!fields.category) {
-        fields.category = htmlPaths.at(-2) || "";
-        evidence.category = { method: "html_breadcrumbs", confidence: 0.86 };
+        const candidate = htmlPaths.at(-2) || "";
+        if (isUsableProductCategory(candidate)) {
+          fields.category = candidate;
+          evidence.category = { method: "html_breadcrumbs", confidence: 0.86 };
+        } else rejectQuality("category",candidate,"navigation_or_campaign_category");
       }
       if (!fields.subcategory) {
-        fields.subcategory = htmlPaths.at(-1) || "";
-        evidence.subcategory = { method: "html_breadcrumbs", confidence: 0.86 };
+        const candidate = htmlPaths.at(-1) || "";
+        if (isUsableProductCategory(candidate)) {
+          fields.subcategory = candidate;
+          evidence.subcategory = { method: "html_breadcrumbs", confidence: 0.86 };
+        } else rejectQuality("subcategory",candidate,"navigation_or_campaign_category");
       }
     }
   }
@@ -888,10 +971,14 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
     const crumbText = meta["product:category"] || meta["article:section"] || meta["og:section"] || "";
     if (crumbText) {
       const split = splitCategory(crumbText);
-      if (!fields.category) fields.category = split.category;
-      if (!fields.subcategory) fields.subcategory = split.subcategory;
-      evidence.category = evidence.category || { method: "category_meta", confidence: 0.72 };
-      if (fields.subcategory) evidence.subcategory = { method: "category_meta", confidence: 0.72 };
+      if (!fields.category && isUsableProductCategory(split.category)) {
+        fields.category = split.category;
+        evidence.category = { method: "category_meta", confidence: 0.72 };
+      } else if (!fields.category && split.category) rejectQuality("category",split.category,"navigation_or_campaign_category");
+      if (!fields.subcategory && isUsableProductCategory(split.subcategory)) {
+        fields.subcategory = split.subcategory;
+        evidence.subcategory = { method: "category_meta", confidence: 0.72 };
+      } else if (!fields.subcategory && split.subcategory) rejectQuality("subcategory",split.subcategory,"navigation_or_campaign_category");
     }
   }
 
@@ -989,7 +1076,7 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
       // accept a value that contains adjacent catalog controls as a brand.
       const containsFacetControls = /\b(?:familia|departamento|ordenar|filtrar)\s*:/i.test(candidate);
       const isSortDirectionOnly = /^(?:A|Z)\s*[–—-]\s*(?:Z|A)$/i.test(candidate);
-      if (candidate && candidate.length <= 80 && !containsFacetControls && !isSortDirectionOnly &&
+      if (candidate && isUsableProductBrand(candidate, baseUrl) && candidate.length <= 80 && !containsFacetControls && !isSortDirectionOnly &&
           !/^(?:no disponible|sin marca|ver m[aá]s)$/i.test(candidate)) {
         fields.brand = candidate;
         evidence.brand = { method: "visible_labelled_brand", confidence: 0.88 };
@@ -999,7 +1086,7 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
       const visiblePublisher = /(?:^|\s)(?:editorial|publisher|publishing house|imprint)\s*[:#]\s*(.{1,80}?)(?=\s+(?:(?:isbn(?:[-\s]?(?:10|13))?|categor[ií]a|category|subcategor[ií]a|subcategory|fecha(?:\s+de\s+publicaci[oó]n)?|autor|author|especificaciones|specifications|sinopsis|descripci[oó]n|description)\b)|$)/i.exec(productMetadataText);
       const publisherLink = /(?:editorial|publisher|publishing house|imprint)\s*[:#]\s*(?:<\/?(?:span|strong|b)\b[^>]*>\s*)*<a\b[^>]*>([\s\S]{1,200}?)<\/a>/i.exec(productMetadataWindow);
       const candidate = cleanText(publisherLink?.[1] || visiblePublisher?.[1]).replace(/[,:;|]+$/g, "").trim();
-      if (candidate && candidate.length <= 80 && !/^(?:no disponible|sin editorial|ver m[aá]s|filtrar por editorial)$/i.test(candidate)) {
+      if (candidate && isUsableProductBrand(candidate, baseUrl) && candidate.length <= 80 && !/^(?:no disponible|sin editorial|ver m[aá]s|filtrar por editorial)$/i.test(candidate)) {
         fields.brand = candidate;
         evidence.brand = { method: "visible_labelled_publisher", confidence: 0.86 };
       }
@@ -1008,17 +1095,26 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
       const visibleCategory = /(?:^|\s)(?:categor[ií]a|category)\s*[:#]\s*(.{2,120}?)(?=\s+(?:(?:subcategor[ií]a|subcategory|editorial|publisher|isbn(?:[-\s]?(?:10|13))?|autor|author|fecha(?:\s+de\s+publicaci[oó]n)?|especificaciones|specifications|descripci[oó]n|description)\b)|$)/i.exec(productMetadataText);
       if (visibleCategory) {
         const split = splitCategory(cleanText(visibleCategory[1]));
-        fields.category = split.category;
-        if (!fields.subcategory && split.subcategory) fields.subcategory = split.subcategory;
-        evidence.category = { method: "visible_labelled_category", confidence: 0.88 };
-        if (split.subcategory) evidence.subcategory = { method: "visible_labelled_category", confidence: 0.86 };
+        if (isUsableProductCategory(split.category)) {
+          fields.category = split.category;
+          evidence.category = { method: "visible_labelled_category", confidence: 0.88 };
+        } else rejectQuality("category",split.category,"navigation_or_campaign_category");
+        if (!fields.subcategory && split.subcategory) {
+          if (isUsableProductCategory(split.subcategory)) {
+            fields.subcategory = split.subcategory;
+            evidence.subcategory = { method: "visible_labelled_category", confidence: 0.86 };
+          } else rejectQuality("subcategory",split.subcategory,"navigation_or_campaign_category");
+        }
       }
     }
     if (!fields.subcategory) {
       const visibleSubcategory = /(?:^|\s)(?:subcategor[ií]a|subcategory)\s*[:#]\s*(.{2,100}?)(?=\s+(?:(?:editorial|publisher|isbn(?:[-\s]?(?:10|13))?|categor[ií]a|category|fecha(?:\s+de\s+publicaci[oó]n)?|autor|author|especificaciones|descripci[oó]n|description)\b|(?:libros?|books?)\s*\/)|$)/i.exec(productMetadataText);
       if (visibleSubcategory) {
-        fields.subcategory = cleanText(visibleSubcategory[1]).replace(/[,:;|]+$/g, "").trim();
-        evidence.subcategory = { method: "visible_labelled_subcategory", confidence: 0.86 };
+        const candidate = cleanText(visibleSubcategory[1]).replace(/[,:;|]+$/g, "").trim();
+        if (isUsableProductCategory(candidate)) {
+          fields.subcategory = candidate;
+          evidence.subcategory = { method: "visible_labelled_subcategory", confidence: 0.86 };
+        } else rejectQuality("subcategory",candidate,"navigation_or_campaign_category");
       }
     }
   }
@@ -1054,6 +1150,12 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
   const productPriceMarkers = (html.match(/(?:itemprop=["']price["']|product:price:amount|our_price_display|data-price-amount|price_amount|final_price)/gi) || []).length;
   const hasH1 = /<h1\b/i.test(html);
   const hasHtmlTitle = /<title\b/i.test(html);
+  if (qualityRejections.length) {
+    evidence._quality = {
+      rejected_candidates: qualityRejections.slice(0,20),
+      rejected_candidate_count: qualityRejections.length,
+    };
+  }
   return {
     fields,
     evidence,
@@ -1073,6 +1175,7 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
       product_region_has_price_markup: productHasPriceMarkup,
       product_region_has_out_of_stock: outOfStock,
       product_region_has_quote_request: quoteRequired,
+      quality_rejected_candidate_count: qualityRejections.length,
     },
   };
 }
