@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
-import { deriveUrlFallbackData, extractData, parsePriceValue, splitCategory, validGtin, validIsbn, validateUrl } from "../supabase/functions/universal-product-extractor/extraction-core.ts";
+import { deriveUrlFallbackData, extractData, isUsableProductBrand, isUsableProductCategory, parsePriceValue, splitCategory, validGtin, validIsbn, validateUrl } from "../supabase/functions/universal-product-extractor/extraction-core.ts";
 import { isRobotsPathAllowed, parseRobotsText } from "../supabase/functions/_shared/robots-policy.ts";
 import { getBrandFacetKeys, isProductDetailUrl } from "../supabase/functions/_shared/catalog-classification.ts";
 import { emptyResponseErrorCode, fetchBodyReadErrorCode, isEmptyResponseErrorCode, readLimitedResponseBody } from "../supabase/functions/_shared/fetch-diagnostics.ts";
@@ -49,6 +49,42 @@ test("splits common category hierarchy separators into the final two levels", ()
     .toEqual({ category: "Cocina", subcategory: "Almacenamiento" });
   expect(splitCategory("Electrónica"))
     .toEqual({ category: "Electrónica", subcategory: "" });
+});
+
+
+test("rejects promotional, seasonal and navigation labels as product categories", () => {
+  for (const value of ["Nuevo", "Collections", "All", "Ofertas de Navidad", "Black Friday", "Home"]) {
+    expect(isUsableProductCategory(value), value).toBe(false);
+  }
+  expect(isUsableProductCategory("Almacén")).toBe(true);
+  expect(isUsableProductCategory("Cuidado personal")).toBe(true);
+  expect(isUsableProductCategory("Decoración navideña")).toBe(true);
+});
+
+test("rejects a retailer identity masquerading as brand without rejecting ordinary product brands", () => {
+  const store = new URL("https://tsmxsupermarket.com/products/caldo-knorr");
+  expect(isUsableProductBrand("TSMXSUPERMARKET", store)).toBe(false);
+  expect(isUsableProductBrand("Dove", store)).toBe(true);
+  expect(isUsableProductBrand("Sin marca", store)).toBe(false);
+});
+
+test("records rejected structured brand and category values instead of treating them as product data", () => {
+  const html = \`<!doctype html>
+    <html><head><script type="application/ld+json">
+      {"@context":"https://schema.org","@type":"Product","name":"Caldo de pollo Knorr Suiza 3.5 kg",
+       "brand":{"@type":"Brand","name":"TSMXSUPERMARKET"},"category":"Nuevo"}
+    </script></head><body><h1>Caldo de pollo Knorr Suiza 3.5 kg</h1></body></html>\`;
+  const result = extractData(html, new URL("https://tsmxsupermarket.com/products/caldo-knorr"));
+
+  expect(result.fields.brand).toBe("");
+  expect(result.fields.category).toBe("");
+  expect(result.evidence.brand).toBeUndefined();
+  expect(result.evidence.category).toBeUndefined();
+  expect(result.evidence._quality.rejected_candidates).toEqual(expect.arrayContaining([
+    expect.objectContaining({field:"brand",value:"TSMXSUPERMARKET",reason:"retailer_or_placeholder_brand"}),
+    expect.objectContaining({field:"category",value:"Nuevo",reason:"navigation_or_campaign_category"}),
+  ]));
+  expect(result.platformHints.quality_rejected_candidate_count).toBe(2);
 });
 
 test("preserves subcategory provenance when Schema.org Product.category contains a pipe-separated path", () => {
