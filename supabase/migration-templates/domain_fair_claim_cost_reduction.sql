@@ -1,3 +1,6 @@
+SET lock_timeout = '1500ms';
+SET statement_timeout = '15s';
+
 -- Replace per-claim full-queue domain aggregation with a compact activity ledger.
 CREATE SCHEMA IF NOT EXISTS private AUTHORIZATION postgres;
 GRANT USAGE ON SCHEMA private TO service_role;
@@ -230,3 +233,6 @@ REVOKE ALL ON FUNCTION public.claim_site_category_pages(integer) FROM PUBLIC, an
 GRANT EXECUTE ON FUNCTION public.claim_site_category_pages(integer) TO service_role;
 REVOKE ALL ON FUNCTION public.claim_product_extraction_jobs(integer) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.claim_product_extraction_jobs(integer) TO service_role;
+
+RESET lock_timeout;
+RESET statement_timeout;
