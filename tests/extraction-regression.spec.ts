@@ -179,6 +179,7 @@ test("records cross-domain strategy trials without changing the legacy extractio
 
   expect(result.fields.brand).toBe("KNORR SUIZA");
   expect(trials.mode).toBe("shadow");
+  expect(result.evidence._strategy_shadow).toMatchObject({sampled:true,sample_rate:0.25,selection_changed:false});
   expect(trials.selection_changed).toBe(false);
   expect(trials.strategy_count).toBeGreaterThan(10);
   expect(brandStructured).toMatchObject({attempted:true,candidate_found:true,valid_candidate_count:0,selected:false});
@@ -212,6 +213,7 @@ test("records visible labelled ISBN as a validated cross-domain strategy candida
       </main>
     </body></html>`;
   const result = extractData(html, new URL("https://cuspide.com/producto/criador-de-gorilas/"));
+  expect(result.evidence._strategy_shadow.sampled).toBe(true);
   const isbnTrial = result.evidence._strategy_trials.trials.find((item:any) =>
     item.strategy_id === "ean:visible_labelled_isbn");
 
