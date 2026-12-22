@@ -1,7 +1,8 @@
 -- Fast, non-blocking admission of discovered product candidates.
 -- The global advisory lock still protects the 10k active-queue high-water mark,
--- but contending workers now skip admission instead of waiting for a statement
--- timeout. Candidate selection is index-backed and category resolution happens
+-- but contending workers wait for at most 500 ms for the current small batch.
+-- If that bounded wait expires they skip admission instead of reaching the
+-- database statement timeout. Candidate selection is index-backed and category resolution happens
 -- only after the small candidate batch has been claimed.
 
 CREATE INDEX IF NOT EXISTS site_crawl_candidates_product_pending_admission_idx
@@ -26,13 +27,27 @@ DECLARE
   active_backlog integer := 0;
   capacity integer := 0;
   admitted integer := 0;
+  lock_attempt integer;
+  lock_acquired boolean := false;
 BEGIN
-  -- Only one worker calculates capacity and admits candidates at a time.
-  -- Other workers must not queue behind the global lock: they can still claim
-  -- and extract URLs that are already in product_extraction_queue.
-  IF NOT pg_try_advisory_xact_lock(
-    hashtextextended('site_product_candidate_admission', 0)
-  ) THEN
+  -- Preserve all three workers' normal admission throughput while bounding
+  -- contention. With the indexed batch query this lock is normally held only
+  -- briefly; a pathological holder cannot make peers wait until statement
+  -- timeout. Twenty 25 ms polls give each worker at most 500 ms to acquire it.
+  FOR lock_attempt IN 1..20 LOOP
+    IF pg_try_advisory_xact_lock(
+      hashtextextended('site_product_candidate_admission', 0)
+    ) THEN
+      lock_acquired := true;
+      EXIT;
+    END IF;
+
+    IF lock_attempt < 20 THEN
+      PERFORM pg_sleep(0.025);
+    END IF;
+  END LOOP;
+
+  IF NOT lock_acquired THEN
     RETURN 0;
   END IF;
 
@@ -146,7 +161,7 @@ END;
 $function$;
 
 COMMENT ON FUNCTION public.admit_site_product_candidates(integer, integer) IS
-  'Non-blocking, bounded product-candidate admission. Uses a partial ordered candidate index, resolves category context only for the selected batch, preserves source-page category precedence, and enforces the active extraction backlog high-water mark. A contending worker returns zero immediately and may continue claiming already-admitted work.';
+  'Bounded-wait product-candidate admission. Uses a partial ordered candidate index, resolves category context only for the selected batch, preserves source-page category precedence, and enforces the active extraction backlog high-water mark. A contending worker polls for at most 500 ms, then returns zero and may continue claiming already-admitted work.';
 
 REVOKE ALL ON FUNCTION public.admit_site_product_candidates(integer, integer)
   FROM PUBLIC, anon, authenticated;
