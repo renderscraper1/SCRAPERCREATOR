@@ -9,7 +9,8 @@ CREATE TABLE IF NOT EXISTS private.product_extraction_queue_backlog_state (
   singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
   active_count bigint NOT NULL DEFAULT 0 CHECK (active_count >= 0),
   hard_limit integer NOT NULL DEFAULT 10000 CHECK (hard_limit = 10000),
-  initialized_at timestamptz NOT NULL DEFAULT now(),
+  initialized boolean NOT NULL DEFAULT false,
+  initialized_at timestamptz,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
@@ -17,32 +18,14 @@ ALTER TABLE private.product_extraction_queue_backlog_state ENABLE ROW LEVEL SECU
 REVOKE ALL ON TABLE private.product_extraction_queue_backlog_state
   FROM PUBLIC, anon, authenticated, service_role;
 
--- The table lock makes the one-time seed exact: no queue INSERT/UPDATE/DELETE
--- can commit between the count and trigger installation. Fail quickly rather
--- than holding queue writers if the database is still under IO pressure.
-LOCK TABLE public.product_extraction_queue IN SHARE ROW EXCLUSIVE MODE;
-
-DROP TRIGGER IF EXISTS product_extraction_queue_backlog_state_row_trg
-  ON public.product_extraction_queue;
-DROP TRIGGER IF EXISTS product_extraction_queue_backlog_state_truncate_trg
-  ON public.product_extraction_queue;
-
+-- Keep the state row available before installing triggers. During the brief bootstrap
+-- phase triggers serialize on this row but leave active_count untouched; the
+-- following reconciliation seeds the exact count and flips initialized=true.
 INSERT INTO private.product_extraction_queue_backlog_state (
-  singleton, active_count, hard_limit, initialized_at, updated_at
+  singleton, active_count, hard_limit, initialized, initialized_at, updated_at
 )
-SELECT
-  true,
-  count(*)::bigint,
-  10000,
-  clock_timestamp(),
-  clock_timestamp()
-FROM public.product_extraction_queue
-WHERE status IN ('pending', 'processing')
-ON CONFLICT (singleton) DO UPDATE
-SET active_count = excluded.active_count,
-    hard_limit = 10000,
-    initialized_at = excluded.initialized_at,
-    updated_at = excluded.updated_at;
+VALUES (true, 0, 10000, false, null, clock_timestamp())
+ON CONFLICT (singleton) DO NOTHING;
 
 CREATE OR REPLACE FUNCTION private.maintain_product_extraction_queue_backlog_state()
 RETURNS trigger
@@ -67,7 +50,10 @@ BEGIN
   delta := new_active - old_active;
   IF delta <> 0 THEN
     UPDATE private.product_extraction_queue_backlog_state
-    SET active_count = active_count + delta,
+    SET active_count = CASE
+          WHEN initialized THEN active_count + delta
+          ELSE active_count
+        END,
         updated_at = pg_catalog.clock_timestamp()
     WHERE singleton;
 
@@ -105,17 +91,67 @@ REVOKE ALL ON FUNCTION private.maintain_product_extraction_queue_backlog_state()
 REVOKE ALL ON FUNCTION private.reset_product_extraction_queue_backlog_state()
   FROM PUBLIC, anon, authenticated, service_role;
 
-CREATE TRIGGER product_extraction_queue_backlog_state_row_trg
-AFTER INSERT OR UPDATE OF status OR DELETE
-ON public.product_extraction_queue
-FOR EACH ROW
-EXECUTE FUNCTION private.maintain_product_extraction_queue_backlog_state();
+DO $triggers$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_trigger
+    WHERE tgrelid = 'public.product_extraction_queue'::regclass
+      AND tgname = 'product_extraction_queue_backlog_state_row_trg'
+      AND NOT tgisinternal
+  ) THEN
+    EXECUTE 'CREATE TRIGGER product_extraction_queue_backlog_state_row_trg
+      AFTER INSERT OR UPDATE OF status OR DELETE
+      ON public.product_extraction_queue
+      FOR EACH ROW
+      EXECUTE FUNCTION private.maintain_product_extraction_queue_backlog_state()';
+  END IF;
 
-CREATE TRIGGER product_extraction_queue_backlog_state_truncate_trg
-AFTER TRUNCATE
-ON public.product_extraction_queue
-FOR EACH STATEMENT
-EXECUTE FUNCTION private.reset_product_extraction_queue_backlog_state();
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_trigger
+    WHERE tgrelid = 'public.product_extraction_queue'::regclass
+      AND tgname = 'product_extraction_queue_backlog_state_truncate_trg'
+      AND NOT tgisinternal
+  ) THEN
+    EXECUTE 'CREATE TRIGGER product_extraction_queue_backlog_state_truncate_trg
+      AFTER TRUNCATE
+      ON public.product_extraction_queue
+      FOR EACH STATEMENT
+      EXECUTE FUNCTION private.reset_product_extraction_queue_backlog_state()';
+  END IF;
+END;
+$triggers$;
+
+-- Serialize the exact one-time reconciliation against all active-status changes.
+-- The row trigger updates (or waits on) this same singleton row. If it commits
+-- before this lock, the count sees its queue change; if it starts after the lock,
+-- it waits and applies its delta after initialized=true is committed.
+DO $initialize$
+DECLARE
+  exact_active_count bigint;
+BEGIN
+  PERFORM 1
+  FROM private.product_extraction_queue_backlog_state
+  WHERE singleton
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'product extraction queue backlog state row is missing';
+  END IF;
+
+  SELECT count(*)::bigint
+  INTO exact_active_count
+  FROM public.product_extraction_queue
+  WHERE status IN ('pending', 'processing');
+
+  UPDATE private.product_extraction_queue_backlog_state
+  SET active_count = exact_active_count,
+      hard_limit = 10000,
+      initialized = true,
+      initialized_at = pg_catalog.clock_timestamp(),
+      updated_at = pg_catalog.clock_timestamp()
+  WHERE singleton;
+END;
+$initialize$;
 
 CREATE OR REPLACE FUNCTION public.admit_site_product_candidates(
   p_limit integer DEFAULT 100,
@@ -156,7 +192,8 @@ BEGIN
   SELECT state.active_count, state.hard_limit
   INTO active_backlog, hard_limit
   FROM private.product_extraction_queue_backlog_state AS state
-  WHERE state.singleton;
+  WHERE state.singleton
+    AND state.initialized;
 
   IF NOT FOUND THEN
     RAISE EXCEPTION 'product extraction queue backlog counter is missing';
@@ -269,7 +306,7 @@ END;
 $function$;
 
 COMMENT ON TABLE private.product_extraction_queue_backlog_state IS
-  'Exact transactional count of pending + processing product extraction jobs; hard_limit remains fixed at 10000.';
+  'Exact transactional count of pending + processing product extraction jobs; hard_limit remains fixed at 10000. initialized=false prevents candidate admission during an incomplete bootstrap.';
 
 COMMENT ON FUNCTION public.admit_site_product_candidates(integer, integer) IS
   'Bounded-wait product-candidate admission. Reads an exact private counter maintained by queue status triggers instead of counting the active queue; preserves the 10,000 hard high-water limit, the caller lower limit, indexed candidate selection, category context and the 500 ms admission lock wait.';
