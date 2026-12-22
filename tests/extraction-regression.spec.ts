@@ -218,7 +218,7 @@ test("extracts ISBN and publisher from Schema.org Book JSON-LD", () => {
 });
 
 test("extracts Cúspide-style WooCommerce ISBN from product_meta", () => {
-  const html = \`<!doctype html>
+  const html = `<!doctype html>
     <html><body>
       <main id="main">
         <div class="product type-product" id="product-30040">
@@ -235,7 +235,7 @@ test("extracts Cúspide-style WooCommerce ISBN from product_meta", () => {
           </div>
         </div>
       </main>
-    </body></html>\`;
+    </body></html>`;
   const result = extractData(html, new URL("https://cuspide.com/producto/criador-de-gorilas/"));
 
   expect(result.fields.ean).toBe("9789876132558");
