@@ -233,6 +233,53 @@ test("selects the GTIN whose containing product object matches the current page"
   expect(result.evidence.ean).toMatchObject({method:"script_variable",confidence:0.90});
 });
 
+test("does not accept an unrelated nested recommendation GTIN via a matching parent wrapper",()=>{
+  const html=`<!doctype html><html><body>
+    <h1>Aguantadora Yerba Mate 500 g</h1>
+    <script id="product-config">
+      window.pageData = {
+        name: "Aguantadora Yerba Mate 500 g",
+        recommendations: [
+          { name: "Jabón Dove Original 90 g", ean: "7791293046877" }
+        ]
+      };
+    </script>
+  </body></html>`;
+  const result=extractData(html,new URL("https://fixture.example/producto/aguantadora-yerba-mate-500g"));
+  expect(result.fields.ean).toBe("");
+  expect(result.evidence.ean).toBeUndefined();
+});
+
+test("allows a nameless nested variant to inherit its immediate product object's name",()=>{
+  const html=`<!doctype html><html><body>
+    <h1>Aguantadora Yerba Mate 500 g</h1>
+    <script id="product-config">
+      window.product = {
+        name: "Aguantadora Yerba Mate 500 g",
+        variants: [{ sku: "YM-500", ean: "7790326001302" }]
+      };
+    </script>
+  </body></html>`;
+  const result=extractData(html,new URL("https://fixture.example/producto/aguantadora-yerba-mate-500g"));
+  expect(result.fields.ean).toBe("7790326001302");
+  expect(result.evidence.ean).toMatchObject({method:"script_variable",confidence:0.90});
+});
+
+test("ignores a visible labelled EAN outside the bounded current-product region",()=>{
+  const unrelatedPageContent = "related catalog content ".repeat(1900);
+  const html=`<!doctype html><html><body>
+    <h1>Producto actual para el hogar</h1>
+    <div>${unrelatedPageContent}</div>
+    <section class="recommended-products">
+      <h2>Productos relacionados</h2>
+      <p>EAN: 7791293046877</p>
+    </section>
+  </body></html>`;
+  const result=extractData(html,new URL("https://fixture.example/producto/producto-actual-hogar"));
+  expect(result.fields.ean).toBe("");
+  expect(result.evidence.ean).toBeUndefined();
+});
+
 test("keeps HTML data-attribute GTIN provenance distinct from script and visible text", async ({page})=>{
   const html=await loadFixture(page,"product-data-gtin-attribute.html");
   const result=extractData(html,new URL("https://fixture.example/producto/dove-original-90g"));
