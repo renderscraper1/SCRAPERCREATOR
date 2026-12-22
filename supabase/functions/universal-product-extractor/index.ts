@@ -7,6 +7,7 @@ import {
   deriveUrlFallbackData, firstValue, firstStructuredValue, walk, productType,
   parseScripts, fromProductObject, extractMeta, extractItemprops, breadcrumbPath,
   splitCategory, detectPlatform, extractData, visibleText, confidenceScore,
+  isUsableProductBrand, isUsableProductCategory,
 } from "./extraction-core.ts";
 
 // Universal Product Extractor — Supabase Edge Function
@@ -254,6 +255,10 @@ async function geminiFallback(url: string, fields: Dict, pageExcerpt: string): P
       if (key === "ean") {
         const valid = validGtin(value);
         if (valid && pageExcerpt.includes(valid)) enriched.ean = valid;
+      } else if (key === "brand") {
+        if (value && isUsableProductBrand(value, new URL(url))) enriched.brand = value;
+      } else if (key === "category" || key === "subcategory") {
+        if (value && isUsableProductCategory(value)) enriched[key] = value;
       } else if (value) enriched[key] = value;
     }
     return { used: true, error: null, model, input_tokens: inputTokens, output_tokens: outputTokens, fields: enriched };
@@ -432,7 +437,7 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
       category_url: String(catalogContext.category_url || ""),
       source: pathSource,
     };
-    if (!fields.category && categoryFromPath) {
+    if (!fields.category && isUsableProductCategory(categoryFromPath)) {
       fields.category = categoryFromPath;
       evidence.category = {
         method: path.length >= 2 ? pathMethod : "discovered_catalog_category",
@@ -444,7 +449,8 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
       .replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
     const existingCategoryMatchesPath = path.length >= 2 && fields.category &&
       normalizeLabel(fields.category) === normalizeLabel(path[path.length - 2]);
-    if (!fields.subcategory && subcategoryFromPath && (!fields.category || existingCategoryMatchesPath)) {
+    if (!fields.subcategory && isUsableProductCategory(subcategoryFromPath) &&
+        (!fields.category || existingCategoryMatchesPath)) {
       fields.subcategory = subcategoryFromPath;
       evidence.subcategory = {
         method: pathMethod,
