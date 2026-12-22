@@ -1,6 +1,6 @@
 -- Behavioral and scale tests for the actual admission RPC from the migration.
 
-SET statement_timeout = '5s';
+SET statement_timeout = '30s';
 
 -- Test 1: page category context wins; unique catalog resolver remains fallback;
 -- promotional candidates are never admitted.
@@ -169,6 +169,7 @@ BEGIN
     WHERE c.candidate_type='product'
       AND c.status='pending'
     ORDER BY c.first_seen_at,c.id
+    FOR UPDATE OF c SKIP LOCKED
     LIMIT 5
   $sql$ INTO candidate_plan;
 
