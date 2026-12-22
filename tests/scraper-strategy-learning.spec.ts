@@ -1,6 +1,8 @@
 import { expect, test } from "@playwright/test";
 import {
   aggregateStrategyLearningOutcomes,
+  evaluateStrategyLearningBenchmark,
+  evaluateStrategyLearningHoldout,
   splitStrategyLearningRecords,
   type StrategyLearningRecord,
 } from "../supabase/functions/_shared/strategy-learning.ts";
@@ -14,10 +16,12 @@ function makeRecord(
     structuredCorroborated?: boolean;
     updatedAt?: string;
     url?: string;
+    legacyValid?: boolean;
   } = {},
 ): StrategyLearningRecord {
   const structuredValid = options.structuredValid ?? true;
   const structuredCorroborated = options.structuredCorroborated ?? true;
+  const legacyValid = options.legacyValid ?? true;
   const brand = structuredValid ? "Marca Ejemplo" : "Navegación";
   return {
     id: domain + "-" + index,
@@ -61,14 +65,14 @@ function makeRecord(
             attempted: true,
             candidate_found: true,
             candidate_count: 1,
-            valid_candidate_count: 1,
+            valid_candidate_count: legacyValid ? 1 : 0,
             selected: true,
             candidate_values: [{
               value: "Marca Ejemplo",
-              valid: true,
+              valid: legacyValid,
               selected: true,
               corroborated: true,
-              reason: null,
+              reason: legacyValid ? null : "invalid_legacy_baseline",
             }],
           },
         ],
@@ -274,4 +278,114 @@ test("rejects holdout settings that could produce an unrepresentative or unstabl
   expect(() => splitStrategyLearningRecords([], { holdoutRate: 0.01 })).toThrow("holdout_rate_out_of_range");
   expect(() => splitStrategyLearningRecords([], { holdoutRate: 0.8 })).toThrow("holdout_rate_out_of_range");
   expect(() => splitStrategyLearningRecords([], { groupBy: "random" as "product" })).toThrow("unsupported_holdout_grouping");
+});
+test("held-out evaluation requires independent quality and improvement over the legacy method", () => {
+  const training = Array.from({ length: 40 }, (_, index) =>
+    makeRecord(index, "shop-a.example", {
+      structuredValid: true,
+      structuredCorroborated: true,
+      legacyValid: false,
+    })
+  );
+  const holdout = Array.from({ length: 12 }, (_, index) =>
+    makeRecord(index + 100, "shop-a.example", {
+      structuredValid: true,
+      structuredCorroborated: true,
+      legacyValid: false,
+    })
+  );
+
+  const evaluations = evaluateStrategyLearningHoldout(training, holdout, { scopes: ["domain"] });
+  const strategy = evaluations.find((item) =>
+    item.scope === "domain" &&
+    item.strategy_id === "brand:json_ld_or_embedded_product"
+  );
+
+  expect(strategy).toMatchObject({
+    training_attempts: 40,
+    holdout_attempts: 12,
+    holdout_valid_candidate_page_rate: 1,
+    holdout_corroborated_valid_page_rate: 1,
+    baseline_legacy_selected_valid_page_rate: 0,
+    corroborated_improvement_over_legacy: 1,
+    recommendation: "holdout_supported",
+    recommendation_reasons: ["holdout_quality_and_legacy_improvement_passed"],
+  });
+});
+
+test("held-out evaluation rejects a candidate whose corroboration collapses on unseen products", () => {
+  const training = Array.from({ length: 40 }, (_, index) =>
+    makeRecord(index, "shop-a.example", {
+      structuredValid: true,
+      structuredCorroborated: true,
+      legacyValid: false,
+    })
+  );
+  const holdout = Array.from({ length: 12 }, (_, index) =>
+    makeRecord(index + 100, "shop-a.example", {
+      structuredValid: true,
+      structuredCorroborated: false,
+      legacyValid: false,
+    })
+  );
+
+  const evaluations = evaluateStrategyLearningHoldout(training, holdout, { scopes: ["domain"] });
+  const strategy = evaluations.find((item) =>
+    item.scope === "domain" &&
+    item.strategy_id === "brand:json_ld_or_embedded_product"
+  );
+
+  expect(strategy?.recommendation).toBe("holdout_rejected");
+  expect(strategy?.recommendation_reasons).toContain("holdout_corroborated_valid_rate_below_threshold");
+  expect(strategy?.recommendation_reasons).toContain("holdout_wilson_lower_bound_below_threshold");
+});
+
+test("held-out evaluation never rejects a strategy when the holdout sample is too small", () => {
+  const training = Array.from({ length: 40 }, (_, index) =>
+    makeRecord(index, "shop-a.example", {
+      structuredValid: true,
+      structuredCorroborated: true,
+      legacyValid: false,
+    })
+  );
+  const holdout = Array.from({ length: 5 }, (_, index) =>
+    makeRecord(index + 100, "shop-a.example", {
+      structuredValid: false,
+      structuredCorroborated: false,
+      legacyValid: false,
+    })
+  );
+
+  const evaluations = evaluateStrategyLearningHoldout(training, holdout, { scopes: ["domain"] });
+  const strategy = evaluations.find((item) =>
+    item.scope === "domain" &&
+    item.strategy_id === "brand:json_ld_or_embedded_product"
+  );
+
+  expect(strategy?.recommendation).toBe("insufficient_holdout_evidence");
+  expect(strategy?.recommendation_reasons).toContain("minimum_holdout_attempts_not_met");
+});
+
+test("the benchmark uses product holdout for domain strategies and domain holdout for cross-domain strategies", () => {
+  const rows = Array.from({ length: 60 }, (_, index) =>
+    makeRecord(index, "shop-a.example", {
+      structuredValid: true,
+      structuredCorroborated: true,
+      legacyValid: false,
+    })
+  );
+
+  const benchmark = evaluateStrategyLearningBenchmark(rows, {
+    holdoutRate: 0.2,
+    seed: "benchmark-split-regression",
+  });
+
+  expect(benchmark).toMatchObject({
+    version: 1,
+    input_record_count: 60,
+    domain_product_split: { group_by: "product", holdout_rate: 0.2 },
+    cross_domain_split: { group_by: "domain", holdout_rate: 0.2 },
+  });
+  expect(benchmark.evaluations.some((item) => item.scope === "domain")).toBe(true);
+  expect(benchmark.evaluations.some((item) => item.scope === "platform" || item.scope === "global")).toBe(false);
 });
