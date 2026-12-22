@@ -151,6 +151,34 @@ BEGIN
   IF EXISTS (SELECT 1 FROM public.product_extraction_queue WHERE url='https://overflow-bypass.example/product/1') THEN
     RAISE EXCEPTION 'rejected direct insert must not leave an extraction queue row';
   END IF;
+
+  -- Moving a terminal row back into the active set is also a +1 transition
+  -- and must use the same hard-cap guard.
+  INSERT INTO public.product_extraction_queue(url,status,attempts,max_attempts)
+  VALUES ('https://overflow-requeue.example/product/1','failed',5,5);
+
+  rejected := false;
+  BEGIN
+    UPDATE public.product_extraction_queue
+    SET status='pending'
+    WHERE url='https://overflow-requeue.example/product/1';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    GET STACKED DIAGNOSTICS error_message = MESSAGE_TEXT;
+    IF error_message <> 'active product extraction queue hard limit (10000) exceeded' THEN
+      RAISE;
+    END IF;
+    rejected := true;
+  END;
+
+  IF NOT rejected THEN
+    RAISE EXCEPTION 'terminal-to-active status update bypassed the global hard limit';
+  END IF;
+  IF (SELECT status FROM public.product_extraction_queue WHERE url='https://overflow-requeue.example/product/1') <> 'failed' THEN
+    RAISE EXCEPTION 'rejected terminal-to-active update must leave row failed';
+  END IF;
+  IF (SELECT active_count FROM private.product_extraction_queue_backlog_state WHERE singleton) <> 10000 THEN
+    RAISE EXCEPTION 'rejected requeue must leave counter exactly at 10000';
+  END IF;
 END;
 $test$;
 SQL
