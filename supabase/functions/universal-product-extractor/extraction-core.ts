@@ -1158,6 +1158,21 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
       rejected_candidate_count: qualityRejections.length,
     };
   }
+  // Hash-based 25% sample keeps the cross-domain strategy lab representative
+  // while bounding CPU overhead on the production extractor.
+  const strategyShadowHash = [...baseUrl.toString()].reduce(
+    (hash, character) => (Math.imul(hash ^ character.charCodeAt(0), 16777619) >>> 0),
+    2166136261,
+  );
+  const strategyShadowSampled = strategyShadowHash % 4 === 3;
+  evidence._strategy_shadow = {
+    version: 1,
+    mode: "shadow",
+    sampled: strategyShadowSampled,
+    sample_rate: 0.25,
+    selection_changed: false,
+  };
+  if (strategyShadowSampled) {
   // Shadow strategy lab: execute the same reusable source families independently
   // of the legacy winner, so the engine learns which methods discover valid fields
   // across domains. This telemetry never changes the selected extraction result.
@@ -1378,6 +1393,7 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
     corroborated_candidate_count:strategyTrials.reduce((sum,item)=>sum+item.candidate_values.filter(value=>value.corroborated).length,0),
     trials:strategyTrials,
   };
+  }
 
   return {
     fields,
@@ -1399,6 +1415,9 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
       product_region_has_out_of_stock: outOfStock,
       product_region_has_quote_request: quoteRequired,
       quality_rejected_candidate_count: qualityRejections.length,
+      strategy_shadow_sampled: strategyShadowSampled,
+      strategy_trial_count: Number(evidence._strategy_trials?.strategy_count || 0),
+      strategy_candidate_count: Number(evidence._strategy_trials?.candidate_count || 0),
     },
   };
 }
