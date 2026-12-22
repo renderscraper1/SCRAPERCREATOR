@@ -154,7 +154,7 @@ test("extracts an explicit product brand before Shopify condition and package me
 });
 
 test("records cross-domain strategy trials without changing the legacy extraction winner", () => {
-  const html = \`<!doctype html>
+  const html = `<!doctype html>
     <html><head><script type="application/ld+json">
       {"@context":"https://schema.org","@type":"Product",
        "name":"Caldo De Pollo Knorr Suiza 3.5 Kg Ts",
@@ -167,7 +167,7 @@ test("records cross-domain strategy trials without changing the legacy extractio
         <p>Condición del ítem: Nuevo</p>
         <p>Formato de venta: Unidad</p>
       </section>
-    </body></html>\`;
+    </body></html>`;
   const result = extractData(html, new URL("https://tsmxsupermarket.com/products/caldo-de-pollo-knorr"));
   const trials = result.evidence._strategy_trials;
   const brandStructured = trials.trials.find((item:any) =>
@@ -195,7 +195,7 @@ test("records cross-domain strategy trials without changing the legacy extractio
 });
 
 test("records visible labelled ISBN as a validated cross-domain strategy candidate", () => {
-  const html = \`<!doctype html>
+  const html = `<!doctype html>
     <html><body>
       <main id="main">
         <div class="product type-product" id="product-30040">
@@ -210,7 +210,7 @@ test("records visible labelled ISBN as a validated cross-domain strategy candida
           </div>
         </div>
       </main>
-    </body></html>\`;
+    </body></html>`;
   const result = extractData(html, new URL("https://cuspide.com/producto/criador-de-gorilas/"));
   const isbnTrial = result.evidence._strategy_trials.trials.find((item:any) =>
     item.strategy_id === "ean:visible_labelled_isbn");
