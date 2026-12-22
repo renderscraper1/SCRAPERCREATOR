@@ -13,9 +13,13 @@ BEGIN
 END;
 $roles$;
 
+CREATE SCHEMA IF NOT EXISTS private AUTHORIZATION postgres;
 DROP TABLE IF EXISTS public.site_crawl_candidates CASCADE;
 DROP TABLE IF EXISTS public.site_category_pages CASCADE;
 DROP TABLE IF EXISTS public.product_extraction_queue CASCADE;
+DROP TABLE IF EXISTS private.product_extraction_queue_backlog_state CASCADE;
+DROP FUNCTION IF EXISTS private.maintain_product_extraction_queue_backlog_state();
+DROP FUNCTION IF EXISTS private.reset_product_extraction_queue_backlog_state();
 DROP FUNCTION IF EXISTS public.admit_site_product_candidates(integer, integer);
 DROP FUNCTION IF EXISTS public.resolve_site_product_category_id(text, text);
 
