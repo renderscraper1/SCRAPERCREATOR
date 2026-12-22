@@ -655,3 +655,267 @@ export function splitStrategyLearningRecords<T extends StrategyLearningRecord>(
     holdout_group_count: holdoutGroupCount,
   };
 }
+export type StrategyHoldoutEvaluationRecommendation =
+  | "insufficient_holdout_evidence"
+  | "holdout_rejected"
+  | "holdout_supported";
+
+export interface StrategyHoldoutEvaluationOptions extends StrategyLearningOptions {
+  /** Minimum absolute improvement over the legacy selected-method validity rate. */
+  minImprovementOverLegacy?: number;
+  /** Optional per-scope overrides for the independent holdout sample size. */
+  minHoldoutAttempts?: Partial<Record<StrategyLearningScope, number>>;
+  /** Optional per-scope overrides for independent holdout domain diversity. */
+  minHoldoutDistinctDomains?: Partial<Record<StrategyLearningScope, number>>;
+  /** Limit the evaluator to selected scopes when composing multiple splits. */
+  scopes?: StrategyLearningScope[];
+}
+
+export interface StrategyHoldoutEvaluation {
+  scope: StrategyLearningScope;
+  scope_key: string;
+  domain?: string;
+  platform?: string;
+  field: string;
+  strategy_id: string;
+  training_attempts: number;
+  training_sampled_products: number;
+  holdout_attempts: number;
+  holdout_sampled_products: number;
+  holdout_distinct_domains: number;
+  holdout_valid_candidate_pages: number;
+  holdout_corroborated_valid_pages: number;
+  holdout_valid_candidate_page_rate: number;
+  holdout_corroborated_valid_page_rate: number;
+  holdout_corroborated_valid_wilson_lower_95: number;
+  baseline_legacy_selected_valid_page_rate: number;
+  corroborated_improvement_over_legacy: number;
+  recommendation: StrategyHoldoutEvaluationRecommendation;
+  recommendation_reasons: string[];
+  thresholds_used: StrategyLearningThresholds;
+  min_holdout_attempts_used: number;
+  min_holdout_distinct_domains_used: number;
+  min_improvement_over_legacy_used: number;
+}
+
+/**
+ * Evaluate only strategies that passed the training-data support gates.
+ *
+ * The caller must provide disjoint training and holdout records. For domain
+ * profiles, split by product so the same domain exists on both sides. For
+ * platform/global profiles, split by domain so the holdout contains unseen
+ * stores. Corroboration is an evidence-quality proxy, not labelled ground
+ * truth, so "holdout_supported" remains advisory and never changes precedence.
+ */
+export function evaluateStrategyLearningHoldout(
+  trainingRecords: StrategyLearningRecord[],
+  holdoutRecords: StrategyLearningRecord[],
+  options: StrategyHoldoutEvaluationOptions = {},
+): StrategyHoldoutEvaluation[] {
+  const minImprovement = options.minImprovementOverLegacy ?? 0.02;
+  if (!Number.isFinite(minImprovement) || minImprovement < 0 || minImprovement > 1) {
+    throw new Error("invalid_min_improvement_over_legacy");
+  }
+
+  const training = aggregateStrategyLearningOutcomes(trainingRecords, options);
+  const holdout = aggregateStrategyLearningOutcomes(holdoutRecords, options);
+  const allowedScopes = options.scopes ? new Set(options.scopes) : null;
+  const evaluations: StrategyHoldoutEvaluation[] = [];
+
+  for (const candidate of training.groups) {
+    if (candidate.recommendation !== "candidate_for_holdout") continue;
+    if (allowedScopes && !allowedScopes.has(candidate.scope)) continue;
+
+    const heldOut = holdout.groups.find((item) =>
+      item.scope === candidate.scope &&
+      item.scope_key === candidate.scope_key &&
+      item.field === candidate.field &&
+      item.strategy_id === candidate.strategy_id
+    );
+
+    const holdoutAttempts = heldOut?.attempts ?? 0;
+    const holdoutProducts = heldOut?.sampled_products ?? 0;
+    const holdoutDomains = heldOut?.distinct_domains ?? 0;
+    const validPageRate = heldOut?.valid_candidate_page_rate ?? 0;
+    const corroboratedPageRate = heldOut?.corroborated_valid_page_rate ?? 0;
+    const wilsonLower = heldOut?.corroborated_valid_wilson_lower_95 ?? 0;
+    const legacySelectedValidRate = heldOut?.legacy_selected_valid_page_rate ?? 0;
+    const improvement = Math.round((corroboratedPageRate - legacySelectedValidRate) * 10_000) / 10_000;
+
+    const minHoldoutAttempts = options.minHoldoutAttempts?.[candidate.scope] ??
+      Math.max(8, Math.ceil(candidate.thresholds_used.minAttempts * 0.2));
+    const minHoldoutDomains = options.minHoldoutDistinctDomains?.[candidate.scope] ??
+      (candidate.scope === "domain"
+        ? 1
+        : Math.max(2, Math.ceil(candidate.thresholds_used.minDistinctDomains * 0.5)));
+
+    if (!Number.isInteger(minHoldoutAttempts) || minHoldoutAttempts < 1) {
+      throw new Error("invalid_min_holdout_attempts");
+    }
+    if (!Number.isInteger(minHoldoutDomains) || minHoldoutDomains < 1) {
+      throw new Error("invalid_min_holdout_distinct_domains");
+    }
+
+    const supportReasons: string[] = [];
+    const qualityReasons: string[] = [];
+    if (holdoutAttempts < minHoldoutAttempts) {
+      supportReasons.push("minimum_holdout_attempts_not_met");
+    }
+    if (holdoutDomains < minHoldoutDomains) {
+      supportReasons.push("minimum_holdout_domain_diversity_not_met");
+    }
+
+    if (validPageRate < candidate.thresholds_used.minValidCandidatePageRate) {
+      qualityReasons.push("holdout_valid_candidate_rate_below_threshold");
+    }
+    if (corroboratedPageRate < candidate.thresholds_used.minCorroboratedValidPageRate) {
+      qualityReasons.push("holdout_corroborated_valid_rate_below_threshold");
+    }
+    if (wilsonLower < candidate.thresholds_used.minWilsonLowerBound) {
+      qualityReasons.push("holdout_wilson_lower_bound_below_threshold");
+    }
+    if (improvement < minImprovement) {
+      qualityReasons.push("holdout_did_not_improve_over_legacy");
+    }
+
+    let recommendation: StrategyHoldoutEvaluationRecommendation;
+    let reasons: string[];
+    if (supportReasons.length) {
+      recommendation = "insufficient_holdout_evidence";
+      reasons = [...supportReasons, ...qualityReasons];
+    } else if (qualityReasons.length) {
+      recommendation = "holdout_rejected";
+      reasons = qualityReasons;
+    } else {
+      recommendation = "holdout_supported";
+      reasons = ["holdout_quality_and_legacy_improvement_passed"];
+    }
+
+    evaluations.push({
+      scope: candidate.scope,
+      scope_key: candidate.scope_key,
+      ...(candidate.domain ? { domain: candidate.domain } : {}),
+      ...(candidate.platform ? { platform: candidate.platform } : {}),
+      field: candidate.field,
+      strategy_id: candidate.strategy_id,
+      training_attempts: candidate.attempts,
+      training_sampled_products: candidate.sampled_products,
+      holdout_attempts: holdoutAttempts,
+      holdout_sampled_products: holdoutProducts,
+      holdout_distinct_domains: holdoutDomains,
+      holdout_valid_candidate_pages: heldOut?.valid_candidate_pages ?? 0,
+      holdout_corroborated_valid_pages: heldOut?.corroborated_valid_pages ?? 0,
+      holdout_valid_candidate_page_rate: validPageRate,
+      holdout_corroborated_valid_page_rate: corroboratedPageRate,
+      holdout_corroborated_valid_wilson_lower_95: wilsonLower,
+      baseline_legacy_selected_valid_page_rate: legacySelectedValidRate,
+      corroborated_improvement_over_legacy: improvement,
+      recommendation,
+      recommendation_reasons: reasons,
+      thresholds_used: candidate.thresholds_used,
+      min_holdout_attempts_used: minHoldoutAttempts,
+      min_holdout_distinct_domains_used: minHoldoutDomains,
+      min_improvement_over_legacy_used: minImprovement,
+    });
+  }
+
+  const scopeOrder: Record<StrategyLearningScope, number> = { global: 0, platform: 1, domain: 2 };
+  evaluations.sort((a, b) =>
+    scopeOrder[a.scope] - scopeOrder[b.scope] ||
+    a.field.localeCompare(b.field) ||
+    a.scope_key.localeCompare(b.scope_key) ||
+    a.strategy_id.localeCompare(b.strategy_id)
+  );
+  return evaluations;
+}
+
+export interface StrategyLearningBenchmarkOptions extends StrategyHoldoutEvaluationOptions {
+  holdoutRate?: number;
+  seed?: string;
+}
+
+export interface StrategyLearningBenchmarkSummary {
+  version: 1;
+  input_record_count: number;
+  evaluations: StrategyHoldoutEvaluation[];
+  domain_product_split: {
+    group_by: "product";
+    holdout_rate: number;
+    seed: string;
+    train_record_count: number;
+    holdout_record_count: number;
+    unassigned_record_count: number;
+    train_group_count: number;
+    holdout_group_count: number;
+  };
+  cross_domain_split: {
+    group_by: "domain";
+    holdout_rate: number;
+    seed: string;
+    train_record_count: number;
+    holdout_record_count: number;
+    unassigned_record_count: number;
+    train_group_count: number;
+    holdout_group_count: number;
+  };
+}
+
+/**
+ * Run leakage-aware evaluation at the two learning levels:
+ * - domain strategies are tested on different products from the same domain;
+ * - platform/global strategies are tested on domains excluded from training.
+ */
+export function evaluateStrategyLearningBenchmark(
+  records: StrategyLearningRecord[],
+  options: StrategyLearningBenchmarkOptions = {},
+): StrategyLearningBenchmarkSummary {
+  const holdoutRate = options.holdoutRate ?? 0.2;
+  const seed = String(options.seed ?? "scrapercreator-holdout-benchmark-v1");
+  const domainProductSplit = splitStrategyLearningRecords(records, {
+    groupBy: "product",
+    holdoutRate,
+    seed: seed + "|domain-product",
+  });
+  const crossDomainSplit = splitStrategyLearningRecords(records, {
+    groupBy: "domain",
+    holdoutRate,
+    seed: seed + "|cross-domain",
+  });
+
+  const domainEvaluations = evaluateStrategyLearningHoldout(
+    domainProductSplit.train,
+    domainProductSplit.holdout,
+    { ...options, scopes: ["domain"] },
+  );
+  const crossDomainEvaluations = evaluateStrategyLearningHoldout(
+    crossDomainSplit.train,
+    crossDomainSplit.holdout,
+    { ...options, scopes: ["platform", "global"] },
+  );
+
+  return {
+    version: 1,
+    input_record_count: Array.isArray(records) ? records.length : 0,
+    evaluations: [...domainEvaluations, ...crossDomainEvaluations],
+    domain_product_split: {
+      group_by: "product",
+      holdout_rate: domainProductSplit.holdout_rate,
+      seed: domainProductSplit.seed,
+      train_record_count: domainProductSplit.train.length,
+      holdout_record_count: domainProductSplit.holdout.length,
+      unassigned_record_count: domainProductSplit.unassigned.length,
+      train_group_count: domainProductSplit.train_group_count,
+      holdout_group_count: domainProductSplit.holdout_group_count,
+    },
+    cross_domain_split: {
+      group_by: "domain",
+      holdout_rate: crossDomainSplit.holdout_rate,
+      seed: crossDomainSplit.seed,
+      train_record_count: crossDomainSplit.train.length,
+      holdout_record_count: crossDomainSplit.holdout.length,
+      unassigned_record_count: crossDomainSplit.unassigned.length,
+      train_group_count: crossDomainSplit.train_group_count,
+      holdout_group_count: crossDomainSplit.holdout_group_count,
+    },
+  };
+}
