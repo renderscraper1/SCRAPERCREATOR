@@ -248,7 +248,8 @@ INSERT INTO public.product_extraction_queue(
   ('https://other-domain.example/product/ready','pending',0,4,
    now()-interval '30 minutes',null,null,now()-interval '12 hours',now()-interval '12 hours');
 
-PERFORM public.claim_product_extraction_jobs(2);
+CREATE TEMP TABLE stale_recovery_claim AS
+SELECT * FROM public.claim_product_extraction_jobs(2);
 
 DO $test$
 DECLARE
