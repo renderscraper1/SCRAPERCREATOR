@@ -15,9 +15,50 @@ psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/site-pro
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$MIGRATION_FILE"
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/site-product-candidate-admission.sql"
 
-# Hold the production admission advisory lock in a separate transaction.
-# A second worker must return 0 immediately rather than waiting for the lock
-# until its PostgREST statement timeout (the production incident).
+# Prove that all three scheduled workers can serialize admission at the
+# production-shaped 170k-candidate / 48k-page scale and each get its own batch.
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -q <<'SQL'
+TRUNCATE public.product_extraction_queue;
+UPDATE public.site_crawl_candidates
+SET status='pending'
+WHERE candidate_type='product' AND status='queued';
+SQL
+
+WORKER_OUTPUTS=()
+WORKER_PIDS=()
+for worker in 1 2 3; do
+  output="$(mktemp)"
+  WORKER_OUTPUTS+=("$output")
+  psql "$DATABASE_URL" -X -qAt -v ON_ERROR_STOP=1 \
+    -c "SET statement_timeout='3s'; SELECT public.admit_site_product_candidates(5,10000)" \
+    >"$output" &
+  WORKER_PIDS+=("$!")
+done
+
+for pid in "${WORKER_PIDS[@]}"; do
+  wait "$pid"
+done
+
+TOTAL_ADMITTED="$(awk '{ total += $1 } END { print total+0 }' "${WORKER_OUTPUTS[@]}")"
+if [[ "$TOTAL_ADMITTED" != "15" ]]; then
+  echo "FAIL: three concurrent workers should each admit five candidates; total was $TOTAL_ADMITTED" >&2
+  for output in "${WORKER_OUTPUTS[@]}"; do cat "$output" >&2; done
+  exit 1
+fi
+
+QUEUE_ROWS="$(psql "$DATABASE_URL" -X -qAt -v ON_ERROR_STOP=1 \
+  -c "SELECT count(*) FROM public.product_extraction_queue WHERE status='pending'")"
+QUEUE_DOMAINS="$(psql "$DATABASE_URL" -X -qAt -v ON_ERROR_STOP=1 \
+  -c "SELECT count(DISTINCT split_part(split_part(url,'://',2),'/',1)) FROM public.product_extraction_queue WHERE status='pending'")"
+if [[ "$QUEUE_ROWS" != "15" || "$QUEUE_DOMAINS" != "15" ]]; then
+  echo "FAIL: expected 15 distinct admitted URLs/domains; got $QUEUE_ROWS rows / $QUEUE_DOMAINS domains" >&2
+  exit 1
+fi
+
+for output in "${WORKER_OUTPUTS[@]}"; do rm -f "$output"; done
+
+# Hold the global admission lock for three seconds. A contending worker must
+# give up after its 500 ms bounded wait, not block until statement timeout.
 LOCKER_LOG="$(mktemp)"
 LOCK_READY="$(mktemp)"
 CLAIM_OUTPUT="$(mktemp)"
@@ -48,16 +89,22 @@ if [[ ! -f "$LOCK_READY" ]]; then
   exit 1
 fi
 
+START_MS="$(date +%s%3N)"
 psql "$DATABASE_URL" -X -qAt -v ON_ERROR_STOP=1 \
-  -c "SET statement_timeout='500ms'; SELECT public.admit_site_product_candidates(5,10000)" \
+  -c "SET statement_timeout='1500ms'; SELECT public.admit_site_product_candidates(5,10000)" \
   >"$CLAIM_OUTPUT"
+ELAPSED_MS="$(( $(date +%s%3N) - START_MS ))"
 
 wait "$LOCKER_PID"
 
 if [[ "$(tail -n 1 "$CLAIM_OUTPUT")" != "0" ]]; then
-  echo "FAIL: a contending worker must return 0 without waiting for the global admission lock" >&2
+  echo "FAIL: a worker contending for a long-held admission lock must return 0" >&2
   cat "$CLAIM_OUTPUT" >&2
   exit 1
 fi
+if [[ "$ELAPSED_MS" -gt 1000 ]]; then
+  echo "FAIL: bounded admission-lock wait took $ELAPSED_MS ms; expected <= 1000 ms" >&2
+  exit 1
+fi
 
-echo "non-blocking product-candidate admission lock test passed"
+echo "three-worker candidate admission and bounded lock wait tests passed"
