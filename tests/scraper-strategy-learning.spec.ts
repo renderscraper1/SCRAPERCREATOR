@@ -1,0 +1,277 @@
+import { expect, test } from "@playwright/test";
+import {
+  aggregateStrategyLearningOutcomes,
+  splitStrategyLearningRecords,
+  type StrategyLearningRecord,
+} from "../supabase/functions/_shared/strategy-learning.ts";
+
+function makeRecord(
+  index: number,
+  domain = "shop-a.example",
+  options: {
+    platform?: string;
+    structuredValid?: boolean;
+    structuredCorroborated?: boolean;
+    updatedAt?: string;
+    url?: string;
+  } = {},
+): StrategyLearningRecord {
+  const structuredValid = options.structuredValid ?? true;
+  const structuredCorroborated = options.structuredCorroborated ?? true;
+  const brand = structuredValid ? "Marca Ejemplo" : "Navegación";
+  return {
+    id: domain + "-" + index,
+    url: options.url ?? "https://" + domain + "/producto/" + index,
+    domain,
+    platform: options.platform ?? "shopify",
+    updated_at: options.updatedAt ?? "2026-12-22T05:00:00.000Z",
+    evidence: {
+      _strategy_shadow: {
+        version: 1,
+        sampled: true,
+        sample_rate: 0.25,
+        selection_changed: false,
+      },
+      _strategy_trials: {
+        version: 1,
+        mode: "shadow",
+        selection_changed: false,
+        trials: [
+          {
+            field: "brand",
+            strategy_id: "brand:json_ld_or_embedded_product",
+            strategy_kind: "structured",
+            attempted: true,
+            candidate_found: true,
+            candidate_count: 1,
+            valid_candidate_count: structuredValid ? 1 : 0,
+            selected: false,
+            candidate_values: [{
+              value: brand,
+              valid: structuredValid,
+              selected: false,
+              corroborated: structuredCorroborated,
+              reason: structuredValid ? null : "placeholder_or_retailer_brand",
+            }],
+          },
+          {
+            field: "brand",
+            strategy_id: "brand:visible_labelled_brand",
+            strategy_kind: "visible",
+            attempted: true,
+            candidate_found: true,
+            candidate_count: 1,
+            valid_candidate_count: 1,
+            selected: true,
+            candidate_values: [{
+              value: "Marca Ejemplo",
+              valid: true,
+              selected: true,
+              corroborated: true,
+              reason: null,
+            }],
+          },
+        ],
+      },
+    },
+  };
+}
+
+function getStrategy(
+  summary: ReturnType<typeof aggregateStrategyLearningOutcomes>,
+  scope: "global" | "platform" | "domain",
+  strategyId: string,
+  scopeKey?: string,
+) {
+  const result = summary.groups.find((item) =>
+    item.scope === scope &&
+    item.strategy_id === strategyId &&
+    (scopeKey == null || item.scope_key === scopeKey)
+  );
+  expect(result, "missing strategy summary " + scope + " " + strategyId).toBeTruthy();
+  return result!;
+}
+
+test("aggregates strategy outcomes across scopes and de-duplicates a repeated product URL", () => {
+  const first = makeRecord(1);
+  const newerDuplicate = makeRecord(1, "shop-a.example", {
+    updatedAt: "2026-12-22T06:00:00.000Z",
+    url: first.url,
+    structuredValid: false,
+  });
+  const second = makeRecord(2);
+  const unsampled = { id: "not-sampled", domain: "shop-a.example", evidence: { _strategy_shadow: { sampled: false } } };
+
+  const summary = aggregateStrategyLearningOutcomes([first, second, newerDuplicate, unsampled as StrategyLearningRecord]);
+
+  expect(summary).toMatchObject({
+    version: 1,
+    input_record_count: 4,
+    sampled_record_count: 2,
+    duplicate_record_count: 1,
+    ignored_record_count: 1,
+  });
+  const global = getStrategy(summary, "global", "brand:json_ld_or_embedded_product");
+  const platform = getStrategy(summary, "platform", "brand:json_ld_or_embedded_product", "shopify");
+  const domain = getStrategy(summary, "domain", "brand:json_ld_or_embedded_product", "shop-a.example");
+
+  expect(global).toMatchObject({
+    attempts: 2,
+    sampled_products: 2,
+    distinct_domains: 1,
+    candidate_found_pages: 2,
+    valid_candidate_pages: 1,
+    corroborated_valid_pages: 1,
+    legacy_selected_valid_page_rate: 1,
+    recommendation: "insufficient_evidence",
+  });
+  expect(platform.attempts).toBe(2);
+  expect(domain.attempts).toBe(2);
+  expect(global.candidate_value_valid_rate).toBe(0.5);
+});
+
+test("only promotes well-supported domain evidence to the holdout-evaluation stage", () => {
+  const rows = Array.from({ length: 40 }, (_, index) => makeRecord(index));
+  const summary = aggregateStrategyLearningOutcomes(rows);
+  const strategy = getStrategy(summary, "domain", "brand:json_ld_or_embedded_product", "shop-a.example");
+
+  expect(strategy).toMatchObject({
+    attempts: 40,
+    sampled_products: 40,
+    distinct_domains: 1,
+    candidate_found_pages: 40,
+    valid_candidate_pages: 40,
+    corroborated_valid_pages: 40,
+    recommendation: "candidate_for_holdout",
+    recommendation_reasons: ["support_and_shadow_quality_gates_passed_holdout_still_required"],
+  });
+  expect(strategy.corroborated_valid_wilson_lower_95).toBeGreaterThan(0.85);
+  expect(strategy.legacy_selected_valid_page_rate).toBe(1);
+});
+
+test("platform recommendations require cross-domain evidence and global priors require wider coverage", () => {
+  const rows = [
+    ...Array.from({ length: 40 }, (_, index) => makeRecord(index, "one.example")),
+    ...Array.from({ length: 40 }, (_, index) => makeRecord(index, "two.example")),
+    ...Array.from({ length: 40 }, (_, index) => makeRecord(index, "three.example")),
+  ];
+  const summary = aggregateStrategyLearningOutcomes(rows);
+
+  const platform = getStrategy(summary, "platform", "brand:json_ld_or_embedded_product", "shopify");
+  const global = getStrategy(summary, "global", "brand:json_ld_or_embedded_product");
+
+  expect(platform).toMatchObject({
+    attempts: 120,
+    distinct_domains: 3,
+    recommendation: "candidate_for_holdout",
+  });
+  expect(global).toMatchObject({
+    attempts: 120,
+    distinct_domains: 3,
+    recommendation: "insufficient_evidence",
+  });
+  expect(global.recommendation_reasons).toContain("minimum_attempts_not_met");
+  expect(global.recommendation_reasons).toContain("minimum_domain_diversity_not_met");
+});
+
+test("keeps low-support strategies out of promotion even when every observed candidate is valid", () => {
+  const summary = aggregateStrategyLearningOutcomes(
+    Array.from({ length: 12 }, (_, index) => makeRecord(index)),
+  );
+  const strategy = getStrategy(summary, "domain", "brand:json_ld_or_embedded_product", "shop-a.example");
+
+  expect(strategy.recommendation).toBe("insufficient_evidence");
+  expect(strategy.recommendation_reasons).toContain("minimum_attempts_not_met");
+});
+
+test("rejects sufficiently sampled strategies when corroborated quality remains weak", () => {
+  const rows = Array.from({ length: 40 }, (_, index) => makeRecord(index, "shop-a.example", {
+    structuredValid: index < 10,
+    structuredCorroborated: index < 5,
+  }));
+  const summary = aggregateStrategyLearningOutcomes(rows);
+  const strategy = getStrategy(summary, "domain", "brand:json_ld_or_embedded_product", "shop-a.example");
+
+  expect(strategy).toMatchObject({
+    attempts: 40,
+    candidate_found_pages: 40,
+    valid_candidate_pages: 10,
+    corroborated_valid_pages: 5,
+    recommendation: "not_recommended",
+  });
+  expect(strategy.recommendation_reasons).toContain("corroborated_valid_rate_below_threshold");
+});
+
+test("ignores malformed and non-shadow evidence rather than turning it into strategy support", () => {
+  const malformed = makeRecord(1);
+  malformed.evidence = { _strategy_trials: { mode: "legacy", trials: [] } };
+  const missingTrials = makeRecord(2);
+  missingTrials.evidence = { _strategy_shadow: { sampled: true } };
+
+  const summary = aggregateStrategyLearningOutcomes([malformed, missingTrials]);
+
+  expect(summary.sampled_record_count).toBe(0);
+  expect(summary.ignored_record_count).toBe(2);
+  expect(summary.groups).toEqual([]);
+});
+
+test("product holdout is deterministic and keeps repeated URLs on the same side", () => {
+  const rows = Array.from({ length: 100 }, (_, index) => makeRecord(index));
+  rows.push(makeRecord(0, "shop-a.example", { url: rows[0].url, updatedAt: "2026-12-22T07:00:00.000Z" }));
+
+  const first = splitStrategyLearningRecords(rows, {
+    groupBy: "product",
+    holdoutRate: 0.2,
+    seed: "regression-seed",
+  });
+  const second = splitStrategyLearningRecords(rows, {
+    groupBy: "product",
+    holdoutRate: 0.2,
+    seed: "regression-seed",
+  });
+
+  expect(first.holdout.map((row) => row.url)).toEqual(second.holdout.map((row) => row.url));
+  expect(first.train.map((row) => row.url)).toEqual(second.train.map((row) => row.url));
+  expect(first.assigned_group_count).toBe(100);
+  expect(first.train.length + first.holdout.length).toBe(rows.length);
+  expect(first.train.length).toBeGreaterThan(0);
+  expect(first.holdout.length).toBeGreaterThan(0);
+
+  const duplicateSides = [
+    first.train.some((row) => row.url === rows[0].url),
+    first.holdout.some((row) => row.url === rows[0].url),
+  ].filter(Boolean);
+  expect(duplicateSides).toHaveLength(1);
+  expect(first.train.filter((row) => row.url === rows[0].url).length +
+    first.holdout.filter((row) => row.url === rows[0].url).length).toBe(2);
+});
+
+test("domain holdout keeps every product from one domain together and exposes unassigned rows", () => {
+  const rows = [
+    makeRecord(1, "one.example"),
+    makeRecord(2, "one.example"),
+    makeRecord(1, "two.example"),
+    makeRecord(2, "two.example"),
+    { id: "no-domain" } as StrategyLearningRecord,
+  ];
+  const split = splitStrategyLearningRecords(rows, {
+    groupBy: "domain",
+    holdoutRate: 0.5,
+    seed: "domain-holdout-regression",
+  });
+
+  expect(split.assigned_group_count).toBe(2);
+  expect(split.unassigned).toHaveLength(1);
+  for (const domain of ["one.example", "two.example"]) {
+    const inTrain = split.train.filter((row) => row.domain === domain).length;
+    const inHoldout = split.holdout.filter((row) => row.domain === domain).length;
+    expect(inTrain === 0 || inHoldout === 0).toBe(true);
+    expect(inTrain + inHoldout).toBe(2);
+  }
+});
+
+test("rejects holdout settings that could produce an unrepresentative or unstable split", () => {
+  expect(() => splitStrategyLearningRecords([], { holdoutRate: 0.01 })).toThrow("holdout_rate_out_of_range");
+  expect(() => splitStrategyLearningRecords([], { holdoutRate: 0.8 })).toThrow("holdout_rate_out_of_range");
+  expect(() => splitStrategyLearningRecords([], { groupBy: "random" as "product" })).toThrow("unsupported_holdout_grouping");
+});
