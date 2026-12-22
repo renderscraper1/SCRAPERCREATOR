@@ -217,6 +217,31 @@ test("extracts ISBN and publisher from Schema.org Book JSON-LD", () => {
   expect(result.evidence.brand).toMatchObject({method:"json_ld_publisher"});
 });
 
+test("extracts Cúspide-style WooCommerce ISBN from product_meta", () => {
+  const html = \`<!doctype html>
+    <html><body>
+      <main id="main">
+        <div class="product type-product" id="product-30040">
+          <div class="product-main">
+            <div class="product-info summary">
+              <h1 class="product-title">CRIADOR DE GORILAS</h1>
+              <p>Precio: $ 24.800,00</p>
+              <form class="cart"><button>Comprar</button></form>
+              <div class="product_meta">
+                <span class="sku_wrapper">ISBN: <span class="sku">9789876132558</span></span>
+                <span class="posted_in">Categoría: <a href="/categoria-producto/ficcion/literatura-general/">Literatura general</a></span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+    </body></html>\`;
+  const result = extractData(html, new URL("https://cuspide.com/producto/criador-de-gorilas/"));
+
+  expect(result.fields.ean).toBe("9789876132558");
+  expect(result.evidence.ean).toMatchObject({method:"visible_labelled_isbn",confidence:0.94});
+});
+
 test("extracts explicitly labelled ISBN, publisher and category from book metadata", () => {
   const html = `<!doctype html>
     <html><body>
