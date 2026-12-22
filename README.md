@@ -266,7 +266,7 @@ The extractor and catalog-discovery request timers remain active until the compl
 
 ## Product-candidate admission performance
 
-Discovered product candidates are admitted to `product_extraction_queue` under the active-backlog high-water mark. The admission RPC now uses a non-blocking transaction advisory lock: one worker performs the bounded admission, while competing workers return immediately and can continue claiming work already in the extraction queue. This prevents three scheduled workers from waiting on the same global lock until PostgREST's statement timeout.
+Discovered product candidates are admitted to `product_extraction_queue` under the active-backlog high-water mark. The admission RPC uses a transaction advisory lock with a bounded try-lock loop (at most 500 ms): the three scheduled workers normally serialize their short admission batches and each retain their existing throughput. If a pathological holder persists, a contending worker returns without waiting until PostgREST's statement timeout and can continue claiming work already in the extraction queue.
 
 The pending-product candidate scan is backed by a partial `(first_seen_at, id)` index. Category-page context is looked up only after the small candidate batch has been locked, using a `(domain, page_url) INCLUDE (category_id)` index. The validated source-page category remains higher priority than the unique catalog-membership resolver. Candidates outside the batch, promotional candidates, and ambiguous category matches remain unchanged.
 
