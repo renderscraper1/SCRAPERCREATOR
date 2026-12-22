@@ -1,0 +1,46 @@
+# Cross-domain strategy benchmark
+
+## Purpose
+
+The project must improve the general engine that creates extraction strategies, not accumulate manual repairs for individual stores. A concrete store is a diagnostic fixture; it is not the unit of engineering progress.
+
+The current shadow lab records candidates for reusable extraction methods on a deterministic 25% sample. PR #31 adds bounded aggregation at domain, platform and global scopes, plus deterministic product/domain splits. This benchmark adds the missing evaluation step: a strategy that passes training-data support gates must still preserve quality on records excluded from training.
+
+## Split policy
+
+The benchmark deliberately uses two independent split policies:
+
+- **Domain strategy:** split by product URL. The same domain appears in training and holdout, but a product URL can never appear on both sides.
+- **Platform/global strategy:** split by complete domain. A domain used for training is never present in the holdout set.
+
+Unassigned records without a stable URL or domain key remain outside both sets. Seeds are deterministic and reported with the result so a benchmark can be reproduced.
+
+## Holdout acceptance gates
+
+A strategy is evaluated only after it passes the training support thresholds. The independent holdout then checks:
+
+1. Minimum number of attempts and domain diversity for the scope.
+2. Valid-candidate page rate.
+3. Valid-candidate corroboration rate across independent extraction methods.
+4. A Wilson lower confidence bound on the corroborated rate.
+5. A minimum 2 percentage-point improvement over the legacy selected-method validity rate.
+
+Results are classified as `insufficient_holdout_evidence`, `holdout_rejected`, or `holdout_supported`. The result includes its sample counts, rates, thresholds and rejection reasons.
+
+## Important interpretation limits
+
+Corroboration and parser validity are quality proxies, not labelled ground truth. A holdout-supported strategy is therefore an **advisory candidate**, not proof of correctness and not permission to change extraction precedence. It must not by itself mark a product complete, invent a missing field, overwrite source evidence, or trigger a site-specific manual patch.
+
+The benchmark helper is not yet invoked by the production worker and learned profiles are not yet consumed by extraction. The production extractor remains v43 and the discovery worker remains v27. No worker schedule, queue, product row or production precedence is changed by this benchmark code.
+
+## Production activation gates
+
+Before the benchmark can drive an automatic selector:
+
+1. Stabilize the production database and candidate admission/category-page claims.
+2. Verify that post-v43 shadow observations are actually being persisted at the expected sample rate.
+3. Build representative multi-product samples, with distinct-domain holdouts for platform/global claims.
+4. Compare quality proxies with independently reviewed labels on a controlled sample.
+5. Run a reversible shadow/canary selector and demonstrate a broad improvement without increasing false positives or manual intervention.
+
+A per-store patch is not a substitute for passing these system-wide gates.
