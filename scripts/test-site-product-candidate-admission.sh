@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-: "\${DATABASE_URL:?DATABASE_URL must point to an isolated PostgreSQL test database}"
+: "${DATABASE_URL:?DATABASE_URL must point to an isolated PostgreSQL test database}"
 
-ROOT_DIR="$(cd "$(dirname "\${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MIGRATION_FILE="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_site_product_candidate_admission_performance.sql' -print -quit)"
 
 if [[ -z "$MIGRATION_FILE" ]]; then
@@ -31,7 +31,7 @@ trap cleanup EXIT
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -q >"$LOCKER_LOG" 2>&1 <<SQL &
 BEGIN;
 SELECT pg_advisory_xact_lock(hashtextextended('site_product_candidate_admission', 0));
-\\! touch "$LOCK_READY"
+\! touch "$LOCK_READY"
 SELECT pg_sleep(3);
 COMMIT;
 SQL
