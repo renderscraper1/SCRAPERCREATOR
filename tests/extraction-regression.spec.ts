@@ -58,7 +58,7 @@ test("rejects promotional, seasonal and navigation labels as product categories"
   }
   expect(isUsableProductCategory("Almacén")).toBe(true);
   expect(isUsableProductCategory("Cuidado personal")).toBe(true);
-  expect(isUsableProductCategory("Decoración navideña")).toBe(true);
+  expect(isUsableProductCategory("Decoración navideña")).toBe(false);
 });
 
 test("rejects a retailer identity masquerading as brand without rejecting ordinary product brands", () => {
