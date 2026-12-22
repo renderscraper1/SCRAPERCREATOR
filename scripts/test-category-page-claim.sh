@@ -17,6 +17,10 @@ psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/category
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$MIGRATION_FILE"
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/category-page-claim.sql"
 
+if [[ "$MIGRATION_GLOB" == "*_category_page_claim_performance.sql" ]]; then
+  psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/category-page-claim-performance.sql"
+fi
+
 # Concurrency regression: keep the oldest page in one domain row-locked and prove
 # the claim moves to a different domain rather than taking that domain's sibling.
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -q <<'SQL'
