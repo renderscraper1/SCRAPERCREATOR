@@ -139,6 +139,20 @@ jobs:
           fi
           cp supabase/migration-templates/site_product_candidate_admission_performance.sql "$migration_file"
           echo "Generated candidate admission migration through Supabase CLI: $migration_file"
+      - name: Generate the product extraction queue backlog counter migration with the Supabase CLI
+        shell: bash
+        run: |
+          migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_product_extraction_queue_backlog_counter.sql' -print -quit)"
+          if [[ -z "$migration_file" ]]; then
+            supabase migration new product_extraction_queue_backlog_counter
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_product_extraction_queue_backlog_counter.sql' -print -quit)"
+          fi
+          if [[ -z "$migration_file" ]]; then
+            echo "Supabase CLI did not create the expected extraction backlog counter migration" >&2
+            exit 1
+          fi
+          cp supabase/migration-templates/product_extraction_queue_backlog_counter.sql "$migration_file"
+          echo "Generated extraction backlog counter migration through the Supabase CLI: $migration_file"
       - name: Generate the product URL fallback name repair migration with the Supabase CLI
         shell: bash
         run: |

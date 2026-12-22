@@ -5,14 +5,32 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MIGRATION_FILE="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_site_product_candidate_admission_performance.sql' -print -quit)"
+COUNTER_MIGRATION_FILE="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_product_extraction_queue_backlog_counter.sql' -print -quit)"
 
 if [[ -z "$MIGRATION_FILE" ]]; then
   echo "FAIL: Supabase CLI-generated candidate-admission migration was not found" >&2
   exit 1
 fi
+if [[ -z "$COUNTER_MIGRATION_FILE" ]]; then
+  echo "FAIL: Supabase CLI-generated extraction backlog-counter migration was not found" >&2
+  exit 1
+fi
 
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/site-product-candidate-admission-schema.sql"
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$MIGRATION_FILE"
+
+# Seed pre-existing rows before installing the counter to verify exact bootstrap.
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+INSERT INTO public.product_extraction_queue(url,status)
+VALUES
+  ('https://bootstrap-pending.example/product/1','pending'),
+  ('https://bootstrap-processing.example/product/1','processing'),
+  ('https://bootstrap-completed.example/product/1','completed'),
+  ('https://bootstrap-failed.example/product/1','failed');
+SQL
+
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$COUNTER_MIGRATION_FILE"
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/product-extraction-queue-backlog-counter.sql"
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/site-product-candidate-admission.sql"
 
 # Prove that all three scheduled workers can serialize admission at the
@@ -55,6 +73,53 @@ if [[ "$QUEUE_ROWS" != "15" || "$QUEUE_DOMAINS" != "15" ]]; then
   exit 1
 fi
 
+for output in "${WORKER_OUTPUTS[@]}"; do rm -f "$output"; done
+
+# Race three workers immediately below the fixed 10,000 active-job ceiling.
+# Exactly two slots exist, so the aggregate admissions must be two, not 15.
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -q <<'SQL'
+TRUNCATE public.product_extraction_queue;
+INSERT INTO public.product_extraction_queue(url,status,attempts,max_attempts)
+SELECT 'https://backlog-' || n || '.example/product/1','pending',0,5
+FROM generate_series(1,9998) AS n;
+DO $test$
+BEGIN
+  IF (SELECT active_count FROM private.product_extraction_queue_backlog_state WHERE singleton) <> 9998 THEN
+    RAISE EXCEPTION 'counter should be 9998 before concurrent high-water test';
+  END IF;
+END;
+$test$;
+SQL
+
+WORKER_OUTPUTS=()
+WORKER_PIDS=()
+for worker in 1 2 3; do
+  output="$(mktemp)"
+  WORKER_OUTPUTS+=("$output")
+  psql "$DATABASE_URL" -X -qAt -v ON_ERROR_STOP=1 \
+    -c "SET statement_timeout='5s'; SELECT public.admit_site_product_candidates(5,10000)" \
+    >"$output" &
+  WORKER_PIDS+=("$!")
+done
+for pid in "${WORKER_PIDS[@]}"; do
+  wait "$pid"
+done
+
+TOTAL_ADMITTED="$(awk '{ total += $1 } END { print total+0 }' "${WORKER_OUTPUTS[@]}")"
+if [[ "$TOTAL_ADMITTED" != "2" ]]; then
+  echo "FAIL: three concurrent workers with two slots must admit exactly two jobs; total was $TOTAL_ADMITTED" >&2
+  for output in "${WORKER_OUTPUTS[@]}"; do cat "$output" >&2; done
+  exit 1
+fi
+
+FINAL_ACTIVE="$(psql "$DATABASE_URL" -X -qAt -v ON_ERROR_STOP=1 \
+  -c "SELECT count(*) FROM public.product_extraction_queue WHERE status IN ('pending','processing')")"
+FINAL_COUNTER="$(psql "$DATABASE_URL" -X -qAt -v ON_ERROR_STOP=1 \
+  -c "SELECT active_count FROM private.product_extraction_queue_backlog_state WHERE singleton")"
+if [[ "$FINAL_ACTIVE" != "10000" || "$FINAL_COUNTER" != "10000" ]]; then
+  echo "FAIL: hard high-water should stop at exactly 10000; rows=$FINAL_ACTIVE counter=$FINAL_COUNTER" >&2
+  exit 1
+fi
 for output in "${WORKER_OUTPUTS[@]}"; do rm -f "$output"; done
 
 # Hold the global admission lock for three seconds. A contending worker must
