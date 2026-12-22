@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-: "\${DATABASE_URL:?DATABASE_URL must point to an isolated PostgreSQL test database}"
+: "${DATABASE_URL:?DATABASE_URL must point to an isolated PostgreSQL test database}"
 
-ROOT_DIR="$(cd "$(dirname "\${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MIGRATION_FILE="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_domain_fair_claim_cost_reduction.sql' -print -quit)"
 
 if [[ -z "$MIGRATION_FILE" ]]; then
