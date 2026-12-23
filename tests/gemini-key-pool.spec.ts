@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import {
   classifyGeminiFailure,
   parseGeminiCredentials,
+  projectGeminiQuotaLimits,
   rotateGeminiCredentials,
 } from "../supabase/functions/_shared/gemini-key-pool.ts";
 
@@ -42,6 +43,21 @@ test("keeps the legacy single-key secret compatible and applies daily defaults",
   expect(credentials[0].dailyInputTokenBudget).toBe(12_000);
   expect(credentials[0].dailyOutputTokenBudget).toBe(900);
   expect(credentials[0].apiKey).toBe("legacy-secret");
+});
+
+test("uses one conservative quota profile for all keys in a shared Google project", () => {
+  const credentials = parseGeminiCredentials(JSON.stringify([
+    { id: "key-a", project_id: "project-a", api_key: "a", rpm_limit: 20, rpd_limit: 500 },
+    { id: "key-b", project_id: "project-a", api_key: "b", rpm_limit: 10, rpd_limit: 0, daily_input_token_budget: 30_000 },
+    { id: "key-c", project_id: "project-c", api_key: "c", rpm_limit: 5, daily_input_token_budget: 10_000 },
+  ]));
+  expect(projectGeminiQuotaLimits(credentials, "project-a")).toEqual({
+    rpmLimit: 10,
+    tpmLimit: 0,
+    rpdLimit: 500,
+    dailyInputTokenBudget: 30_000,
+    dailyOutputTokenBudget: 10_000,
+  });
 });
 
 test("rotates credential preference without changing the configured pool", () => {
