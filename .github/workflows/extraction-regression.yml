@@ -231,6 +231,20 @@ jobs:
           fi
           cp supabase/migration-templates/gtin_identity_proof_gate.sql "$migration_file"
           echo "Generated GTIN identity proof migration through the Supabase CLI: $migration_file"
+      - name: Generate the targeted product enrichment context migration with the Supabase CLI
+        shell: bash
+        run: |
+          migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_product_enrichment_context_by_url.sql' -print -quit)"
+          if [[ -z "$migration_file" ]]; then
+            supabase migration new product_enrichment_context_by_url
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_product_enrichment_context_by_url.sql' -print -quit)"
+          fi
+          if [[ -z "$migration_file" ]]; then
+            echo "Supabase CLI did not create targeted product enrichment context migration" >&2
+            exit 1
+          fi
+          cp supabase/migration-templates/product_enrichment_context_by_url.sql "$migration_file"
+          echo "Generated targeted product enrichment context migration: $migration_file"
       - name: Generate the worker shard bootstrap migration with the Supabase CLI
         shell: bash
         run: |
@@ -360,6 +374,10 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
         run: bash scripts/test-gtin-identity-verification.sh
+      - name: Test targeted, source-equivalent product enrichment context on isolated PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
+        run: bash scripts/test-product-enrichment-context.sh
       - name: Test distributed shard control plane on isolated PostgreSQL
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
