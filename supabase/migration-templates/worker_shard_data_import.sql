@@ -316,8 +316,14 @@ GRANT EXECUTE ON FUNCTION public.verify_shard_data_import_token(text,text) TO se
 GRANT EXECUTE ON FUNCTION public.apply_shard_data_import_batch(uuid,text,text,text,uuid,jsonb,text,integer) TO service_role;
 GRANT EXECUTE ON FUNCTION public.finish_shard_data_import(text) TO service_role;
 
+ALTER TABLE private.scraper_worker_runtime
+  DROP CONSTRAINT IF EXISTS scraper_worker_runtime_max_active_category_pages_check;
+ALTER TABLE private.scraper_worker_runtime
+  ADD CONSTRAINT scraper_worker_runtime_max_active_category_pages_check
+  CHECK (max_active_category_pages BETWEEN 1 AND 12000);
+
 UPDATE private.scraper_worker_runtime
 SET max_active_extraction_jobs = 3500,
-    max_active_category_pages = 10000,
+    max_active_category_pages = 12000,
     updated_at = now()
 WHERE singleton;
