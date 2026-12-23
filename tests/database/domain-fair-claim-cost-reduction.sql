@@ -112,6 +112,7 @@ BEGIN
   INSERT INTO pg_temp.category_first_batch
   SELECT * FROM public.claim_site_category_pages(4);
   elapsed_ms := extract(epoch FROM (clock_timestamp() - started_at)) * 1000;
+  RAISE NOTICE 'category first claim latency: % ms', elapsed_ms;
 
   SELECT count(*), count(DISTINCT domain),
          count(*) FILTER (WHERE domain = 'hot-store')
@@ -142,6 +143,7 @@ BEGIN
   INSERT INTO pg_temp.category_second_batch
   SELECT * FROM public.claim_site_category_pages(4);
   elapsed_ms := extract(epoch FROM (clock_timestamp() - started_at)) * 1000;
+  RAISE NOTICE 'category second claim latency: % ms', elapsed_ms;
 
   SELECT count(*), count(DISTINCT domain)
     INTO rows_claimed, domains_claimed
@@ -221,6 +223,22 @@ $reconcile_backlog_fixture$;
 
 ANALYZE public.product_extraction_queue;
 
+-- Print one representative per-domain lookup plan. This must use the same
+-- expression/priority/FIFO index as the lateral lookup in the claim function.
+EXPLAIN (ANALYZE, BUFFERS, VERBOSE)
+SELECT q.id, q.next_attempt_at, q.created_at, q.last_error
+FROM public.product_extraction_queue q
+WHERE public.product_extraction_queue_domain(q.url) = 'store-0001.example'
+  AND q.status = 'pending'
+  AND q.next_attempt_at <= now()
+  AND q.attempts < q.max_attempts
+ORDER BY
+  CASE WHEN q.last_error LIKE 'revalidate_gtin_%' THEN 0 ELSE 1 END,
+  q.next_attempt_at,
+  q.created_at,
+  q.id
+LIMIT 1;
+
 DO $product_domain_registry$
 DECLARE
   registered_domains integer;
@@ -273,6 +291,7 @@ BEGIN
   INSERT INTO pg_temp.product_first_batch
   SELECT * FROM public.claim_product_extraction_jobs(5);
   elapsed_ms := extract(epoch FROM (clock_timestamp() - started_at)) * 1000;
+  RAISE NOTICE 'product first claim latency: % ms', elapsed_ms;
 
   SELECT count(*),
          count(DISTINCT public.product_extraction_queue_domain(url)),
@@ -303,6 +322,7 @@ BEGIN
   INSERT INTO pg_temp.product_second_batch
   SELECT * FROM public.claim_product_extraction_jobs(5);
   elapsed_ms := extract(epoch FROM (clock_timestamp() - started_at)) * 1000;
+  RAISE NOTICE 'product second claim latency: % ms', elapsed_ms;
 
   SELECT count(*), count(DISTINCT public.product_extraction_queue_domain(url))
     INTO rows_claimed, domains_claimed
