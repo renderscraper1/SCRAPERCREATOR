@@ -6,6 +6,7 @@ import {
   splitStrategyLearningRecords,
   type StrategyLearningRecord,
 } from "../supabase/functions/_shared/strategy-learning.ts";
+import { buildStrategyLearningReport } from "../supabase/functions/_shared/strategy-learning-report.ts";
 
 function makeRecord(
   index: number,
@@ -105,6 +106,7 @@ function makeVisibleGtinRecord(
     evidence: {
       _strategy_shadow: {
         version: 1,
+        mode: "shadow",
         sampled: true,
         sample_rate: 0.25,
         selection_changed: false,
@@ -408,6 +410,64 @@ test("aggregates and holdout-evaluates the visible product-heading GTIN strategy
   expect(evaluation?.holdout_corroborated_valid_page_rate).toBeCloseTo(8 / 12, 4);
   expect(evaluation?.baseline_legacy_selected_valid_page_rate).toBeCloseTo(9 / 12, 4);
   expect(evaluation?.recommendation).toBe("holdout_supported");
+});
+
+test("builds a bounded advisory report from sampled shadow trials without changing selection", () => {
+  const sampled = Array.from({ length: 120 }, (_, index) =>
+    makeVisibleGtinRecord(index, { candidateValid: true, corroborated: true, legacyValid: false })
+  );
+
+  const unsampled = makeVisibleGtinRecord(900);
+  const unsampledEvidence = { ...(unsampled.evidence || {}) };
+  const unsampledMarker = {
+    ...((unsampledEvidence._strategy_shadow || {}) as Record<string, unknown>),
+    sampled: false,
+  };
+  unsampled.evidence = { ...unsampledEvidence, _strategy_shadow: unsampledMarker };
+
+  const nonShadow = makeVisibleGtinRecord(901);
+  const nonShadowEvidence = { ...(nonShadow.evidence || {}) };
+  const nonShadowTrials = {
+    ...((nonShadowEvidence._strategy_trials || {}) as Record<string, unknown>),
+    mode: "live",
+  };
+  nonShadow.evidence = { ...nonShadowEvidence, _strategy_trials: nonShadowTrials };
+
+  const report = buildStrategyLearningReport(
+    [...sampled, unsampled, nonShadow],
+    {
+      generatedAt: "2026-12-23T03:20:00.000Z",
+      maxItems: 10,
+    },
+  );
+
+  expect(report).toMatchObject({
+    version: 1,
+    mode: "advisory",
+    generated_at: "2026-12-23T03:20:00.000Z",
+    sample: {
+      input_record_count: 122,
+      eligible_shadow_record_count: 120,
+      excluded_record_count: 2,
+      distinct_domain_count: 1,
+      distinct_platform_count: 1,
+      field_count: 1,
+      strategy_count: 3,
+    },
+    policy: {
+      selection_changed: false,
+      extraction_precedence_changed: false,
+      database_writes_performed: false,
+      worker_queue_touched: false,
+    },
+  });
+
+  expect(report.aggregation.deduplicated_sampled_record_count).toBe(120);
+  expect(report.aggregation.recommendation_counts.candidate_for_holdout).toBeGreaterThan(0);
+  expect(report.holdout.evaluation_count).toBeGreaterThan(0);
+  expect(report.holdout.recommendation_counts.holdout_supported).toBeGreaterThan(0);
+  expect(report.holdout.preview.length).toBeLessThanOrEqual(10);
+  expect(report.holdout.truncated_evaluation_count).toBeGreaterThanOrEqual(0);
 });
 
 test("held-out evaluation requires independent quality and improvement over the legacy method", () => {
