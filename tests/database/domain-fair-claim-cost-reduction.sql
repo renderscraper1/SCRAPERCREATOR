@@ -10,6 +10,7 @@ DO $test$
 DECLARE
   category_index_valid boolean;
   product_index_valid boolean;
+  product_priority_index_valid boolean;
 BEGIN
   IF to_regclass('private.site_category_domain_claim_activity') IS NULL THEN
     RAISE EXCEPTION 'category domain activity ledger is missing';
@@ -24,12 +25,18 @@ BEGIN
   SELECT indisvalid INTO product_index_valid
   FROM pg_index
   WHERE indexrelid = to_regclass('public.product_extraction_queue_processing_lease_idx');
+  SELECT indisvalid INTO product_priority_index_valid
+  FROM pg_index
+  WHERE indexrelid = to_regclass('public.product_extraction_queue_domain_priority_ready_idx');
 
   IF coalesce(category_index_valid, false) IS NOT TRUE THEN
     RAISE EXCEPTION 'category processing lease index is missing or invalid';
   END IF;
   IF coalesce(product_index_valid, false) IS NOT TRUE THEN
     RAISE EXCEPTION 'product processing lease index is missing or invalid';
+  END IF;
+  IF coalesce(product_priority_index_valid, false) IS NOT TRUE THEN
+    RAISE EXCEPTION 'product domain/priority/ready index is missing or invalid; benchmark fixture is incomplete';
   END IF;
 END;
 $test$;
