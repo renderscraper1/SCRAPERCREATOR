@@ -68,11 +68,11 @@ The response contains `shard_token` exactly once. Immediately set it on that wor
 - `POST /v1/admin/shards/register`: register or rotate a shard token; admin token required.
 - `POST /v1/heartbeat`: shard-authenticated worker heartbeat and schema compatibility check.
 - `POST /v1/routes/resolve`: admin-authenticated, first-assignment resolution for a domain; existing ownership is sticky.
-- `POST /v1/outbox/enqueue`: admin-authenticated, idempotently enqueue an event for the domain's owner.
+- `POST /v1/outbox/enqueue`: admin-authenticated, idempotently enqueue a work command for the domain's owner. Allowed commands: `catalog.discover`, `catalog.process_category_page`, `product.extract`, `product.enrich`.
 - `POST /v1/outbox/claim`, `/ack`, `/nack`: shard-authenticated delivery with lease fencing.
-- `POST /v1/inbox/receive`: shard-authenticated, ownership-checked, idempotent event receipt.
+- `POST /v1/inbox/receive`: shard-authenticated, ownership-checked, idempotent result/telemetry receipt. Allowed results: `catalog.discovered`, `catalog.category_page.completed`, `product.extraction.completed`, `product.extraction.failed`, `product.enrichment.completed`, `strategy.observed`, `worker.metrics`.
 
-Use HTTPS only. Keep request payloads small; event payloads are capped at 40 KB. Do not ship raw HTML or full product-page snapshots through the control plane; send references and compact normalized evidence.
+Work flows from coordinator outbox to shard claim/ack. Results and learning evidence flow from shard inbox back to the coordinator. Each event carries its domain, so the coordinator can enforce the owner route in both directions. Use HTTPS only. Keep request payloads small; event payloads are capped at 40 KB. Do not ship raw HTML or full product-page snapshots through the control plane; send references and compact normalized evidence.
 
 ## Rollout sequence
 
