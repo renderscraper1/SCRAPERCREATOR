@@ -67,8 +67,12 @@ test("rotates credential preference without changing the configured pool", () =>
     { id: "c", project_id: "p-c", api_key: "c" },
   ]));
 
-  expect(rotateGeminiCredentials(credentials, 1_000).map((item) => item.id)).toEqual(["b", "c", "a"]);
-  expect(rotateGeminiCredentials(credentials, 2_000).map((item) => item.id)).toEqual(["c", "a", "b"]);
+  expect(rotateGeminiCredentials(credentials, 60_000).map((item) => item.id)).toEqual(["b", "c", "a"]);
+  expect(rotateGeminiCredentials(credentials, 120_000).map((item) => item.id)).toEqual(["c", "a", "b"]);
+  expect(rotateGeminiCredentials(credentials, 180_000).map((item) => item.id)).toEqual(["a", "b", "c"]);
+  // The actual one-item/minute cron cadence must not repeatedly select the
+  // same first credential because 60 seconds is divisible by the pool size.
+  expect(rotateGeminiCredentials(credentials, 60_000 * 5).map((item) => item.id)).toEqual(["c", "a", "b"]);
 });
 
 test("applies provider Retry-After to short rate-limit cooldowns", () => {
