@@ -1,9 +1,8 @@
 \set ON_ERROR_STOP on
 
 -- This test must run only after domain_fair_claim_timeout_recovery is applied.
--- Keep 250 stale domains so one call must recover only its first 100 rows.
--- Bounded stale-lease recovery: never update an unbounded processing backlog.
--- Keep 250 stale domains so one call must recover only its first 100 rows.
+-- Bounded recovery must select the 100 oldest leases deterministically.
+-- Keep 250 distinct stale domains so the final 150 remain active exclusions.
 TRUNCATE public.product_extraction_queue;
 TRUNCATE private.product_extraction_domain_claim_activity;
 
@@ -14,7 +13,7 @@ SELECT
   'https://bounded-stale-' || lpad(n::text,3,'0') || '.example/product/' || n,
   'processing',1,4,
   now()-interval '1 hour',
-  now()-interval '20 minutes',
+  now()-interval '20 minutes' + n * interval '1 millisecond',
   null,
   now()-interval '2 days' + n * interval '1 millisecond',
   now()-interval '20 minutes'
