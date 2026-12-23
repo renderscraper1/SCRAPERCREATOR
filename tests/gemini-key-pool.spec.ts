@@ -6,6 +6,36 @@ import {
   rotateGeminiCredentials,
 } from "../supabase/functions/_shared/gemini-key-pool.ts";
 
+test("accepts the exact AI Studio fields: API key and project number, with no manual quotas", () => {
+  const credentials = parseGeminiCredentials(JSON.stringify([
+    { api_key: "sample-key-1", project_number: "100000000001" },
+    { api_key: "sample-key-2", project_number: "100000000002" },
+    { api_key: "sample-key-3", project_number: "100000000003" },
+    { api_key: "sample-key-4", project_number: "100000000004" },
+    { api_key: "sample-key-5", project_number: "100000000005" },
+  ]));
+
+  expect(credentials).toHaveLength(5);
+  expect(credentials.map((credential) => credential.projectId)).toEqual([
+    "100000000001", "100000000002", "100000000003", "100000000004", "100000000005",
+  ]);
+  expect(credentials.map((credential) => credential.id)).toEqual([
+    "gemini-1", "gemini-2", "gemini-3", "gemini-4", "gemini-5",
+  ]);
+  expect(credentials.every((credential) => credential.rpmLimit === 0 &&
+    credential.tpmLimit === 0 && credential.rpdLimit === 0)).toBe(true);
+});
+
+test("normalizes the AI Studio project resource path projects/NUMBER", () => {
+  const credentials = parseGeminiCredentials(JSON.stringify([
+    { key: "sample-key", project_name: "projects/100000000099" },
+  ]));
+  expect(credentials).toHaveLength(1);
+  expect(credentials[0].projectId).toBe("100000000099");
+});
+
+
+
 test("parses multiple credentials and keeps project quota scope distinct from key identity", () => {
   const credentials = parseGeminiCredentials(JSON.stringify([
     { id: "key-a", label: "Account A", project_id: "project-a", api_key: "secret-a", rpm_limit: 10 },

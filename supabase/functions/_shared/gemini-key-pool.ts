@@ -29,6 +29,16 @@ function positiveBudget(value: unknown, fallback: number): number {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+function normalizeProjectIdentifier(value: unknown): string {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "";
+  // AI Studio labels the project resource as "projects/123456789".
+  // The numeric project number is sufficient as a stable quota bucket key;
+  // the API request itself is authenticated by the matching API key.
+  const resourceMatch = /^projects\/([^/]+)$/.exec(raw);
+  return resourceMatch ? resourceMatch[1] : raw;
+}
+
 function getObjectValue(object: Record<string, unknown>, keys: string[]): unknown {
   for (const key of keys) {
     const value = object[key];
@@ -74,7 +84,7 @@ export function parseGeminiCredentials(
     if (!entry.value || typeof entry.value !== "object") continue;
     const item = entry.value as Record<string, unknown>;
     const apiKey = String(getObjectValue(item, ["api_key", "apiKey", "key"]) || "").trim();
-    const projectId = String(getObjectValue(item, ["project_id", "projectId", "quota_project_id", "quotaProjectId"]) || "").trim();
+    const projectId = normalizeProjectIdentifier(getObjectValue(item, ["project_number", "projectNumber", "project_id", "projectId", "quota_project_id", "quotaProjectId", "project_resource_name", "projectResourceName", "project_name", "projectName"]));
     const id = String(getObjectValue(item, ["id", "credential_id", "key_id"]) || entry.id).trim();
     if (!apiKey || !projectId || !id || seenIds.has(id) || item.enabled === false) continue;
     result.push({
@@ -96,7 +106,7 @@ export function parseGeminiCredentials(
   // When a real project ID is supplied, append the legacy key unless its API
   // key is already present in the new list. Never invent a quota project ID.
   const normalizedLegacyKey = legacyApiKey.trim();
-  const normalizedLegacyProject = legacyProjectId.trim();
+  const normalizedLegacyProject = normalizeProjectIdentifier(legacyProjectId);
   const legacyAlreadyConfigured = normalizedLegacyKey
     ? result.some((credential) => credential.apiKey === normalizedLegacyKey)
     : false;
