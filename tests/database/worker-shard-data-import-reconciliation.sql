@@ -5,7 +5,7 @@ DECLARE
   v_manifest jsonb;
   v_receipts jsonb;
 BEGIN
-  v_manifest := private.get_shard_data_import_reconciliation(
+  v_manifest := public.get_shard_data_import_reconciliation(
     gen_random_uuid(),
     'worker-reconciliation-test',
     'dqbutacrhqqdlvcaheuh'
