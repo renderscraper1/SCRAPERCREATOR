@@ -522,7 +522,10 @@ test("prefers a unique visible GTIN below the heading over a conflicting script 
     <h1>Yogur Cremoso Natural sin Lactosa Milkaut 300 gr</h1>
     <p>7794820903612</p>
     <script id="product-config">
-      window.product = { name: "Yogur Cremoso Natural sin Lactosa Milkaut 300 gr", ean: "7791293030777" };
+      window.product = {
+        name: "Yogur Cremoso Natural sin Lactosa Milkaut 300 gr",
+        variants: [{ sku: "MILKAUT-300", ean: "7791293030777" }]
+      };
     </script>
   </body></html>`;
   const result = extractData(html, new URL("https://fixture.example/product/yogur-milkaut-300g"));
