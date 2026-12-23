@@ -121,6 +121,17 @@ $function$;
 COMMENT ON FUNCTION public.claim_site_category_pages(integer) IS
   'Domain-fair category-page claims using a domain-first candidate set and index-backed per-domain top-1 seeks. Preserves one page per domain, live-lease exclusion, stale-lease recovery, oldest-domain fairness and SKIP LOCKED.';
 
+CREATE INDEX IF NOT EXISTS product_extraction_queue_domain_priority_ready_idx
+  ON public.product_extraction_queue (
+    public.product_extraction_queue_domain(url),
+    (CASE WHEN last_error LIKE 'revalidate_gtin_%' THEN 0 ELSE 1 END),
+    next_attempt_at,
+    created_at,
+    id
+  )
+  WHERE status = 'pending'
+    AND attempts < max_attempts;
+
 CREATE OR REPLACE FUNCTION public.claim_product_extraction_jobs(p_limit integer DEFAULT 2)
 RETURNS SETOF public.product_extraction_queue
 LANGUAGE plpgsql
@@ -145,78 +156,48 @@ BEGIN
     WHERE q.status = 'processing'
       AND q.locked_at >= now() - interval '10 minutes'
   ),
-  candidate_domains AS MATERIALIZED (
-    -- The domain expression is the leading key of the pending-ready index.
-    SELECT DISTINCT public.product_extraction_queue_domain(q.url) AS domain
+  pending_candidates AS MATERIALIZED (
+    -- DISTINCT ON consumes the priority-ready index in domain/priority/FIFO
+    -- order, avoiding a window sort over all pending rows.
+    SELECT DISTINCT ON (public.product_extraction_queue_domain(q.url))
+      q.id,
+      public.product_extraction_queue_domain(q.url) AS domain,
+      q.next_attempt_at,
+      q.created_at,
+      q.last_error
     FROM public.product_extraction_queue q
     WHERE q.status = 'pending'
       AND q.next_attempt_at <= now()
       AND q.attempts < q.max_attempts
-  ),
-  eligible_domains AS MATERIALIZED (
-    SELECT d.domain
-    FROM candidate_domains d
-    WHERE NOT EXISTS (
-      SELECT 1
-      FROM active_domains a
-      WHERE a.domain = d.domain
-    )
+    ORDER BY
+      public.product_extraction_queue_domain(q.url),
+      CASE WHEN q.last_error LIKE 'revalidate_gtin_%' THEN 0 ELSE 1 END,
+      q.next_attempt_at,
+      q.created_at,
+      q.id
   ),
   one_per_domain AS MATERIALIZED (
-    -- Select the best revalidation candidate and best ordinary candidate
-    -- independently through the per-domain ready index, then compare at most
-    -- two rows. This preserves the original GTIN revalidation priority.
-    SELECT d.domain, candidate.id, candidate.next_attempt_at,
-           candidate.created_at, candidate.last_error
-    FROM eligible_domains d
-    CROSS JOIN LATERAL (
-      SELECT choices.id, choices.next_attempt_at, choices.created_at, choices.last_error
-      FROM (
-        (
-          SELECT q.id, q.next_attempt_at, q.created_at, q.last_error
-          FROM public.product_extraction_queue q
-          WHERE q.status = 'pending'
-            AND q.next_attempt_at <= now()
-            AND q.attempts < q.max_attempts
-            AND public.product_extraction_queue_domain(q.url) = d.domain
-            AND q.last_error LIKE 'revalidate_gtin_%'
-          ORDER BY q.next_attempt_at, q.created_at, q.id
-          LIMIT 1
-        )
-        UNION ALL
-        (
-          SELECT q.id, q.next_attempt_at, q.created_at, q.last_error
-          FROM public.product_extraction_queue q
-          WHERE q.status = 'pending'
-            AND q.next_attempt_at <= now()
-            AND q.attempts < q.max_attempts
-            AND public.product_extraction_queue_domain(q.url) = d.domain
-            AND (q.last_error IS NULL OR q.last_error NOT LIKE 'revalidate_gtin_%')
-          ORDER BY q.next_attempt_at, q.created_at, q.id
-          LIMIT 1
-        )
-      ) choices
-      ORDER BY
-        CASE WHEN choices.last_error LIKE 'revalidate_gtin_%' THEN 0 ELSE 1 END,
-        choices.next_attempt_at,
-        choices.created_at,
-        choices.id
-      LIMIT 1
-    ) candidate
+    SELECT candidate.*
+    FROM pending_candidates candidate
+    WHERE NOT EXISTS (
+      SELECT 1
+      FROM active_domains active
+      WHERE active.domain = candidate.domain
+    )
   ),
   picked AS MATERIALIZED (
-    SELECT q.id, r.domain
+    SELECT q.id, candidate.domain
     FROM public.product_extraction_queue q
-    JOIN one_per_domain r
-      ON r.id = q.id
+    JOIN one_per_domain candidate
+      ON candidate.id = q.id
     LEFT JOIN private.product_extraction_domain_claim_activity activity
-      ON activity.domain = r.domain
+      ON activity.domain = candidate.domain
     ORDER BY
-      CASE WHEN r.last_error LIKE 'revalidate_gtin_%' THEN 0 ELSE 1 END,
+      CASE WHEN candidate.last_error LIKE 'revalidate_gtin_%' THEN 0 ELSE 1 END,
       coalesce(activity.last_claimed_at, '-infinity'::timestamptz),
-      r.next_attempt_at,
-      r.created_at,
-      r.domain,
+      candidate.next_attempt_at,
+      candidate.created_at,
+      candidate.domain,
       q.id
     FOR UPDATE OF q SKIP LOCKED
     LIMIT greatest(1, least(coalesce(p_limit, 2), 5))
