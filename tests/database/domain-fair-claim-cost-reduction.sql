@@ -274,17 +274,28 @@ BEGIN
 END;
 $test$;
 
--- Revalidation candidates retain priority over ordinary work.
+-- Revalidation priority applies across the rotating domain batch, not only
+-- to domains selected in the normal fair-probe slice.
 TRUNCATE public.product_extraction_queue;
 TRUNCATE private.product_extraction_domain_claim_activity;
 
 INSERT INTO public.product_extraction_queue(
   url,status,attempts,max_attempts,next_attempt_at,last_error,created_at,updated_at
-) VALUES
-  ('https://ordinary-domain.example/product/ordinary','pending',0,3,
-   now()-interval '2 hours',null,now()-interval '2 hours',now()-interval '2 hours'),
-  ('https://revalidation-domain.example/product/revalidate','pending',0,3,
-   now()-interval '1 hour','revalidate_gtin_7791293046877',now()-interval '1 hour',now()-interval '1 hour');
+)
+SELECT
+  'https://a-ordinary-' || lpad(n::text,3,'0') || '.example/product/ordinary',
+  'pending',0,3,now()-interval '2 hours',null,
+  now()-interval '2 hours' + n * interval '1 millisecond',
+  now()-interval '2 hours'
+FROM generate_series(1,300) n;
+
+INSERT INTO public.product_extraction_queue(
+  url,status,attempts,max_attempts,next_attempt_at,last_error,created_at,updated_at
+) VALUES (
+  'https://zzz-revalidation-domain.example/product/revalidate',
+  'pending',0,3,now()-interval '1 hour',
+  'revalidate_gtin_7791293046877',now()-interval '1 hour',now()-interval '1 hour'
+);
 
 CREATE TEMP TABLE revalidation_batch AS
 SELECT * FROM public.claim_product_extraction_jobs(1);
@@ -292,8 +303,8 @@ SELECT * FROM public.claim_product_extraction_jobs(1);
 DO $test$
 BEGIN
   IF (SELECT url FROM pg_temp.revalidation_batch LIMIT 1)
-      <> 'https://revalidation-domain.example/product/revalidate' THEN
-    RAISE EXCEPTION 'GTIN revalidation priority was not preserved';
+      <> 'https://zzz-revalidation-domain.example/product/revalidate' THEN
+    RAISE EXCEPTION 'GTIN revalidation priority was not preserved outside the normal domain probe batch';
   END IF;
 END;
 $test$;
