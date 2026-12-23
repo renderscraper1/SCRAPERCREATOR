@@ -58,13 +58,14 @@ BEGIN
   ) VALUES (
     'https://test.example/product-one','test.example','Fixture Product','Fixture Brand',
     '4006381333931',true,'complete',0.99,'{"source":"worker-import-test"}'::jsonb,
-    100,'ARS','observed'
+    9999999999.9999,'ARS','observed'
   )
   RETURNING to_jsonb(product_extractions.*) INTO v_row;
   DELETE FROM public.product_extractions WHERE url='https://test.example/product-one';
   v_global_before := (SELECT count(*) FROM public.global_products);
 
   v_row := v_row || jsonb_build_object(
+    'price','9999999999.9999',
     'global_product_id',NULL,
     'identity_candidate_id',NULL,
     'identity_status','unmatched',
@@ -88,6 +89,10 @@ BEGIN
   IF (SELECT price_observation_status FROM public.product_extractions
       WHERE url='https://test.example/product-one') <> 'observed' THEN
     RAISE EXCEPTION 'price-observation trigger changed source snapshot';
+  END IF;
+  IF (SELECT price FROM public.product_extractions
+      WHERE url='https://test.example/product-one') <> 9999999999.9999::numeric THEN
+    RAISE EXCEPTION 'exact decimal price was not restored after string transport';
   END IF;
 
   INSERT INTO public.product_extraction_queue(url,status,attempts,max_attempts)
