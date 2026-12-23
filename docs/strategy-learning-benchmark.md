@@ -33,7 +33,7 @@ Results are classified as `insufficient_holdout_evidence`, `holdout_rejected`, o
 
 Corroboration and parser validity are quality proxies, not labelled ground truth. A holdout-supported strategy is therefore an **advisory candidate**, not proof of correctness and not permission to change extraction precedence. It must not by itself mark a product complete, invent a missing field, overwrite source evidence, or trigger a site-specific manual patch.
 
-The benchmark helper is not yet invoked by the production worker and learned profiles are not yet consumed by extraction. The production extractor remains v43 and the discovery worker remains v27. No worker schedule, queue, product row or production precedence is changed by this benchmark code.
+The benchmark is exposed as a worker-only, on-demand report action in the extractor code, but it is not called by `processQueue`, is not scheduled, and is not consumed by extraction precedence. The existing `site_field_strategy_recommendations` profile view remains informational and is not the shadow-trial evaluator. As of 2026-12-23, production Edge Functions remain extractor v48 and discovery v29; the report action is code-only until a separately approved deployment. No worker schedule, queue, product row or production precedence is changed by this benchmark code.
 
 ## Production activation gates
 
