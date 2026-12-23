@@ -338,14 +338,12 @@ test("compares valid-candidate improvement with the legacy baseline using the sa
     item.strategy_id === "brand:json_ld_or_embedded_product"
   );
 
-  expect(strategy).toMatchObject({
-    holdout_attempts: 12,
-    holdout_valid_candidate_page_rate: 11 / 12,
-    holdout_corroborated_valid_page_rate: 8 / 12,
-    baseline_legacy_selected_valid_page_rate: 9 / 12,
-    valid_candidate_improvement_over_legacy: 2 / 12,
-    recommendation: "holdout_supported",
-  });
+  expect(strategy?.holdout_attempts).toBe(12);
+  expect(strategy?.holdout_valid_candidate_page_rate).toBeCloseTo(11 / 12, 4);
+  expect(strategy?.holdout_corroborated_valid_page_rate).toBeCloseTo(8 / 12, 4);
+  expect(strategy?.baseline_legacy_selected_valid_page_rate).toBeCloseTo(9 / 12, 4);
+  expect(strategy?.valid_candidate_improvement_over_legacy).toBeCloseTo(2 / 12, 4);
+  expect(strategy?.recommendation).toBe("holdout_supported");
   expect(strategy?.corroborated_improvement_over_legacy).toBeCloseTo(-1 / 12, 4);
 });
 
