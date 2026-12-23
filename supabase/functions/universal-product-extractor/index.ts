@@ -2,6 +2,7 @@ import { robotsAllowed as sharedRobotsAllowed } from "../_shared/robots-policy.t
 import { emptyResponseErrorCode, isEmptyResponseErrorCode, readLimitedResponseBody } from "../_shared/fetch-diagnostics.ts";
 import { buildEvidenceAwareEnrichmentContext, estimateGeminiInputTokenReservation, missingProductFields } from "../_shared/enrichment-planning.ts";
 import { shouldWriteExtractionRun, type ExtractionRunOrigin } from "../_shared/extraction-run-policy.ts";
+import { classifyGeminiFailure, nextGeminiDailyReset, parseGeminiCredentials, projectGeminiQuotaLimits, rotateGeminiCredentials, type GeminiCredentialConfig } from "../_shared/gemini-key-pool.ts";
 import {
   validateUrl, decodeEntities, cleanText, parsePriceValue, validGtin,
   deriveUrlFallbackData, firstValue, firstStructuredValue, walk, productType,
@@ -161,29 +162,151 @@ async function loadCatalogCategoryContext(categoryId: string | null | undefined)
 }
 
 
-async function reserveGeminiBudget(inputTokens: number, outputTokens = 180): Promise<boolean> {
+type GeminiReservation = {
+  credential: GeminiCredentialConfig;
+  reservedInputTokens: number;
+  reservedOutputTokens: number;
+};
+
+type GeminiReservationResult = {
+  reservation: GeminiReservation | null;
+  retryAt: string | null;
+  error: string | null;
+};
+
+async function reserveGeminiBudget(
+  inputTokens: number,
+  outputTokens: number,
+  model: string,
+): Promise<GeminiReservationResult> {
   const inputBudget = Math.max(2_400, Number(env("GEMINI_DAILY_INPUT_TOKEN_BUDGET") || 80_000));
   const outputBudget = Math.max(180, Number(env("GEMINI_DAILY_OUTPUT_TOKEN_BUDGET") || 10_000));
-  const reservedInput = Math.max(512, Math.min(4_000, Math.ceil(Number(inputTokens) || 0)));
-  const reservedOutput = Math.max(1, Math.min(180, Math.ceil(Number(outputTokens) || 0)));
+  const reservedInputTokens = Math.max(512, Math.min(4_000, Math.ceil(Number(inputTokens) || 0)));
+  const reservedOutputTokens = Math.max(1, Math.min(180, Math.ceil(Number(outputTokens) || 0)));
+  const credentials = parseGeminiCredentials(
+    env("GEMINI_API_KEYS"),
+    env("GEMINI_API_KEY"),
+    env("GEMINI_PROJECT_ID"),
+    { dailyInputTokenBudget: inputBudget, dailyOutputTokenBudget: outputBudget },
+  );
+  if (!credentials.length) {
+    return { reservation: null, retryAt: null, error: "gemini_api_key_not_configured" };
+  }
+
+  const blockedProjects = new Set<string>();
+  const retryTimes: string[] = [];
+  for (const credential of rotateGeminiCredentials(credentials)) {
+    if (blockedProjects.has(credential.projectId)) continue;
+    const projectLimits = projectGeminiQuotaLimits(credentials, credential.projectId);
+    let response: Response;
+    try {
+      response = await dbFetch("rpc/reserve_gemini_project_budget", {
+        method: "POST",
+        body: JSON.stringify({
+          p_project_id: credential.projectId,
+          p_project_label: credential.projectId,
+          p_credential_id: credential.id,
+          p_credential_label: credential.label,
+          p_model: model,
+          p_input_tokens: reservedInputTokens,
+          p_output_tokens: reservedOutputTokens,
+          p_daily_input_budget: projectLimits.dailyInputTokenBudget,
+          p_daily_output_budget: projectLimits.dailyOutputTokenBudget,
+          p_rpm_limit: projectLimits.rpmLimit,
+          p_tpm_limit: projectLimits.tpmLimit,
+          p_rpd_limit: projectLimits.rpdLimit,
+        }),
+      });
+    } catch {
+      return { reservation: null, retryAt: new Date(Date.now() + 60_000).toISOString(),
+        error: "gemini_quota_tracking_unavailable" };
+    }
+    if (!response.ok) {
+      return { reservation: null, retryAt: new Date(Date.now() + 60_000).toISOString(),
+        error: "gemini_quota_tracking_unavailable" };
+    }
+    let state: Dict = {};
+    try { state = await response.json(); } catch { state = {}; }
+    if (state.allowed === true) {
+      return {
+        reservation: { credential, reservedInputTokens, reservedOutputTokens },
+        retryAt: null,
+        error: null,
+      };
+    }
+    const reason = String(state.reason || "gemini_project_capacity_exhausted");
+    if (state.retry_at) retryTimes.push(String(state.retry_at));
+    if (reason === "credential_cooldown") {
+      // A bad/restricted credential does not quarantine other keys belonging
+      // to the same Google project. The next key is tried against the same
+      // project-level quota state.
+      continue;
+    }
+    // RPM/TPM/RPD and local budget are project-scoped. Rotating another key
+    // from this project cannot create more quota, so skip the whole project.
+    blockedProjects.add(credential.projectId);
+  }
+
+  retryTimes.sort((a, b) => Date.parse(a) - Date.parse(b));
+  return {
+    reservation: null,
+    retryAt: retryTimes[0] || new Date(Date.now() + 60_000).toISOString(),
+    error: "gemini_all_projects_temporarily_exhausted",
+  };
+}
+
+async function recordGeminiApiUsage(
+  reservation: GeminiReservation,
+  model: string,
+  outcome: string,
+  httpStatus: number | null,
+  inputTokens: number,
+  outputTokens: number,
+  errorCode: string | null,
+  cooldownSeconds = 0,
+  credentialCooldownSeconds = 0,
+): Promise<boolean> {
   try {
-    const response = await dbFetch("rpc/reserve_gemini_daily_budget", {
+    const response = await dbFetch("rpc/record_gemini_api_usage", {
       method: "POST",
       body: JSON.stringify({
-        p_input_tokens: reservedInput,
-        p_output_tokens: reservedOutput,
-        p_daily_input_budget: inputBudget,
-        p_daily_output_budget: outputBudget,
+        p_project_id: reservation.credential.projectId,
+        p_credential_id: reservation.credential.id,
+        p_credential_label: reservation.credential.label,
+        p_model: model,
+        p_outcome: outcome,
+        p_http_status: httpStatus,
+        p_input_tokens: Math.max(0, Math.trunc(inputTokens)),
+        p_output_tokens: Math.max(0, Math.trunc(outputTokens)),
+        p_reserved_input_tokens: reservation.reservedInputTokens,
+        p_reserved_output_tokens: reservation.reservedOutputTokens,
+        p_error_code: errorCode,
+        p_cooldown_seconds: Math.max(0, Math.trunc(cooldownSeconds)),
+        p_credential_cooldown_seconds: Math.max(0, Math.trunc(credentialCooldownSeconds)),
       }),
     });
-    if (!response.ok) return false;
-    return (await response.json()) === true;
-  } catch { return false; }
+    if (!response.ok) {
+      console.error("gemini_usage_telemetry_write_failed", {
+        credential_id: reservation.credential.id,
+        project_id: reservation.credential.projectId,
+        http_status: response.status,
+      });
+      return false;
+    }
+    return true;
+  } catch {
+    // Never log or persist the API key. The next audit can identify missing
+    // telemetry by comparing reservations with usage events.
+    console.error("gemini_usage_telemetry_write_failed", {
+      credential_id: reservation.credential.id,
+      project_id: reservation.credential.projectId,
+      http_status: null,
+    });
+    return false;
+  }
 }
 
 async function geminiFallback(url: string, fields: Dict, pageExcerpt: string): Promise<Dict> {
-  const apiKey = env("GEMINI_API_KEY");
-  if (!apiKey) return { used: false, error: "gemini_api_key_not_configured", input_tokens: 0, output_tokens: 0 };
   const missing = ["ean","name","brand","category","subcategory"].filter((key) => !fields[key]);
   if (!missing.length) return { used: false, error: null, input_tokens: 0, output_tokens: 0 };
 
@@ -201,73 +324,232 @@ async function geminiFallback(url: string, fields: Dict, pageExcerpt: string): P
     "Page excerpt: " + pageExcerpt,
   ].join("\n");
 
-  if (!(await reserveGeminiBudget(estimateGeminiInputTokenReservation(prompt), 180))) {
-    return { used: false, error: "gemini_daily_budget_exhausted_or_unavailable", input_tokens: 0, output_tokens: 0 };
+  const credentials = parseGeminiCredentials(
+    env("GEMINI_API_KEYS"),
+    env("GEMINI_API_KEY"),
+    env("GEMINI_PROJECT_ID"),
+    {
+      dailyInputTokenBudget: Math.max(2_400, Number(env("GEMINI_DAILY_INPUT_TOKEN_BUDGET") || 80_000)),
+      dailyOutputTokenBudget: Math.max(180, Number(env("GEMINI_DAILY_OUTPUT_TOKEN_BUDGET") || 10_000)),
+    },
+  );
+  if (!credentials.length) {
+    return { used: false, error: "gemini_api_key_not_configured", retry_at: new Date(Date.now() + 60 * 60_000).toISOString(), input_tokens: 0, output_tokens: 0 };
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 10_000);
-  try {
-    const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent", {
-      method: "POST",
-      signal: controller.signal,
-      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0,
-          maxOutputTokens: 180,
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: "OBJECT",
-            properties: {
-              ean: { type: "STRING" },
-              name: { type: "STRING" },
-              brand: { type: "STRING" },
-              category: { type: "STRING" },
-              subcategory: { type: "STRING" },
-            },
-            required: ["ean","name","brand","category","subcategory"],
-          },
-        },
-      }),
-    });
-    if (!response.ok) {
-      const code = response.status === 429 ? "gemini_rate_limited" :
-        response.status === 403 ? "gemini_permission_denied" :
-        response.status === 404 ? "gemini_model_not_found" : "gemini_http_" + response.status;
-      return { used: true, error: code, model, input_tokens: 0, output_tokens: 0 };
-    }
-    const body = await response.json();
-    const text = body?.candidates?.[0]?.content?.parts?.map((p: Dict) => p.text || "").join("") || "";
-    let parsed: Dict = {};
-    try { parsed = JSON.parse(text); } catch {
-      const candidate = text.match(/\{[\s\S]*\}/);
-      if (candidate) { try { parsed = JSON.parse(candidate[0]); } catch { parsed = {}; } }
-    }
-    const usage = body?.usageMetadata || {};
-    const inputTokens = Number(usage.promptTokenCount || 0);
-    const outputTokens = Number(usage.candidatesTokenCount || 0);
-    const enriched: Dict = {};
-    for (const key of ["ean","name","brand","category","subcategory"]) {
-      const value = cleanText(parsed[key]);
-      if (fields[key]) continue;
-      if (key === "ean") {
-        const valid = validGtin(value);
-        if (valid && pageExcerpt.includes(valid)) enriched.ean = valid;
-      } else if (key === "brand") {
-        if (value && isUsableProductBrand(value, new URL(url))) enriched.brand = value;
-      } else if (key === "category" || key === "subcategory") {
-        if (value && isUsableProductCategory(value)) enriched[key] = value;
-      } else if (value) enriched[key] = value;
-    }
-    return { used: true, error: null, model, input_tokens: inputTokens, output_tokens: outputTokens, fields: enriched };
-  } catch (error) {
-    return { used: true, error: error instanceof Error && error.name === "AbortError" ? "gemini_timeout" : "gemini_request_failed",
-      model, input_tokens: 0, output_tokens: 0 };
-  } finally {
-    clearTimeout(timer);
+  const reservationResult = await reserveGeminiBudget(
+    estimateGeminiInputTokenReservation(prompt),
+    180,
+    model,
+  );
+  if (!reservationResult.reservation) {
+    return {
+      used: false,
+      error: reservationResult.error || "gemini_all_projects_temporarily_exhausted",
+      retry_at: reservationResult.retryAt,
+      input_tokens: 0,
+      output_tokens: 0,
+    };
   }
+
+  // Try a different project after a project quota error. Invalid/restricted
+  // credentials are cooled down individually, allowing a second key attached
+  // to the same project to be tried without bypassing project-level quotas.
+  const attemptedCredentialIds = new Set<string>();
+  const blockedProjects = new Set<string>();
+  let reservation: GeminiReservation | null = reservationResult.reservation;
+  let lastFailure: Dict | null = null;
+  const maxProviderAttempts = Math.max(1, Math.min(12, credentials.length));
+
+  for (let attempt = 0; attempt < maxProviderAttempts && reservation; attempt++) {
+    const credential = reservation.credential;
+    attemptedCredentialIds.add(credential.id);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10_000);
+    try {
+      const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent", {
+        method: "POST",
+        signal: controller.signal,
+        headers: { "Content-Type": "application/json", "x-goog-api-key": credential.apiKey },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0,
+            maxOutputTokens: 180,
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: "OBJECT",
+              properties: {
+                ean: { type: "STRING" },
+                name: { type: "STRING" },
+                brand: { type: "STRING" },
+                category: { type: "STRING" },
+                subcategory: { type: "STRING" },
+              },
+              required: ["ean","name","brand","category","subcategory"],
+            },
+          },
+        }),
+      });
+
+      if (!response.ok) {
+        const responseBody = await response.text().catch(() => "");
+        const policy = classifyGeminiFailure(response.status, responseBody, response.headers.get("retry-after"));
+        const telemetryRecorded = await recordGeminiApiUsage(
+          reservation, model, policy.outcome, response.status, 0, 0,
+          policy.errorCode, policy.cooldownSeconds, policy.credentialCooldownSeconds,
+        );
+        lastFailure = {
+          used: true,
+          telemetry_recorded: telemetryRecorded,
+          error: policy.errorCode,
+          model,
+          retry_at: policy.retryAt,
+          input_tokens: 0,
+          output_tokens: 0,
+          credential_id: credential.id,
+          project_id: credential.projectId,
+        };
+
+        if (response.status === 401 || response.status === 403) {
+          // Credential cooldown is per key. Try another credential even when
+          // it belongs to the same quota project.
+        } else if (response.status === 429 || response.status === 503 ||
+                   response.status === 500 || response.status === 502 || response.status === 504) {
+          blockedProjects.add(credential.projectId);
+        } else {
+          return lastFailure;
+        }
+      } else {
+        const body = await response.json();
+        const responseText = body?.candidates?.[0]?.content?.parts?.map((p: Dict) => p.text || "").join("") || "";
+        let parsed: Dict = {};
+        try { parsed = JSON.parse(responseText); } catch {
+          const candidate = responseText.match(/\{[\s\S]*\}/);
+          if (candidate) { try { parsed = JSON.parse(candidate[0]); } catch { parsed = {}; } }
+        }
+        const usage = body?.usageMetadata || {};
+        const inputTokens = Number(usage.promptTokenCount || 0);
+        const outputTokens = Number(usage.candidatesTokenCount || 0);
+        const telemetryRecorded = await recordGeminiApiUsage(
+          reservation, model, "success", response.status, inputTokens, outputTokens, null,
+        );
+
+        const enriched: Dict = {};
+        for (const key of ["ean","name","brand","category","subcategory"]) {
+          const value = cleanText(parsed[key]);
+          if (fields[key]) continue;
+          if (key === "ean") {
+            const valid = validGtin(value);
+            if (valid && pageExcerpt.includes(valid)) enriched.ean = valid;
+          } else if (key === "brand") {
+            if (value && isUsableProductBrand(value, new URL(url))) enriched.brand = value;
+          } else if (key === "category" || key === "subcategory") {
+            if (value && isUsableProductCategory(value)) enriched[key] = value;
+          } else if (value) enriched[key] = value;
+        }
+        return {
+          used: true,
+          error: null,
+          model,
+          input_tokens: inputTokens,
+          output_tokens: outputTokens,
+          fields: enriched,
+          credential_id: credential.id,
+          project_id: credential.projectId,
+          telemetry_recorded: telemetryRecorded,
+        };
+      }
+    } catch (error) {
+      const isTimeout = error instanceof Error && error.name === "AbortError";
+      const code = isTimeout ? "gemini_timeout" : "gemini_request_failed";
+      const telemetryRecorded = await recordGeminiApiUsage(reservation, model, "transient_error", null, 0, 0, code, 15);
+      lastFailure = {
+        telemetry_recorded: telemetryRecorded,
+        used: true,
+        error: code,
+        model,
+        retry_at: new Date(Date.now() + 15_000).toISOString(),
+        input_tokens: 0,
+        output_tokens: 0,
+        credential_id: credential.id,
+        project_id: credential.projectId,
+      };
+      blockedProjects.add(credential.projectId);
+    } finally {
+      clearTimeout(timer);
+    }
+
+    // Reserve the next eligible credential/project. Do not retry a project
+    // already blocked by a quota/capacity response in this same invocation.
+    const candidates = rotateGeminiCredentials(credentials);
+    reservation = null;
+    const retryTimes: string[] = [];
+    for (const next of candidates) {
+      if (attemptedCredentialIds.has(next.id) || blockedProjects.has(next.projectId)) continue;
+      const nextProjectLimits = projectGeminiQuotaLimits(credentials, next.projectId);
+      let reserveResponse: Response;
+      try {
+        reserveResponse = await dbFetch("rpc/reserve_gemini_project_budget", {
+          method: "POST",
+          body: JSON.stringify({
+            p_project_id: next.projectId,
+            p_project_label: next.projectId,
+            p_credential_id: next.id,
+            p_credential_label: next.label,
+            p_model: model,
+            p_input_tokens: Math.max(512, Math.min(4_000, estimateGeminiInputTokenReservation(prompt))),
+            p_output_tokens: 180,
+            p_daily_input_budget: nextProjectLimits.dailyInputTokenBudget,
+            p_daily_output_budget: nextProjectLimits.dailyOutputTokenBudget,
+            p_rpm_limit: nextProjectLimits.rpmLimit,
+            p_tpm_limit: nextProjectLimits.tpmLimit,
+            p_rpd_limit: nextProjectLimits.rpdLimit,
+          }),
+        });
+      } catch {
+        return { used: false, error: "gemini_quota_tracking_unavailable", retry_at: new Date(Date.now() + 60_000).toISOString(),
+          input_tokens: 0, output_tokens: 0 };
+      }
+      if (!reserveResponse.ok) {
+        return { used: false, error: "gemini_quota_tracking_unavailable", retry_at: new Date(Date.now() + 60_000).toISOString(),
+          input_tokens: 0, output_tokens: 0 };
+      }
+      let state: Dict = {};
+      try { state = await reserveResponse.json(); } catch { state = {}; }
+      if (state.allowed === true) {
+        reservation = {
+          credential: next,
+          reservedInputTokens: Math.max(512, Math.min(4_000, estimateGeminiInputTokenReservation(prompt))),
+          reservedOutputTokens: 180,
+        };
+        break;
+      }
+      if (state.retry_at) retryTimes.push(String(state.retry_at));
+      if (state.reason !== "credential_cooldown") blockedProjects.add(next.projectId);
+    }
+    if (!reservation) {
+      retryTimes.sort((a, b) => Date.parse(a) - Date.parse(b));
+      if (lastFailure) {
+        return { used: false, error: "gemini_all_projects_temporarily_exhausted", last_provider_error: lastFailure.error, model, retry_at: retryTimes[0] || lastFailure.retry_at, input_tokens: 0, output_tokens: 0 };
+      }
+      return {
+        used: false,
+        error: "gemini_all_projects_temporarily_exhausted",
+        retry_at: retryTimes[0] || new Date(Date.now() + 60_000).toISOString(),
+        input_tokens: 0,
+        output_tokens: 0,
+      };
+    }
+  }
+
+  return lastFailure || {
+    used: false,
+    error: "gemini_all_projects_temporarily_exhausted",
+    retry_at: new Date(Date.now() + 60_000).toISOString(),
+    input_tokens: 0,
+    output_tokens: 0,
+  };
 }
 
 async function verifyUserOrWorker(req: Request): Promise<"user" | "worker" | null> {
@@ -466,6 +748,10 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
     ? await geminiFallback(finalUrl.toString(), fields, excerpt)
     : { used: false, error: null, input_tokens: 0, output_tokens: 0 };
 
+  if (ai.credential_id) {
+    evidence._gemini_usage = { credential_id: ai.credential_id, project_id: ai.project_id, model: ai.model, telemetry_recorded: ai.telemetry_recorded !== false };
+  }
+
   if (ai.fields) {
     for (const [key, value] of Object.entries(ai.fields)) {
       if (!fields[key] && value) {
@@ -564,12 +850,6 @@ async function enqueue(urls: string[]): Promise<Dict> {
   return { queued: Array.isArray(saved) ? saved.length : normalized.length, urls: normalized };
 }
 
-function nextGeminiBudgetReset(): string {
-  const retryAt=new Date();
-  retryAt.setUTCDate(retryAt.getUTCDate()+1);
-  retryAt.setUTCHours(0,5,0,0);
-  return retryAt.toISOString();
-}
 async function enqueueProductEnrichment(url:string,domain:string,pageExcerpt:string,missingFields:string[]):Promise<boolean>{
   const missing=[...new Set(missingFields)].filter((key)=>["ean","name","brand","category","subcategory"].includes(key));
   const excerpt=String(pageExcerpt||"").slice(0,MAX_AI_CHARS);
@@ -627,8 +907,9 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
 
       const ai=await geminiFallback(String(job.url),fieldsForAi,String(job.page_excerpt||""));
       const aiError=String(ai.error||"");
-      if(aiError==="gemini_daily_budget_exhausted_or_unavailable"||aiError==="gemini_api_key_not_configured"){
-        const retryAt=nextGeminiBudgetReset();
+      if(aiError==="gemini_api_key_not_configured"||aiError==="gemini_all_projects_temporarily_exhausted"||
+        aiError==="gemini_rate_limited"||aiError==="gemini_quota_tracking_unavailable"){
+        const retryAt=String(ai.retry_at||new Date(Date.now()+60*60_000).toISOString());
         await dbFetch("product_enrichment_queue?id=eq."+encodeURIComponent(job.id),{
           method:"PATCH",body:JSON.stringify({status:"pending",attempts:Math.max(0,Number(job.attempts||1)-1),
             locked_at:null,last_error:aiError,next_attempt_at:retryAt,updated_at:new Date().toISOString()}),
@@ -664,6 +945,7 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
       }
 
       const evidence=record.evidence&&typeof record.evidence==="object"?{...record.evidence}:{};
+      if(ai.credential_id){evidence._gemini_usage={credential_id:ai.credential_id,project_id:ai.project_id,model:ai.model,telemetry_recorded:ai.telemetry_recorded!==false};}
       for(const [key,value] of Object.entries(ai.fields||{})){
         // AI only fills genuinely absent source fields. Peer context is not copied back.
         if(!rawFields[key as keyof typeof rawFields]&&value){
