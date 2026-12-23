@@ -261,6 +261,7 @@ BEGIN
   started_at := clock_timestamp();
   INSERT INTO pg_temp.product_first_batch
   SELECT * FROM public.claim_product_extraction_jobs(5);
+  elapsed_ms := extract(epoch FROM (clock_timestamp() - started_at)) * 1000;
 
   SELECT count(*),
          count(DISTINCT public.product_extraction_queue_domain(url)),
