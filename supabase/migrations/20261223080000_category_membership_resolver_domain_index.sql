@@ -1,7 +1,7 @@
 -- Narrow product-to-category resolution to a domain before expanding JSON URL keys.
 -- The expression index matches the resolver's canonical-domain predicate exactly.
 CREATE INDEX IF NOT EXISTS site_categories_normalized_domain_resolver_idx
-  ON public.site_categories ((lower(regexp_replace(domain, '^www\\.', ''))));
+  ON public.site_categories ((lower(regexp_replace(domain, '^www\.', ''))));
 
 CREATE OR REPLACE FUNCTION public.resolve_site_product_category_id(
   p_domain text,
@@ -18,11 +18,11 @@ DECLARE
   v_url text;
   v_matches uuid[];
 BEGIN
-  v_domain := regexp_replace(lower(btrim(COALESCE(p_domain, ''))), '^www\\.', '');
+  v_domain := regexp_replace(lower(btrim(COALESCE(p_domain, ''))), '^www\.', '');
   v_url := lower(btrim(COALESCE(p_url, '')));
   v_url := regexp_replace(v_url, '[?#].*$', '');
   v_url := regexp_replace(v_url, '/+$', '');
-  v_url := regexp_replace(v_url, '^(https?://)www\\.', '\\1');
+  v_url := regexp_replace(v_url, '^(https?://)www\.', '\1');
 
   IF v_domain = '' OR v_url = '' THEN
     RETURN NULL;
@@ -35,7 +35,7 @@ BEGIN
   WITH domain_categories AS MATERIALIZED (
     SELECT sc.id, sc.signals
     FROM public.site_categories sc
-    WHERE lower(regexp_replace(sc.domain, '^www\\.', '')) = v_domain
+    WHERE lower(regexp_replace(sc.domain, '^www\.', '')) = v_domain
   )
   SELECT array_agg(matches.id)
   INTO v_matches
@@ -57,7 +57,7 @@ BEGIN
             regexp_replace(lower(btrim(product_key.value)), '[?#].*$', ''),
             '/+$', ''
           ),
-          '^(https?://)www\\.', '\\1'
+          '^(https?://)www\.', '\1'
         ) AS normalized_key
       ) normalized
       WHERE normalized.normalized_key = v_url
@@ -88,10 +88,10 @@ BEGIN
           regexp_replace(lower(btrim(sc.canonical_url)), '[?#].*$', ''),
           '/+$', ''
         ),
-        '^(https?://)www\\.', '\\1'
+        '^(https?://)www\.', '\1'
       ) AS normalized_category_url
     FROM public.site_categories sc
-    WHERE lower(regexp_replace(sc.domain, '^www\\.', '')) = v_domain
+    WHERE lower(regexp_replace(sc.domain, '^www\.', '')) = v_domain
   )
   SELECT array_agg(matches.id)
   INTO v_matches
@@ -113,7 +113,7 @@ BEGIN
             regexp_replace(lower(btrim(product_key.value)), '[?#].*$', ''),
             '/+$', ''
           ),
-          '^(https?://)www\\.', '\\1'
+          '^(https?://)www\.', '\1'
         ) AS normalized_key
       ) normalized
       WHERE normalized.normalized_key ~ '^https?://[^/]+/producto/[^/]+/[^/]+$'
