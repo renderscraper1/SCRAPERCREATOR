@@ -23,7 +23,9 @@ A strategy is evaluated only after it passes the training support thresholds. Th
 2. Valid-candidate page rate.
 3. Valid-candidate corroboration rate across independent extraction methods.
 4. A Wilson lower confidence bound on the corroborated rate.
-5. A minimum 2 percentage-point improvement over the legacy selected-method validity rate.
+5. A minimum 2 percentage-point improvement in the candidate's valid-candidate page rate over the legacy selected-method validity rate. This is a like-for-like comparison.
+ 
+Corroboration remains a separate quality gate: the candidate must independently meet the minimum corroborated-valid rate and Wilson lower confidence bound. The corroborated rate is also returned as a diagnostic, but it is not subtracted from the legacy raw-valid rate because those are different metrics.
 
 Results are classified as `insufficient_holdout_evidence`, `holdout_rejected`, or `holdout_supported`. The result includes its sample counts, rates, thresholds and rejection reasons.
 
