@@ -3,6 +3,7 @@ DECLARE
   public_table_count integer;
   public_rls_count integer;
   active_backlog integer;
+  backlog_hard_limit integer;
   backlog_initialized boolean;
 BEGIN
   IF to_regclass('public.site_profiles') IS NULL
@@ -84,12 +85,12 @@ BEGIN
     RAISE EXCEPTION 'worker bootstrap must not install a cron scheduler';
   END IF;
 
-  SELECT initialized,active_count
-  INTO backlog_initialized,active_backlog
+  SELECT initialized,active_count,hard_limit
+  INTO backlog_initialized,active_backlog,backlog_hard_limit
   FROM private.product_extraction_queue_backlog_state
   WHERE singleton;
-  IF backlog_initialized IS DISTINCT FROM false OR active_backlog<>0 THEN
-    RAISE EXCEPTION 'candidate admission must remain disabled until worker registration and exact backlog initialization';
+  IF backlog_initialized IS DISTINCT FROM true OR active_backlog<>0 OR backlog_hard_limit<>10000 THEN
+    RAISE EXCEPTION 'empty worker backlog counter must be initialized exactly at zero with the hard limit fixed at 10000';
   END IF;
 END;
 $test$;
