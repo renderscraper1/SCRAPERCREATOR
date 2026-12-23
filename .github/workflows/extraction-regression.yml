@@ -383,6 +383,13 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
         run: bash scripts/test-domain-fair-claim-cost-reduction.sh
+      - name: Capture nested PostgreSQL plans from isolated claim regression
+        if: always()
+        run: |
+          echo "=== Nested claim statements and auto_explain plans ==="
+          docker logs "${{ job.services.postgres.id }}" 2>&1 \
+            | grep -E -A 30 -B 2 'duration: .* plan:|Query Text:|Buffers:' \
+            | tail -n 800 || true
       - name: Test index-backed top-k domain-fair claims on isolated PostgreSQL
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
