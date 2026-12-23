@@ -30,7 +30,7 @@ BEGIN
 END;
 $test$;
 
--- Category pages: 42,384 pages across one hot store and 720 other stores.
+-- Category pages: 42,384 pages across one hot store and 12700 other stores.
 TRUNCATE public.site_category_pages;
 TRUNCATE private.site_category_domain_claim_activity;
 
@@ -40,17 +40,17 @@ INSERT INTO public.site_category_pages(
 SELECT
   CASE
     WHEN n <= 447 THEN 'hot-store'
-    ELSE 'store-' || lpad((((n - 448) % 720) + 1)::text, 4, '0')
+    ELSE 'store-' || lpad((((n - 448) % 12700) + 1)::text, 4, '0')
   END,
   'https://' ||
     CASE
       WHEN n <= 447 THEN 'hot-store'
-      ELSE 'store-' || lpad((((n - 448) % 720) + 1)::text, 4, '0')
+      ELSE 'store-' || lpad((((n - 448) % 12700) + 1)::text, 4, '0')
     END || '.example/category/all',
   'https://' ||
     CASE
       WHEN n <= 447 THEN 'hot-store'
-      ELSE 'store-' || lpad((((n - 448) % 720) + 1)::text, 4, '0')
+      ELSE 'store-' || lpad((((n - 448) % 12700) + 1)::text, 4, '0')
     END || '.example/category/page-' || n,
   'ledger-category-page-' || n,
   CASE WHEN n <= 447

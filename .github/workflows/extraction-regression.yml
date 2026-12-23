@@ -272,6 +272,21 @@ jobs:
           fi
           cp supabase/migration-templates/domain_fair_topk_claim_optimization.sql "$migration_file"
           echo "Generated top-k domain-fair claim migration through Supabase CLI: $migration_file"
+      - name: Generate bounded domain-fair claim recovery migration with the Supabase CLI
+        shell: bash
+        run: |
+          migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_domain_fair_claim_timeout_recovery.sql' -print -quit)"
+          if [[ -z "$migration_file" ]]; then
+            supabase migration new domain_fair_claim_timeout_recovery
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_domain_fair_claim_timeout_recovery.sql' -print -quit)"
+          fi
+          if [[ -z "$migration_file" ]]; then
+            echo "Supabase CLI did not create the bounded domain-fair claim recovery migration" >&2
+            exit 1
+          fi
+          cp supabase/migration-templates/domain_fair_claim_timeout_recovery.sql "$migration_file"
+          echo "Generated bounded domain-fair claim recovery migration: $migration_file"
+
       - name: Generate the worker shard data import migration with the Supabase CLI
         shell: bash
         run: |
