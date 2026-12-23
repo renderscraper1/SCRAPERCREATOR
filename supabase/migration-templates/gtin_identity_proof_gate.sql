@@ -41,6 +41,7 @@ BEGIN
           AND ean_verified = true
           AND public.is_valid_global_gtin(ean)
           AND ean_identity_verified_at IS NOT NULL
+          AND ean_identity_verification_source IS NOT NULL
           AND ean_identity_verification_source IN ('independent_reference_match','human_review')
           AND jsonb_typeof(ean_identity_verification_evidence) = 'object'
           AND ean_identity_verification_evidence <> '{}'::jsonb
@@ -80,6 +81,7 @@ BEGIN
   IF NEW.ean_identity_verified THEN
     IF NOT NEW.ean_verified
        OR NEW.ean_identity_verified_at IS NULL
+       OR NEW.ean_identity_verification_source IS NULL
        OR NEW.ean_identity_verification_source NOT IN ('independent_reference_match','human_review')
        OR jsonb_typeof(NEW.ean_identity_verification_evidence) <> 'object'
        OR NEW.ean_identity_verification_evidence = '{}'::jsonb THEN
@@ -160,7 +162,7 @@ BEGIN
 
   NEW.global_product_id := NULL;
   NEW.identity_candidate_id := NULL;
-  NEW.identity_status := CASE WHEN NEW.ean_verified THEN 'insufficient_data' ELSE 'insufficient_data' END;
+  NEW.identity_status := 'insufficient_data';
   NEW.identity_confidence := 0;
   RETURN NEW;
 END;
@@ -282,12 +284,12 @@ BEGIN
   );
   v_definition := replace(
     v_definition,
-    'pe.price_observation_status,',
-    'pe.price_observation_status,
+    'COALESCE(c.category_hint_evidence_confidence, 0::numeric) AS category_hint_evidence_confidence',
+    'COALESCE(c.category_hint_evidence_confidence, 0::numeric) AS category_hint_evidence_confidence,
     pe.ean_identity_verified,
     pe.ean_identity_verified_at,
     pe.ean_identity_verification_source,
-    pe.ean_identity_verification_evidence,'
+    pe.ean_identity_verification_evidence'
   );
   v_definition := replace(
     v_definition,
