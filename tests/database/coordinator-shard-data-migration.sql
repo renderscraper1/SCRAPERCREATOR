@@ -42,10 +42,11 @@ BEGIN
     ('test.example','fixture',2,'{"seed":true}'::jsonb,'[]'::jsonb),
     ('www.test.example','fixture-alias',1,'{}'::jsonb,'[]'::jsonb);
 
-  INSERT INTO public.product_extractions(url,domain,name,brand,ean,ean_verified,status,confidence,evidence)
+  INSERT INTO public.product_extractions(url,domain,name,brand,ean,ean_verified,status,confidence,evidence,price,currency)
   VALUES (
     'https://test.example/product-one','test.example','Fixture Product','Fixture Brand',
-    '4006381333931',true,'complete',0.99,'{"source":"coordinator-migration-test"}'::jsonb
+    '4006381333931',true,'complete',0.99,'{"source":"coordinator-migration-test"}'::jsonb,
+    9999999999.9999,'ARS'
   );
 
   INSERT INTO public.product_extraction_queue(url,status)
@@ -103,6 +104,10 @@ BEGIN
      OR (v_export->'rows'->0->>'identity_candidate_id') IS NOT NULL
      OR (v_export->'rows'->0->>'identity_status') <> 'unmatched' THEN
     RAISE EXCEPTION 'worker export must strip coordinator-owned global identity links';
+  END IF;
+  IF jsonb_typeof(v_export->'rows'->0->'price') <> 'string'
+     OR v_export->'rows'->0->>'price' <> '9999999999.9999' THEN
+    RAISE EXCEPTION 'product price must be exported as exact decimal text for Edge transport';
   END IF;
 
   v_token := public.get_shard_data_import_token(v_shard);
