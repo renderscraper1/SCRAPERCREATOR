@@ -564,8 +564,8 @@ test("does not scan related-product GTINs beyond the short current-heading windo
   const html = `<!doctype html><html><body>
     <h1>Shampoo Dove Bond Intense Repair 400 Ml</h1>
     <p>Descripción del producto.</p>
-    \${"<p>Información adicional.</p>".repeat(140)}
-    <section><h2>Productos relacionados</h2><p>\${relatedProduct}</p></section>
+    ${"<p>Información adicional.</p>".repeat(140)}
+    <section><h2>Productos relacionados</h2><p>${relatedProduct}</p></section>
   </body></html>`;
   const result = extractData(html, new URL("https://fixture.example/product/shampoo-dove-bond-400ml"));
   expect(result.fields.ean).toBe("");
