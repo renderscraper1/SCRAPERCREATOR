@@ -274,7 +274,7 @@ BEGIN
   ) unique_domains
   GROUP BY bucket_index
   HAVING sum(active_extraction_jobs) > 3500
-      OR sum(active_category_pages) > 10000
+      OR sum(active_category_pages) > 12000
   ORDER BY bucket_index
   LIMIT 1;
   IF FOUND THEN
