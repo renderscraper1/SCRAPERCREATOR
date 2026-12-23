@@ -236,10 +236,17 @@ SELECT * FROM public.product_extraction_queue WHERE false;
 CREATE TEMP TABLE product_second_batch AS
 SELECT * FROM public.product_extraction_queue WHERE false;
 
--- Temporary, isolated CI-only query-plan capture. Roll back its queue and
--- backlog-trigger changes so the actual assertions start from the same fixture.
+-- Emit nested SQL plans from inside the PL/pgSQL claim function. EXPLAINing
+-- only the function call reports a Function Scan and hides the expensive
+-- statements; auto_explain logs each nested statement into the isolated CI
+-- PostgreSQL container. Roll back all fixture state after collecting plans.
+LOAD 'auto_explain';
 BEGIN;
-EXPLAIN (ANALYZE, BUFFERS, VERBOSE, SETTINGS)
+SET LOCAL auto_explain.log_min_duration = 0;
+SET LOCAL auto_explain.log_analyze = on;
+SET LOCAL auto_explain.log_buffers = on;
+SET LOCAL auto_explain.log_nested_statements = on;
+SET LOCAL auto_explain.log_timing = off;
 SELECT * FROM public.claim_product_extraction_jobs(5);
 ROLLBACK;
 
@@ -254,7 +261,6 @@ BEGIN
   started_at := clock_timestamp();
   INSERT INTO pg_temp.product_first_batch
   SELECT * FROM public.claim_product_extraction_jobs(5);
-  elapsed_ms := extract(epoch FROM (clock_timestamp() - started_at)) * 1000;
 
   SELECT count(*),
          count(DISTINCT public.product_extraction_queue_domain(url)),
