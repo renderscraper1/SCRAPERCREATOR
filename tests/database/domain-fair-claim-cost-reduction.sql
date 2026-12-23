@@ -63,6 +63,21 @@ FROM generate_series(1, 42384) n;
 
 ANALYZE public.site_category_pages;
 
+DO $category_domain_registry$
+DECLARE
+  registered_domains integer;
+BEGIN
+  SELECT count(*) INTO registered_domains
+  FROM private.site_category_domain_claim_activity
+  WHERE domain = 'hot-store'
+     OR domain LIKE 'store-%';
+  IF registered_domains < 12700 THEN
+    RAISE EXCEPTION 'category insert trigger registered only % domains; expected at least 12700',
+      registered_domains;
+  END IF;
+END;
+$category_domain_registry$;
+
 CREATE TEMP TABLE category_first_batch AS
 SELECT * FROM public.site_category_pages WHERE false;
 CREATE TEMP TABLE category_second_batch AS
@@ -180,6 +195,21 @@ END;
 $reconcile_backlog_fixture$;
 
 ANALYZE public.product_extraction_queue;
+
+DO $product_domain_registry$
+DECLARE
+  registered_domains integer;
+BEGIN
+  SELECT count(*) INTO registered_domains
+  FROM private.product_extraction_domain_claim_activity
+  WHERE domain = 'hot-store.example'
+     OR domain LIKE 'store-%';
+  IF registered_domains < 720 THEN
+    RAISE EXCEPTION 'product insert trigger registered only % domains; expected at least 720',
+      registered_domains;
+  END IF;
+END;
+$product_domain_registry$;
 
 CREATE TEMP TABLE product_first_batch AS
 SELECT * FROM public.product_extraction_queue WHERE false;
