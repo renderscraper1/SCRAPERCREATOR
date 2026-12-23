@@ -1,25 +1,18 @@
 SET lock_timeout = '1500ms';
 SET statement_timeout = '60s';
 
--- Keep the activity ledgers as a complete, rotating directory of domains.
--- last_claimed_at preserves fairness; last_probed_at rotates bounded batches
--- so domains with no ready work do not starve later domains.
 ALTER TABLE private.site_category_domain_claim_activity
   ADD COLUMN IF NOT EXISTS last_probed_at timestamptz;
-
 ALTER TABLE private.product_extraction_domain_claim_activity
   ADD COLUMN IF NOT EXISTS last_probed_at timestamptz;
 
 CREATE INDEX IF NOT EXISTS site_category_domain_claim_probe_idx
   ON private.site_category_domain_claim_activity
   (last_probed_at ASC NULLS FIRST, last_claimed_at, domain);
-
 CREATE INDEX IF NOT EXISTS product_extraction_domain_claim_probe_idx
   ON private.product_extraction_domain_claim_activity
   (last_probed_at ASC NULLS FIRST, last_claimed_at, domain);
 
--- Register categories as they enter the queue. A statement-level transition
--- table deduplicates domains for large catalog batches.
 CREATE OR REPLACE FUNCTION private.register_site_category_claim_domains()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -29,27 +22,23 @@ AS $function$
 BEGIN
   INSERT INTO private.site_category_domain_claim_activity(domain, last_claimed_at)
   SELECT DISTINCT
-    lower(regexp_replace(btrim(rows.domain), '^www[.]', '')),
+    lower(regexp_replace(btrim(inserted_rows.domain), '^www[.]', '')),
     '-infinity'::timestamptz
-  FROM new_rows AS rows
-  WHERE nullif(btrim(rows.domain), '') IS NOT NULL
+  FROM new_rows AS inserted_rows
+  WHERE nullif(btrim(inserted_rows.domain), '') IS NOT NULL
   ON CONFLICT (domain) DO NOTHING;
-
   RETURN NULL;
 END;
 $function$;
 
 DROP TRIGGER IF EXISTS site_category_pages_register_claim_domains_trg
   ON public.site_category_pages;
-
 CREATE TRIGGER site_category_pages_register_claim_domains_trg
 AFTER INSERT ON public.site_category_pages
 REFERENCING NEW TABLE AS new_rows
 FOR EACH STATEMENT
 EXECUTE FUNCTION private.register_site_category_claim_domains();
 
--- Register product-queue domains on bulk inserts. The URL-to-domain helper
--- applies the same host normalization used by the extractor's claim index.
 CREATE OR REPLACE FUNCTION private.register_product_extraction_claim_domains()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -59,39 +48,33 @@ AS $function$
 BEGIN
   INSERT INTO private.product_extraction_domain_claim_activity(domain, last_claimed_at)
   SELECT DISTINCT
-    public.product_extraction_queue_domain(rows.url),
+    public.product_extraction_queue_domain(inserted_rows.url),
     '-infinity'::timestamptz
-  FROM new_rows AS rows
-  WHERE nullif(rows.url, '') IS NOT NULL
+  FROM new_rows AS inserted_rows
+  WHERE nullif(inserted_rows.url, '') IS NOT NULL
   ON CONFLICT (domain) DO NOTHING;
-
   RETURN NULL;
 END;
 $function$;
 
 DROP TRIGGER IF EXISTS product_extraction_queue_register_claim_domains_trg
   ON public.product_extraction_queue;
-
 CREATE TRIGGER product_extraction_queue_register_claim_domains_trg
 AFTER INSERT ON public.product_extraction_queue
 REFERENCING NEW TABLE AS new_rows
 FOR EACH STATEMENT
 EXECUTE FUNCTION private.register_product_extraction_claim_domains();
 
--- Existing store profiles provide a compact seed for domains discovered
--- before the registry triggers existed. New queue inserts are covered above.
 INSERT INTO private.site_category_domain_claim_activity(domain, last_claimed_at)
-SELECT DISTINCT
-  lower(regexp_replace(btrim(sp.domain), '^www[.]', '')),
-  '-infinity'::timestamptz
+SELECT DISTINCT lower(regexp_replace(btrim(sp.domain), '^www[.]', '')),
+                '-infinity'::timestamptz
 FROM public.site_profiles sp
 WHERE nullif(btrim(sp.domain), '') IS NOT NULL
 ON CONFLICT (domain) DO NOTHING;
 
 INSERT INTO private.product_extraction_domain_claim_activity(domain, last_claimed_at)
-SELECT DISTINCT
-  lower(regexp_replace(btrim(sp.domain), '^www[.]', '')),
-  '-infinity'::timestamptz
+SELECT DISTINCT lower(regexp_replace(btrim(sp.domain), '^www[.]', '')),
+                '-infinity'::timestamptz
 FROM public.site_profiles sp
 WHERE nullif(btrim(sp.domain), '') IS NOT NULL
 ON CONFLICT (domain) DO NOTHING;
@@ -107,10 +90,7 @@ BEGIN
   WITH domain_batch AS MATERIALIZED (
     SELECT d.domain
     FROM private.site_category_domain_claim_activity d
-    ORDER BY
-      d.last_probed_at ASC NULLS FIRST,
-      d.last_claimed_at,
-      d.domain
+    ORDER BY d.last_probed_at ASC NULLS FIRST, d.last_claimed_at, d.domain
     LIMIT greatest(250, least(coalesce(p_limit, 2) * 50, 500))
     FOR UPDATE OF d SKIP LOCKED
   ),
@@ -122,12 +102,8 @@ BEGIN
     RETURNING d.domain, d.last_claimed_at
   ),
   one_per_domain AS MATERIALIZED (
-    SELECT
-      d.domain,
-      d.last_claimed_at,
-      candidate.id,
-      candidate.next_attempt_at,
-      candidate.created_at
+    SELECT d.domain, d.last_claimed_at,
+           candidate.id, candidate.next_attempt_at, candidate.created_at
     FROM probed_domains d
     CROSS JOIN LATERAL (
       SELECT choices.id, choices.next_attempt_at, choices.created_at
@@ -168,14 +144,9 @@ BEGIN
   picked AS MATERIALIZED (
     SELECT p.id, chosen.domain
     FROM public.site_category_pages p
-    JOIN one_per_domain chosen
-      ON chosen.id = p.id
-    ORDER BY
-      chosen.last_claimed_at,
-      chosen.next_attempt_at,
-      chosen.created_at,
-      chosen.domain,
-      chosen.id
+    JOIN one_per_domain chosen ON chosen.id = p.id
+    ORDER BY chosen.last_claimed_at, chosen.next_attempt_at,
+             chosen.created_at, chosen.domain, chosen.id
     FOR UPDATE OF p SKIP LOCKED
     LIMIT greatest(1, least(coalesce(p_limit, 2), 5))
   ),
@@ -204,7 +175,7 @@ END;
 $function$;
 
 COMMENT ON FUNCTION public.claim_site_category_pages(integer) IS
-  'Domain-fair category claims from a rotating 250-domain indexed directory batch. Statement-level queue triggers register new domains; no full pending-queue DISTINCT scan is needed. Preserves live-lease exclusion, stale-lease recovery, least-recently-claimed fairness and SKIP LOCKED.';
+  'Domain-fair category claims from a rotating 250-domain indexed directory batch. Statement-level queue triggers register new domains; avoids full pending-queue DISTINCT scans while preserving live-lease exclusion, stale-lease recovery, fairness and SKIP LOCKED.';
 
 CREATE OR REPLACE FUNCTION public.claim_product_extraction_jobs(p_limit integer DEFAULT 2)
 RETURNS SETOF public.product_extraction_queue
@@ -213,9 +184,6 @@ SECURITY DEFINER
 SET search_path TO 'public'
 AS $function$
 BEGIN
-  -- Recover stale work in a bounded, non-blocking batch. Any stale row not
-  -- recovered because another transaction holds it remains processing and
-  -- therefore continues to block siblings from the same domain below.
   WITH stale_leases AS MATERIALIZED (
     SELECT q.id
     FROM public.product_extraction_queue q
@@ -238,10 +206,7 @@ BEGIN
   WITH domain_batch AS MATERIALIZED (
     SELECT d.domain
     FROM private.product_extraction_domain_claim_activity d
-    ORDER BY
-      d.last_probed_at ASC NULLS FIRST,
-      d.last_claimed_at,
-      d.domain
+    ORDER BY d.last_probed_at ASC NULLS FIRST, d.last_claimed_at, d.domain
     LIMIT greatest(250, least(coalesce(p_limit, 2) * 50, 500))
     FOR UPDATE OF d SKIP LOCKED
   ),
@@ -252,14 +217,32 @@ BEGIN
     WHERE d.domain = batch.domain
     RETURNING d.domain, d.last_claimed_at
   ),
+  priority_candidates AS MATERIALIZED (
+    SELECT DISTINCT ON (public.product_extraction_queue_domain(q.url))
+      q.id,
+      public.product_extraction_queue_domain(q.url) AS domain,
+      q.next_attempt_at,
+      q.created_at,
+      q.last_error,
+      coalesce(activity.last_claimed_at, '-infinity'::timestamptz) AS last_claimed_at
+    FROM public.product_extraction_queue q
+    LEFT JOIN private.product_extraction_domain_claim_activity activity
+      ON activity.domain = public.product_extraction_queue_domain(q.url)
+    WHERE q.status = 'pending'
+      AND q.next_attempt_at <= now()
+      AND q.attempts < q.max_attempts
+      AND (CASE WHEN q.last_error LIKE 'revalidate_gtin_%' THEN 0 ELSE 1 END) = 0
+    ORDER BY
+      public.product_extraction_queue_domain(q.url),
+      CASE WHEN q.last_error LIKE 'revalidate_gtin_%' THEN 0 ELSE 1 END,
+      q.next_attempt_at,
+      q.created_at,
+      q.id
+  ),
   domain_candidates AS MATERIALIZED (
-    SELECT
-      d.domain,
-      d.last_claimed_at,
-      candidate.id,
-      candidate.next_attempt_at,
-      candidate.created_at,
-      candidate.last_error
+    SELECT d.domain, d.last_claimed_at,
+           candidate.id, candidate.next_attempt_at,
+           candidate.created_at, candidate.last_error
     FROM probed_domains d
     CROSS JOIN LATERAL (
       SELECT q.id, q.next_attempt_at, q.created_at, q.last_error
@@ -268,11 +251,8 @@ BEGIN
         AND q.status = 'pending'
         AND q.next_attempt_at <= now()
         AND q.attempts < q.max_attempts
-      ORDER BY
-        CASE WHEN q.last_error LIKE 'revalidate_gtin_%' THEN 0 ELSE 1 END,
-        q.next_attempt_at,
-        q.created_at,
-        q.id
+      ORDER BY CASE WHEN q.last_error LIKE 'revalidate_gtin_%' THEN 0 ELSE 1 END,
+               q.next_attempt_at, q.created_at, q.id
       LIMIT 1
     ) candidate
     WHERE NOT EXISTS (
@@ -281,19 +261,31 @@ BEGIN
       WHERE public.product_extraction_queue_domain(active.url) = d.domain
         AND active.status = 'processing'
     )
+      AND NOT EXISTS (
+        SELECT 1 FROM priority_candidates priority
+        WHERE priority.domain = d.domain
+      )
+  ),
+  eligible_candidates AS MATERIALIZED (
+    SELECT priority.*
+    FROM priority_candidates priority
+    WHERE NOT EXISTS (
+      SELECT 1
+      FROM public.product_extraction_queue active
+      WHERE public.product_extraction_queue_domain(active.url) = priority.domain
+        AND active.status = 'processing'
+    )
+    UNION ALL
+    SELECT normal.*
+    FROM domain_candidates normal
   ),
   picked AS MATERIALIZED (
     SELECT q.id, candidate.domain
     FROM public.product_extraction_queue q
-    JOIN domain_candidates candidate
-      ON candidate.id = q.id
-    ORDER BY
-      CASE WHEN candidate.last_error LIKE 'revalidate_gtin_%' THEN 0 ELSE 1 END,
-      candidate.last_claimed_at,
-      candidate.next_attempt_at,
-      candidate.created_at,
-      candidate.domain,
-      q.id
+    JOIN eligible_candidates candidate ON candidate.id = q.id
+    ORDER BY CASE WHEN candidate.last_error LIKE 'revalidate_gtin_%' THEN 0 ELSE 1 END,
+             candidate.last_claimed_at, candidate.next_attempt_at,
+             candidate.created_at, candidate.domain, q.id
     FOR UPDATE OF q SKIP LOCKED
     LIMIT greatest(1, least(coalesce(p_limit, 2), 5))
   ),
@@ -322,8 +314,10 @@ END;
 $function$;
 
 COMMENT ON FUNCTION public.claim_product_extraction_jobs(integer) IS
-  'Domain-fair product claims from a rotating 250-domain indexed directory batch, with global revalidation priority within the batch and at most 100 stale-lease recoveries per call. Statement-level queue triggers register new domains; preserves same-domain exclusion, retry limits and SKIP LOCKED.';
+  'Domain-fair product claims from a rotating 250-domain indexed directory batch. A separate indexed priority pass preserves global GTIN revalidation priority; stale lease recovery remains limited to 100 rows per call. Statement-level triggers register new domains and SKIP LOCKED prevents same-domain overlap.';
 
+REVOKE ALL ON FUNCTION private.register_site_category_claim_domains() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION private.register_product_extraction_claim_domains() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.claim_site_category_pages(integer) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.claim_site_category_pages(integer) TO service_role;
 REVOKE ALL ON FUNCTION public.claim_product_extraction_jobs(integer) FROM PUBLIC, anon, authenticated;
