@@ -1,6 +1,9 @@
 -- SCRAPERCREATOR worker shard bootstrap v1.
 -- Derived from the production migration sequence, with all cron scheduling and coordinator-only/global-state migrations excluded.
 -- Apply only to newly-created empty worker projects. Do not apply to the coordinator.
+CREATE SCHEMA IF NOT EXISTS extensions;
+CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
+CREATE SCHEMA IF NOT EXISTS private;
 
 
 -- ===== SOURCE 20261219064400_universal_product_extractor_core.sql =====
@@ -101,19 +104,31 @@ begin
 end;
 $$;
 
-create or replace function public.verify_extractor_worker_token(p_token text)
-returns boolean
-language sql
-security definer
-set search_path = ''
-as $$
-  select coalesce(
-    p_token is not null and p_token <> ''
-    and exists (
-      select 1 from vault.decrypted_secrets s
-      where s.name='universal_product_extractor_worker'
-        and s.decrypted_secret=p_token
-    ), false
+CREATE TABLE IF NOT EXISTS private.worker_auth_tokens (
+  token_hash text PRIMARY KEY CHECK (token_hash ~ '^[0-9a-f]{64}$'),
+  token_name text NOT NULL DEFAULT 'extractor_worker',
+  is_active boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  last_used_at timestamptz
+);
+ALTER TABLE private.worker_auth_tokens ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON private.worker_auth_tokens FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON private.worker_auth_tokens TO service_role;
+
+CREATE OR REPLACE FUNCTION public.verify_extractor_worker_token(p_token text)
+RETURNS boolean
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT COALESCE(
+    p_token IS NOT NULL AND p_token <> ''
+    AND EXISTS (
+      SELECT 1 FROM private.worker_auth_tokens t
+      WHERE t.is_active
+        AND t.token_hash = encode(extensions.digest(convert_to(p_token,'UTF8'),'sha256'),'hex')
+    ),
+    false
   );
 $$;
 
@@ -204,20 +219,8 @@ grant all on public.gemini_daily_budget to service_role;
 revoke all on function public.reserve_gemini_daily_budget(integer,integer,integer,integer) from public,anon,authenticated;
 grant execute on function public.reserve_gemini_daily_budget(integer,integer,integer,integer) to service_role;
 
-do $$
-begin
-  if not exists (
-    select 1 from vault.decrypted_secrets
-    where name='universal_product_extractor_worker'
-  ) then
-    perform vault.create_secret(
-      encode(extensions.gen_random_bytes(32),'hex'),
-      'universal_product_extractor_worker',
-      'Private bearer token for the Universal Product Extractor scheduled worker'
-    );
-  end if;
-end
-$$;
+-- Worker auth is provisioned by the coordinator as a SHA-256 token hash; no Vault secret is generated here.
+
 
 -- Worker cron schedule intentionally omitted; coordinator owns dispatch.
 
@@ -4588,3 +4591,41 @@ GRANT EXECUTE ON FUNCTION public.record_gemini_api_usage(text,text,text,text,tex
 
 RESET lock_timeout;
 RESET statement_timeout;
+
+
+-- Worker-only runtime identity. No autonomous scheduling or domain self-assignment.
+CREATE TABLE IF NOT EXISTS private.scraper_worker_runtime (
+  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+  shard_id text,
+  coordinator_project_ref text NOT NULL DEFAULT 'dqbutacrhqqdlvcaheuh',
+  schema_version integer NOT NULL DEFAULT 1,
+  worker_version text,
+  status text NOT NULL DEFAULT 'standby'
+    CHECK (status IN ('standby','healthy','draining','disabled')),
+  max_active_extraction_jobs integer NOT NULL DEFAULT 2500
+    CHECK (max_active_extraction_jobs BETWEEN 1 AND 10000),
+  max_active_category_pages integer NOT NULL DEFAULT 2500
+    CHECK (max_active_category_pages BETWEEN 1 AND 10000),
+  last_heartbeat_at timestamptz,
+  registered_at timestamptz,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO private.scraper_worker_runtime(singleton,status)
+VALUES (true,'standby')
+ON CONFLICT (singleton) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS private.scraper_worker_domain_ownership (
+  domain text PRIMARY KEY,
+  route_epoch bigint NOT NULL CHECK (route_epoch > 0),
+  owner_shard_id text NOT NULL,
+  status text NOT NULL CHECK (status IN ('active','draining','paused')),
+  assigned_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE private.scraper_worker_runtime ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.scraper_worker_domain_ownership ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON private.scraper_worker_runtime, private.scraper_worker_domain_ownership FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON private.scraper_worker_runtime, private.scraper_worker_domain_ownership TO service_role;
+REVOKE ALL ON FUNCTION public.verify_extractor_worker_token(text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.verify_extractor_worker_token(text) TO service_role;
+-- No cron jobs, no copied domains, no queued work, and no scheduler starts in this bootstrap.
