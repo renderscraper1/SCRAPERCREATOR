@@ -126,7 +126,7 @@ CREATE OR REPLACE FUNCTION public.claim_scraper_cluster_outbox(
 RETURNS SETOF public.scraper_cluster_outbox
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path TO 'public', 'pg_temp'
+SET search_path TO 'pg_catalog', 'public', 'pg_temp'
 AS $function$
 BEGIN
   IF p_target_shard_id IS NULL OR length(p_target_shard_id) = 0 THEN
