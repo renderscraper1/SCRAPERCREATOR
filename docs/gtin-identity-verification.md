@@ -17,7 +17,7 @@ The accepted proof sources are:
 
 The verification RPC is executable only by `service_role`. Its evidence is stored as compact JSON metadata; raw HTML and secrets must not be stored there.
 
-A GTIN change automatically revokes previous product-to-GTIN proof. It must be independently checked again.
+A GTIN, product name or brand change automatically revokes previous product-to-GTIN proof. It must be independently checked again.
 
 ## Legacy data
 
