@@ -90,13 +90,11 @@ brand_rollup AS (
     (array_agg(
       brand_values.candidate_brand
       ORDER BY brand_values.supporting_store_count DESC,
-               brand_values.name_corroborated_store_count DESC,
                brand_values.normalized_brand
     ))[1] AS top_brand,
     (array_agg(
       brand_values.supporting_store_count
       ORDER BY brand_values.supporting_store_count DESC,
-               brand_values.name_corroborated_store_count DESC,
                brand_values.normalized_brand
     ))[1] AS top_brand_store_count,
     count(*) FILTER (
