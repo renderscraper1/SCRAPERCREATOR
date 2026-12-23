@@ -40,17 +40,17 @@ INSERT INTO public.site_category_pages(
 SELECT
   CASE
     WHEN n <= 447 THEN 'hot-store'
-    ELSE 'store-' || lpad((((n - 448) % 12700) + 1)::text, 4, '0')
+    ELSE 'store-' || lpad((((n - 448) % 12700) + 1)::text, 5, '0')
   END,
   'https://' ||
     CASE
       WHEN n <= 447 THEN 'hot-store'
-      ELSE 'store-' || lpad((((n - 448) % 12700) + 1)::text, 4, '0')
+      ELSE 'store-' || lpad((((n - 448) % 12700) + 1)::text, 5, '0')
     END || '.example/category/all',
   'https://' ||
     CASE
       WHEN n <= 447 THEN 'hot-store'
-      ELSE 'store-' || lpad((((n - 448) % 12700) + 1)::text, 4, '0')
+      ELSE 'store-' || lpad((((n - 448) % 12700) + 1)::text, 5, '0')
     END || '.example/category/page-' || n,
   'ledger-category-page-' || n,
   CASE WHEN n <= 447
