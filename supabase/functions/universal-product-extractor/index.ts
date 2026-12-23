@@ -2,6 +2,7 @@ import { robotsAllowed as sharedRobotsAllowed } from "../_shared/robots-policy.t
 import { emptyResponseErrorCode, isEmptyResponseErrorCode, readLimitedResponseBody } from "../_shared/fetch-diagnostics.ts";
 import { buildEvidenceAwareEnrichmentContext, estimateGeminiInputTokenReservation, missingProductFields } from "../_shared/enrichment-planning.ts";
 import { shouldWriteExtractionRun, type ExtractionRunOrigin } from "../_shared/extraction-run-policy.ts";
+import { buildStrategyLearningReport } from "../_shared/strategy-learning-report.ts";
 import { classifyGeminiFailure, nextGeminiDailyReset, parseGeminiCredentials, projectGeminiQuotaLimits, rotateGeminiCredentials, type GeminiCredentialConfig } from "../_shared/gemini-key-pool.ts";
 import {
   validateUrl, decodeEntities, cleanText, parsePriceValue, validGtin,
@@ -136,6 +137,54 @@ async function loadSiteProfile(domain: string): Promise<Dict | null> {
     return Array.isArray(rows) && rows.length ? rows[0] : null;
   } catch { return null; }
 }
+
+/**
+ * On-demand, read-only shadow strategy report.
+ * The fetched_at range and status predicate use product_extractions_price_refresh_idx;
+ * this endpoint is not called from the extraction or queue hot path.
+ */
+async function runStrategyLearningReport(windowHours: number, limit: number): Promise<Dict> {
+  const generatedAt = new Date();
+  const since = new Date(generatedAt.getTime() - windowHours * 60 * 60 * 1_000).toISOString();
+  const params = new URLSearchParams();
+  params.set("select", "id,url,domain,platform,fetched_at,updated_at,evidence,status");
+  params.set("status", "in.(complete,partial)");
+  params.set("fetched_at", "gte." + since);
+  params.set("order", "fetched_at.desc");
+  params.set("limit", String(limit));
+
+  const response = await dbFetch("product_extractions?" + params.toString());
+  if (!response.ok) throw new Error("strategy_learning_read_failed_" + response.status);
+  const rows = await response.json();
+  if (!Array.isArray(rows)) throw new Error("strategy_learning_invalid_sample_response");
+
+  const report = buildStrategyLearningReport(rows, {
+    generatedAt: generatedAt.toISOString(),
+    maxItems: 60,
+  });
+  return {
+    ...report,
+    source: {
+      table: "public.product_extractions",
+      timestamp_column: "fetched_at",
+      window_hours: windowHours,
+      fetched_at_gte: since,
+      row_limit: limit,
+      rows_fetched: rows.length,
+      index_expected: "product_extractions_price_refresh_idx",
+    },
+    safeguards: {
+      worker_only: true,
+      advisory_only: true,
+      selection_changed: false,
+      extraction_precedence_changed: false,
+      database_writes_performed: false,
+      product_rows_modified: false,
+      queue_or_worker_jobs_touched: false,
+    },
+  };
+}
+
 
 async function loadCatalogCategoryContext(categoryId: string | null | undefined): Promise<Dict | null> {
   const id = String(categoryId || "").trim();
@@ -1083,7 +1132,13 @@ async function processQueue(batchSize: number, enrichmentBatchSize = 1): Promise
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS_HEADERS });
   if (req.method === "GET") {
-    return json({ service: "universal-product-extractor", version: "1.0.0", actions: ["extract","enqueue"], worker: "scheduled" });
+    return json({
+      service: "universal-product-extractor",
+      version: "1.0.0",
+      actions: ["extract","enqueue"],
+      worker_actions: ["process","evaluate_strategy_learning"],
+      worker: "scheduled",
+    });
   }
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
 
@@ -1102,6 +1157,18 @@ Deno.serve(async (req: Request) => {
     if (action === "process") {
       if (actor !== "worker") return json({ error: "worker_only" }, 403);
       return json(await processQueue(Number(body.batch_size || 2), Number(body.enrichment_batch_size ?? 1)));
+    }
+    if (action === "evaluate_strategy_learning") {
+      if (actor !== "worker") return json({ error: "worker_only" }, 403);
+      const windowHours = Number(body.window_hours ?? 24);
+      const limit = Number(body.limit ?? 800);
+      if (!Number.isInteger(windowHours) || windowHours < 1 || windowHours > 48) {
+        return json({ error: "strategy_learning_window_hours_out_of_range" }, 400);
+      }
+      if (!Number.isInteger(limit) || limit < 100 || limit > 800) {
+        return json({ error: "strategy_learning_limit_out_of_range" }, 400);
+      }
+      return json(await runStrategyLearningReport(windowHours, limit));
     }
     if (actor !== "user") return json({ error: "user_auth_required" }, 403);
     if (action === "enqueue") {

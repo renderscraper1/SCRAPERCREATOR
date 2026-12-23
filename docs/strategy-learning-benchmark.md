@@ -33,7 +33,7 @@ Results are classified as `insufficient_holdout_evidence`, `holdout_rejected`, o
 
 Corroboration and parser validity are quality proxies, not labelled ground truth. A holdout-supported strategy is therefore an **advisory candidate**, not proof of correctness and not permission to change extraction precedence. It must not by itself mark a product complete, invent a missing field, overwrite source evidence, or trigger a site-specific manual patch.
 
-The benchmark helper is not yet invoked by the production worker and learned profiles are not yet consumed by extraction. The production extractor remains v43 and the discovery worker remains v27. No worker schedule, queue, product row or production precedence is changed by this benchmark code.
+The benchmark is exposed as a worker-only, on-demand report action in the extractor code, but it is not called by `processQueue`, is not scheduled, and is not consumed by extraction precedence. The existing `site_field_strategy_recommendations` profile view remains informational and is not the shadow-trial evaluator. As of 2026-12-23, production Edge Functions remain extractor v48 and discovery v29; the report action is code-only until a separately approved deployment. No worker schedule, queue, product row or production precedence is changed by this benchmark code.
 
 ## Production activation gates
 
@@ -46,3 +46,26 @@ Before the benchmark can drive an automatic selector:
 5. Run a reversible shadow/canary selector and demonstrate a broad improvement without increasing false positives or manual intervention.
 
 A per-store patch is not a substitute for passing these system-wide gates.
+
+
+## On-demand worker-only evaluation report
+
+The extractor code includes an on-demand `evaluate_strategy_learning` worker action. It is deliberately separate from `process` and is not scheduled:
+- It accepts only the verified worker token, not ordinary user authentication.
+- It reads at most 800 `complete`/`partial` product rows from a bounded 1–48 hour window, default 24 hours.
+- The query filters and orders by `fetched_at`, using the existing partial `product_extractions_price_refresh_idx`; it does not filter or sort on the unindexed `updated_at` column.
+- The report builder keeps only records whose `_strategy_shadow` marker says sampled shadow and whose `_strategy_trials.mode` is `shadow`.
+- It returns aggregate counts plus product-level domain holdout and unseen-domain platform/global holdout results. The response is advisory and previews at most 60 groups/evaluations.
+- It performs no database writes, does not touch the queue, is not called from each extraction, and never changes method precedence.
+
+Example worker request:
+
+```json
+{
+  "action": "evaluate_strategy_learning",
+  "window_hours": 24,
+  "limit": 800
+}
+```
+
+This is an on-demand diagnostic in the codebase, not an active cron or a production deployment. The last verified production Edge Function versions remain extractor v48 and discovery v29 (2026-12-23). A report result of `holdout_supported` is still advisory; independent labelled truth and an unseen-domain quality gate are required before any selector or canary.
