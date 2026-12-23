@@ -635,6 +635,62 @@ test("preserves explicit EAN provenance when the labelled code appears before H1
   expect(result.evidence.ean).toMatchObject({ method: "visible_labelled_barcode" });
 });
 
+test("replays seven bounded live product HTML snippets and matches their verified GTIN references", () => {
+  // Compact excerpts from current rendered product pages fetched on 2026-12-23.
+  // These are product-region snapshots, not full origin HTML responses.
+  const samples = [
+    {
+      label: "Farmalife Dove, GTIN after H1",
+      url: "https://www.farmalife.com.ar/dove-sh-bond-intense-repair-12x400ml--3030601824/p",
+      expectedGtin: "7791293051017",
+      html: "<!doctype html><html><body><h1>Shampoo Dove Bond Intense Repair 400 Ml</h1><p>7791293051017</p><p>$ 11.252,24</p></body></html>",
+    },
+    {
+      label: "Farmalife Skip, GTIN after H1",
+      url: "https://www.farmalife.com.ar/skip-jab-liq-conc-ciclo-corto-limpieza-activa-bot-x-800ml--3030607670/p",
+      expectedGtin: "7791290796409",
+      html: "<!doctype html><html><body><h1>Jabón Líquido Concentrado Skip Para Ciclo Corto Limpieza Activa Botella 800 Ml</h1><p>7791290796409</p><p>$ 12.739,55</p></body></html>",
+    },
+    {
+      label: "Josimar Milkaut yogurt, GTIN after H1",
+      url: "https://www.josimar.com.ar/yogur-cremoso-natural-sin-lactosa-milkaut-300-gr/p",
+      expectedGtin: "7794820903612",
+      html: "<!doctype html><html><body><h1>Yogur Cremoso Natural sin Lactosa Milkaut 300 gr</h1><p>7794820903612</p><p>$ 3.100,00</p></body></html>",
+    },
+    {
+      label: "Josimar Arcor juice, GTIN before H1",
+      url: "https://www.josimar.com.ar/jugo-en-polvo-anana-arcor-18-gr/p",
+      expectedGtin: "7790580141516",
+      html: "<!doctype html><html><body><p>7790580141516</p><h1>Jugo en Polvo Anana Arcor 15 gr</h1><p>$ 399,00</p></body></html>",
+    },
+    {
+      label: "Josimar Alicante bicarbonate, GTIN before H1",
+      url: "https://www.josimar.com.ar/alicante-bicarbonato-50gr-2/p",
+      expectedGtin: "7790150430392",
+      html: "<!doctype html><html><body><p>7790150430392</p><h1>Bicarbonato Alicante 50 gr</h1><p>$ 879,00</p></body></html>",
+    },
+    {
+      label: "Josimar Gallo rice, GTIN before H1",
+      url: "https://www.josimar.com.ar/arroz-preparado-queso-gallo-240-gr/p",
+      expectedGtin: "7790070432261",
+      html: "<!doctype html><html><body><p>7790070432261</p><h1>Arroz Preparado Queso Gallo 240 gr</h1><p>$ 2.650,00</p></body></html>",
+    },
+    {
+      label: "Josimar Nescafe coffee, GTIN before H1",
+      url: "https://www.josimar.com.ar/cafe-gold-intenso-nescafe-250-gr/p",
+      expectedGtin: "8445290114174",
+      html: "<!doctype html><html><body><p>8445290114174</p><h1>Cafe Gold Intenso Nescafe 250 gr</h1><p>$ 23.349,00</p></body></html>",
+    },
+  ] as const;
+
+  expect(samples).toHaveLength(7);
+  for (const sample of samples) {
+    const result = extractData(sample.html, new URL(sample.url));
+    expect(result.fields.ean, sample.label).toBe(sample.expectedGtin);
+    expect(result.evidence.ean?.method, sample.label).toBe("visible_product_gtin_near_heading");
+  }
+});
+
 test("keeps a product unresolved when multiple unlabelled GTINs appear immediately before H1", () => {
   const html = `<!doctype html><html><body>
     <section><p>7791293030777, 7791293043357, 7791293045733</p>
