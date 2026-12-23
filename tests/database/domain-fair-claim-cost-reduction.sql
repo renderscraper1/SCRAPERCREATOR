@@ -78,6 +78,12 @@ BEGIN
 END;
 $category_domain_registry$;
 
+CREATE TEMP TABLE category_probe_batch AS
+SELECT domain
+FROM private.site_category_domain_claim_activity
+ORDER BY last_probed_at ASC NULLS FIRST, last_claimed_at, domain
+LIMIT 250;
+
 CREATE TEMP TABLE category_first_batch AS
 SELECT * FROM public.site_category_pages WHERE false;
 CREATE TEMP TABLE category_second_batch AS
@@ -112,6 +118,13 @@ BEGIN
   IF (SELECT count(*) FROM private.site_category_domain_claim_activity
       WHERE last_claimed_at >= now() - interval '1 minute') <> 4 THEN
     RAISE EXCEPTION 'category activity ledger should record exactly four recent claims';
+  END IF;
+
+  IF (SELECT count(*)
+      FROM pg_temp.category_probe_batch batch
+      JOIN private.site_category_domain_claim_activity d USING (domain)
+      WHERE d.last_probed_at IS NOT NULL) <> 4 THEN
+    RAISE EXCEPTION 'category probe cursor should advance only the four claimed domains when the batch has more ready work';
   END IF;
 
   started_at := clock_timestamp();
@@ -212,6 +225,12 @@ BEGIN
 END;
 $product_domain_registry$;
 
+CREATE TEMP TABLE product_probe_batch AS
+SELECT domain
+FROM private.product_extraction_domain_claim_activity
+ORDER BY last_probed_at ASC NULLS FIRST, last_claimed_at, domain
+LIMIT 250;
+
 CREATE TEMP TABLE product_first_batch AS
 SELECT * FROM public.product_extraction_queue WHERE false;
 CREATE TEMP TABLE product_second_batch AS
@@ -246,6 +265,13 @@ BEGIN
   IF (SELECT count(*) FROM private.product_extraction_domain_claim_activity
       WHERE last_claimed_at >= now() - interval '1 minute') <> 5 THEN
     RAISE EXCEPTION 'product activity ledger should record exactly five recent claims';
+  END IF;
+
+  IF (SELECT count(*)
+      FROM pg_temp.product_probe_batch batch
+      JOIN private.product_extraction_domain_claim_activity d USING (domain)
+      WHERE d.last_probed_at IS NOT NULL) <> 5 THEN
+    RAISE EXCEPTION 'product probe cursor should advance only the five claimed domains when the batch has more ready work';
   END IF;
 
   started_at := clock_timestamp();
