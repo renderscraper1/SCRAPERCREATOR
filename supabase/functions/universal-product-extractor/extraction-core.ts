@@ -984,8 +984,9 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
   // variable. Multiple distinct nearby GTINs are ambiguous: do not guess.
   const nearbyVisibleGtin = findUniqueVisibleProductGtinAfterHeading(html);
   const nearbyVisibleGtinAmbiguous = nearbyVisibleGtin.candidateCount > 1;
+  const replaceableEanSources = new Set(["script_variable", "json_ld_or_embedded_product"]);
   if (nearbyVisibleGtin.value &&
-      (!fields.ean || evidence.ean?.method === "script_variable")) {
+      (!fields.ean || replaceableEanSources.has(String(evidence.ean?.method || "")))) {
     if (fields.ean && fields.ean !== nearbyVisibleGtin.value) {
       rejectQuality("ean", fields.ean, "script_gtin_conflicts_with_unique_visible_heading_gtin");
     }
