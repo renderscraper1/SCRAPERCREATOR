@@ -32,16 +32,6 @@ BEGIN
      OR has_table_privilege('authenticated','public.scraper_cluster_inbox','INSERT') THEN
     RAISE EXCEPTION 'client roles must not have access to cluster control tables';
   END IF;
-  BEGIN
-    INSERT INTO public.scraper_cluster_outbox(
-      idempotency_key,target_shard_id,event_type,domain,status,lease_until
-    ) VALUES (
-      'invalid-pending-lease','worker_a','worker.metrics','fixture-shop.example','pending',now()
-    );
-    RAISE EXCEPTION 'a non-leased event must not retain a lease timestamp';
-  EXCEPTION WHEN check_violation THEN
-    NULL;
-  END;
   IF NOT has_table_privilege('service_role','public.scraper_cluster_shards','SELECT')
      OR NOT has_function_privilege('service_role',
        'public.claim_scraper_cluster_outbox(text,integer,integer)','EXECUTE') THEN
@@ -57,6 +47,21 @@ INSERT INTO public.scraper_cluster_shards(
   ('worker_a','aaaaaaaaaaaaaaaaaaaa','https://aaaaaaaaaaaaaaaaaaaa.supabase.co','us-east-1','healthy',1,'test',1,repeat('a',64)),
   ('worker_b','bbbbbbbbbbbbbbbbbbbb','https://bbbbbbbbbbbbbbbbbbbb.supabase.co','us-west-1','healthy',1,'test',1,repeat('b',64)),
   ('worker_c','cccccccccccccccccccc','https://cccccccccccccccccccc.supabase.co','sa-east-1','provisioning',1,'test',1,repeat('c',64));
+
+DO $lease_constraint$
+BEGIN
+  BEGIN
+    INSERT INTO public.scraper_cluster_outbox(
+      idempotency_key,target_shard_id,event_type,domain,status,lease_until
+    ) VALUES (
+      'invalid-pending-lease','worker_a','worker.metrics','fixture-shop.example','pending',now()
+    );
+    RAISE EXCEPTION 'a non-leased event must not retain a lease timestamp';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+END;
+$lease_constraint$;
 
 INSERT INTO public.scraper_cluster_domain_routes(domain, shard_id)
 VALUES ('fixture-shop.example','worker_a');
