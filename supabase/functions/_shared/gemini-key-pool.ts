@@ -121,7 +121,7 @@ export function rotateGeminiCredentials(
   return [...credentials.slice(offset), ...credentials.slice(0, offset)];
 }
 
-function nextPacificMidnight(now: Date): Date {
+export function nextGeminiDailyReset(now = new Date()): Date {
   const currentDay = new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/Los_Angeles",
     year: "numeric",
@@ -190,7 +190,7 @@ export function classifyGeminiFailure(
     let retryAt: Date;
     let cooldownSeconds: number;
     if (/requests?[_\\s-]*per[_\\s-]*day|requestsperday|rpd|tokens?[_\\s-]*per[_\\s-]*day|tokensperday|tpd|daily quota/.test(lower)) {
-      retryAt = nextPacificMidnight(now);
+      retryAt = nextGeminiDailyReset(now);
       cooldownSeconds = Math.max(1, Math.ceil((retryAt.getTime() - now.getTime()) / 1_000));
     } else if (/spend.?based|spend.*limit|limit.*spend|billing tier cap|monthly spend cap/.test(lower)) {
       cooldownSeconds = Math.max(600, providerDelay);
