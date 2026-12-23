@@ -312,6 +312,10 @@ async function geminiFallback(url: string, fields: Dict, pageExcerpt: string): P
     env("GEMINI_API_KEYS"),
     env("GEMINI_API_KEY"),
     env("GEMINI_PROJECT_ID"),
+    {
+      dailyInputTokenBudget: Math.max(2_400, Number(env("GEMINI_DAILY_INPUT_TOKEN_BUDGET") || 80_000)),
+      dailyOutputTokenBudget: Math.max(180, Number(env("GEMINI_DAILY_OUTPUT_TOKEN_BUDGET") || 10_000)),
+    },
   );
   if (!credentials.length) {
     return { used: false, error: "gemini_api_key_not_configured", input_tokens: 0, output_tokens: 0 };
