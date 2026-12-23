@@ -389,8 +389,8 @@ function firstExplicitProductName(context: string): string {
 
 /**
  * Inspect enclosing objects from nearest to farthest. The first object with
- * an explicit name owns the GTIN decision. Unnamed variant wrappers may inherit
- * the nearest parent object's explicit product name.
+ * an explicit name owns the GTIN decision. Unnamed wrappers may inherit the
+ * parent name only when no competing identifiers make the collection ambiguous.
  */
 function isChildOfMultiIdentifierCollection(child: string, parent: string): boolean {
   const childAt = parent.lastIndexOf(child);
@@ -1470,7 +1470,7 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
       product_price_markers: productPriceMarkers,
       product_region_chars: productRegion.length,
       product_metadata_window_chars: productMetadataWindow.length,
-      product_metadata_has_brand_label: /(?:marca|brand|fabricante|manufacturer|vendor)\s*:/i.test(productMetadataWindow),
+      product_metadata_has_brand_label: /(?:marca|brand|fabricante|manufacturer|vendor)\\s*:/i.test(productMetadataWindow),
       product_region_has_contact_cta: /\bcontactanos\b|\bcontacta(?:r|nos)\b/i.test(productRegionText),
       product_region_has_code_label: /\b(?:cod(?:igo)?\.?|c\.?\s*barras?)\s*:/i.test(productRegionText),
       product_region_has_price_markup: productHasPriceMarkup,
