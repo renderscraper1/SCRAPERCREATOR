@@ -538,6 +538,27 @@ test("prefers a unique visible GTIN below the heading over a conflicting script 
   );
 });
 
+test("replaces a checksum-valid short internal product code with the unique visible GTIN", () => {
+  const html = `<!doctype html><html><body>
+    <h1>Yogur Cremoso Natural sin Lactosa Milkaut 300 gr</h1>
+    <p>7794820903612</p>
+    <script id="product-config">
+      window.product = {
+        name: "Yogur Cremoso Natural sin Lactosa Milkaut 300 gr",
+        ean: "00016100"
+      };
+    </script>
+  </body></html>`;
+  const result = extractData(html, new URL("https://fixture.example/product/yogur-milkaut-300g"));
+  expect(result.fields.ean).toBe("7794820903612");
+  expect(result.evidence.ean).toMatchObject({ method: "visible_product_gtin_near_heading" });
+  expect(result.evidence._quality?.rejected_candidates).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ field: "ean", value: "00016100", reason: "script_gtin_conflicts_with_unique_visible_heading_gtin" }),
+    ]),
+  );
+});
+
 test("keeps the EAN empty when multiple labelled GTINs appear near the current heading", () => {
   const html = `<!doctype html><html><body>
     <h1>Shampoo Sedal Ceramidas x 340ml</h1>
