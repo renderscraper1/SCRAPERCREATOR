@@ -429,6 +429,78 @@ test("allows a nameless nested variant to inherit its immediate product object's
   expect(result.evidence.ean).toMatchObject({method:"script_variable",confidence:0.90});
 });
 
+test("rejects a GTIN from an unnamed child when multiple sibling variants share a parent product name",()=>{
+  const html=`<!doctype html><html><body>
+    <h1>Axe Gold Deodorant</h1>
+    <script id="product-config">
+      window.product = {
+        name: "Axe Gold Deodorant",
+        variants: [
+          { sku: "AXE-GOLD-150", ean: "7791293046877" },
+          { sku: "AXE-GOLD-200", ean: "7791293043845" }
+        ]
+      };
+    </script>
+  </body></html>`;
+  const result=extractData(html,new URL("https://fixture.example/product/axe-gold"));
+  expect(result.fields.ean).toBe("");
+  expect(result.evidence.ean).toBeUndefined();
+});
+
+test("selects only the script GTIN from the explicitly named current size variant",()=>{
+  const html=`<!doctype html><html><body>
+    <h1>Axe Gold Deodorant 150 ml</h1>
+    <script id="product-config">
+      window.product = {
+        name: "Axe Gold Deodorant",
+        variants: [
+          { name: "Axe Gold Deodorant 200 ml", ean: "7791293043845" },
+          { name: "Axe Gold Deodorant 150 ml", ean: "7791293046877" }
+        ]
+      };
+    </script>
+  </body></html>`;
+  const result=extractData(html,new URL("https://fixture.example/product/axe-gold-150ml"));
+  expect(result.fields.ean).toBe("7791293046877");
+  expect(result.evidence.ean).toMatchObject({method:"script_variable",confidence:0.90});
+});
+
+test("does not accept an ambiguous eight-digit value from a generic EAN script key",()=>{
+  const html=`<!doctype html><html><body>
+    <h1>Yerba Mate Aguantadora 500 g</h1>
+    <script id="product-config">
+      window.product = { name: "Yerba Mate Aguantadora 500 g", ean: "12345670" };
+    </script>
+  </body></html>`;
+  const result=extractData(html,new URL("https://fixture.example/product/yerba-aguantadora-500g"));
+  expect(result.fields.ean).toBe("");
+  expect(result.evidence.ean).toBeUndefined();
+});
+
+test("preserves explicitly typed GTIN-8 script identifiers",()=>{
+  const html=`<!doctype html><html><body>
+    <h1>Producto EAN 8 de prueba</h1>
+    <script id="product-config">
+      window.product = { name: "Producto EAN 8 de prueba", gtin8: "12345670" };
+    </script>
+  </body></html>`;
+  const result=extractData(html,new URL("https://fixture.example/product/producto-ean8"));
+  expect(result.fields.ean).toBe("12345670");
+  expect(result.evidence.ean).toMatchObject({method:"script_variable",confidence:0.90});
+});
+
+test("rejects a script identifier when a descriptive product variant token differs",()=>{
+  const html=`<!doctype html><html><body>
+    <h1>Yogur Milkaut Frutilla 190 g</h1>
+    <script id="product-config">
+      window.product = { name: "Yogur Milkaut Vainilla 190 g", ean: "7794820903612" };
+    </script>
+  </body></html>`;
+  const result=extractData(html,new URL("https://fixture.example/product/yogur-milkaut-frutilla-190g"));
+  expect(result.fields.ean).toBe("");
+  expect(result.evidence.ean).toBeUndefined();
+});
+
 test("ignores a visible labelled EAN outside the bounded current-product region",()=>{
   const unrelatedPageContent = "related catalog content ".repeat(1900);
   const html=`<!doctype html><html><body>

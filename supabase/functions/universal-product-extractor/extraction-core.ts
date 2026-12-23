@@ -329,20 +329,51 @@ function enclosingObjectContexts(source: string, position: number): string[] {
   return contexts;
 }
 
+function productVariantTokens(value: string): string[] {
+  const normalized = normalizedProductContext(value)
+    .replace(/(\d)([a-z])/g, "$1 $2")
+    .replace(/([a-z])(\d)/g, "$1 $2");
+  const tokens = normalized.split(/\s+/).filter(Boolean);
+  const aliases: Record<string, string> = {
+    gr: "g", gramo: "g", gramos: "g",
+    lt: "l", litro: "l", litros: "l",
+    cc: "ml",
+    mililitro: "ml", mililitros: "ml",
+  };
+  const units = new Set(["g","kg","mg","ml","l","cm","mm","gb","tb","w","kw"]);
+  const variants: string[] = [];
+  for (let index = 0; index < tokens.length; index++) {
+    if (!/^\d+$/.test(tokens[index])) continue;
+    const rawUnit = tokens[index + 1] || "";
+    const unit = aliases[rawUnit] || rawUnit;
+    variants.push(tokens[index] + (units.has(unit) ? unit : ""));
+  }
+  return variants;
+}
+
 function productNameMatchesContext(productName: string, context: string): boolean {
   const target = normalizedProductContext(productName);
   const normalizedContext = normalizedProductContext(context);
   if (!target || !normalizedContext) return false;
+
+  // A named product object must agree on numeric variant markers (size,
+  // capacity, model, pack count). A broad token overlap must never associate
+  // a GTIN for 200 ml with a page for the 150 ml variant.
+  const targetVariants = productVariantTokens(productName);
+  const contextVariants = new Set(productVariantTokens(context));
+  if (targetVariants.some((variant) => !contextVariants.has(variant))) return false;
   if (normalizedContext.includes(target)) return true;
 
   const stopWords = new Set([
     "de","del","la","las","el","los","y","con","para","por","en","un","una","the","and","of",
   ]);
   const tokens = target.split(" ").filter((token) => token.length > 2 && !stopWords.has(token));
-  if (!tokens.length) return false;
+  if (tokens.length < 2) return normalizedContext === target;
   const contextTokens = new Set(normalizedContext.split(" "));
   const matches = tokens.filter((token) => contextTokens.has(token)).length;
-  const required = Math.min(tokens.length, Math.max(2, Math.ceil(tokens.length * 0.6)));
+  // Script identifiers are high-impact identity fields. Require a strong
+  // product-name overlap instead of accepting a 60% match across sibling SKUs.
+  const required = Math.min(tokens.length, Math.max(2, Math.ceil(tokens.length * 0.9)));
   return matches >= required;
 }
 
@@ -358,16 +389,39 @@ function firstExplicitProductName(context: string): string {
 
 /**
  * Inspect enclosing objects from nearest to farthest. The first object with
- * an explicit name owns the GTIN decision. Unnamed variant wrappers may inherit
- * the nearest parent object's explicit product name.
+ * an explicit name owns the GTIN decision. Unnamed wrappers may inherit the
+ * parent name only when no competing identifiers make the collection ambiguous.
  */
+function isChildOfMultiIdentifierCollection(child: string, parent: string): boolean {
+  const childAt = parent.lastIndexOf(child);
+  if (childAt < 0) return false;
+  const prefix = parent.slice(0, childAt);
+  const collectionMarkers = [
+    ...prefix.matchAll(/["']?(?:variants?|options?|offers?|recommendations?|related[_ ]?products?|items|products)["']?\s*[:=]\s*\[/gi),
+  ];
+  const collection = collectionMarkers.at(-1);
+  if (!collection || collection.index == null) return false;
+
+  // If multiple GTIN-like fields exist under a named parent's variant/list
+  // collection, a nameless child cannot be mapped to the currently selected
+  // variant. Do not inherit the parent's product name for an arbitrary child.
+  const collectionContent = parent.slice(collection.index);
+  const identifierKeys = collectionContent.match(
+    /\b(?:isbn(?:10|13)?|gtin(?:8|12|13|14)?|ean(?:8|12|13|14)?|barcode|bar_code)\b\s*[:=]/gi,
+  ) || [];
+  return identifierKeys.length > 1;
+}
+
 function scriptIdentifierMatchesCurrentProduct(
   productName: string,
   contexts: string[],
 ): boolean {
-  for (const context of contexts) {
-    const explicitName = firstExplicitProductName(context);
+  for (let index = 0; index < contexts.length; index++) {
+    const explicitName = firstExplicitProductName(contexts[index]);
     if (!explicitName) continue;
+    if (index > 0 && isChildOfMultiIdentifierCollection(contexts[index - 1], contexts[index])) {
+      return false;
+    }
     return productNameMatchesContext(productName, explicitName);
   }
   return false;
@@ -390,9 +444,17 @@ function findScopedScriptIdentifier(
     keyed.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = keyed.exec(chunk))) {
-      const isIsbn = /^isbn/i.test(match[1]);
+      const fieldName = match[1].toLowerCase();
+      const isIsbn = /^isbn/i.test(fieldName);
       const value = isIsbn ? validIsbn(match[2]) : validGtin(match[2]);
       if (!value) continue;
+
+      // Short numeric values under a generic "ean"/"gtin" key are commonly
+      // seller SKUs. Require an explicit EAN-8/GTIN-8 field name or a dedicated
+      // barcode key instead of trusting checksum validity alone.
+      const digitLength = String(value).replace(/\D/g, "").length;
+      if (digitLength === 8 && (fieldName === "ean" || fieldName === "gtin")) continue;
+
       const contexts = enclosingObjectContexts(chunk, match.index);
       if (scriptIdentifierMatchesCurrentProduct(productName, contexts)) {
         return { value, isIsbn };
