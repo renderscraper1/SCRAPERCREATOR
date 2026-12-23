@@ -200,7 +200,7 @@ export function classifyGeminiFailure(
       cooldownSeconds = Math.max(600, providerDelay);
       retryAt = new Date(now.getTime() + cooldownSeconds * 1_000);
     } else {
-      cooldownSeconds = Math.max(providerDelay, 60);
+      cooldownSeconds = providerDelay > 0 ? providerDelay : 60;
       retryAt = new Date(now.getTime() + cooldownSeconds * 1_000);
     }
     return {
