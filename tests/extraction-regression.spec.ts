@@ -570,6 +570,11 @@ test("keeps the EAN empty when multiple labelled GTINs appear near the current h
   const result = extractData(html, new URL("https://fixture.example/product/shampoo-sedal-340ml"));
   expect(result.fields.ean).toBe("");
   expect(result.evidence.ean).toBeUndefined();
+  expect(result.evidence._quality?.rejected_candidates).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ field: "ean", reason: "ambiguous_multiple_gtins_near_product_heading" }),
+    ]),
+  );
 });
 
 test("does not accept a short numeric seller identifier as an unlabelled GTIN below the heading", () => {
