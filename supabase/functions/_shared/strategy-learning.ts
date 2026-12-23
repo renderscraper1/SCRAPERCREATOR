@@ -689,6 +689,9 @@ export interface StrategyHoldoutEvaluation {
   holdout_corroborated_valid_page_rate: number;
   holdout_corroborated_valid_wilson_lower_95: number;
   baseline_legacy_selected_valid_page_rate: number;
+  /** Same-metric comparison: valid candidate pages minus legacy selected valid pages. */
+  valid_candidate_improvement_over_legacy: number;
+  /** Retained diagnostic: corroborated candidate pages minus legacy selected valid pages. */
   corroborated_improvement_over_legacy: number;
   recommendation: StrategyHoldoutEvaluationRecommendation;
   recommendation_reasons: string[];
@@ -740,7 +743,12 @@ export function evaluateStrategyLearningHoldout(
     const corroboratedPageRate = heldOut?.corroborated_valid_page_rate ?? 0;
     const wilsonLower = heldOut?.corroborated_valid_wilson_lower_95 ?? 0;
     const legacySelectedValidRate = heldOut?.legacy_selected_valid_page_rate ?? 0;
-    const improvement = Math.round((corroboratedPageRate - legacySelectedValidRate) * 10_000) / 10_000;
+    // Compare like with like for promotion: both rates measure valid product-page
+    // candidates. Corroboration remains an independent quality gate below.
+    const validCandidateImprovement = Math.round((validPageRate - legacySelectedValidRate) * 10_000) / 10_000;
+    // Keep the stricter corroboration-vs-baseline diagnostic for observability,
+    // but do not use this mixed metric as the promotion improvement test.
+    const corroboratedImprovement = Math.round((corroboratedPageRate - legacySelectedValidRate) * 10_000) / 10_000;
 
     const minHoldoutAttempts = options.minHoldoutAttempts?.[candidate.scope] ??
       Math.max(8, Math.ceil(candidate.thresholds_used.minAttempts * 0.2));
@@ -774,7 +782,7 @@ export function evaluateStrategyLearningHoldout(
     if (wilsonLower < candidate.thresholds_used.minWilsonLowerBound) {
       qualityReasons.push("holdout_wilson_lower_bound_below_threshold");
     }
-    if (improvement < minImprovement) {
+    if (validCandidateImprovement < minImprovement) {
       qualityReasons.push("holdout_did_not_improve_over_legacy");
     }
 
@@ -809,7 +817,8 @@ export function evaluateStrategyLearningHoldout(
       holdout_corroborated_valid_page_rate: corroboratedPageRate,
       holdout_corroborated_valid_wilson_lower_95: wilsonLower,
       baseline_legacy_selected_valid_page_rate: legacySelectedValidRate,
-      corroborated_improvement_over_legacy: improvement,
+      valid_candidate_improvement_over_legacy: validCandidateImprovement,
+      corroborated_improvement_over_legacy: corroboratedImprovement,
       recommendation,
       recommendation_reasons: reasons,
       thresholds_used: candidate.thresholds_used,
