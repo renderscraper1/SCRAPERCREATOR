@@ -32,7 +32,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: extraction-regression-${{ github.workflow }}-${{ github.ref }}-v2
+  # Isolate bounded diagnostic retries from an older runner that may be stuck.
+  group: extraction-regression-${{ github.workflow }}-${{ github.ref }}-v3
   cancel-in-progress: true
 jobs:
   extraction-regression:
