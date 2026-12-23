@@ -307,10 +307,46 @@ test("held-out evaluation requires independent quality and improvement over the 
     holdout_valid_candidate_page_rate: 1,
     holdout_corroborated_valid_page_rate: 1,
     baseline_legacy_selected_valid_page_rate: 0,
+    valid_candidate_improvement_over_legacy: 1,
     corroborated_improvement_over_legacy: 1,
     recommendation: "holdout_supported",
     recommendation_reasons: ["holdout_quality_and_legacy_improvement_passed"],
   });
+});
+
+test("compares valid-candidate improvement with the legacy baseline using the same metric", () => {
+  const training = Array.from({ length: 40 }, (_, index) =>
+    makeRecord(index, "shop-a.example", {
+      structuredValid: true,
+      structuredCorroborated: true,
+      legacyValid: false,
+    })
+  );
+  const holdout = Array.from({ length: 12 }, (_, index) =>
+    makeRecord(index + 100, "shop-a.example", {
+      // The candidate is valid on 11/12 pages, while independent corroboration
+      // is present on 8/12 and the legacy method is valid on 9/12.
+      structuredValid: index < 11,
+      structuredCorroborated: index < 8,
+      legacyValid: index < 9,
+    })
+  );
+
+  const evaluations = evaluateStrategyLearningHoldout(training, holdout, { scopes: ["domain"] });
+  const strategy = evaluations.find((item) =>
+    item.scope === "domain" &&
+    item.strategy_id === "brand:json_ld_or_embedded_product"
+  );
+
+  expect(strategy).toMatchObject({
+    holdout_attempts: 12,
+    holdout_valid_candidate_page_rate: 11 / 12,
+    holdout_corroborated_valid_page_rate: 8 / 12,
+    baseline_legacy_selected_valid_page_rate: 9 / 12,
+    valid_candidate_improvement_over_legacy: 2 / 12,
+    recommendation: "holdout_supported",
+  });
+  expect(strategy?.corroborated_improvement_over_legacy).toBeCloseTo(-1 / 12, 4);
 });
 
 test("held-out evaluation rejects a candidate whose corroboration collapses on unseen products", () => {
@@ -413,6 +449,7 @@ test("held-out evaluation rejects a valid strategy that does not improve on the 
 
   expect(strategy?.holdout_corroborated_valid_page_rate).toBe(1);
   expect(strategy?.baseline_legacy_selected_valid_page_rate).toBe(1);
+  expect(strategy?.valid_candidate_improvement_over_legacy).toBe(0);
   expect(strategy?.corroborated_improvement_over_legacy).toBe(0);
   expect(strategy?.recommendation).toBe("holdout_rejected");
   expect(strategy?.recommendation_reasons).toContain("holdout_did_not_improve_over_legacy");
