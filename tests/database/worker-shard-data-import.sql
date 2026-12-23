@@ -162,11 +162,19 @@ BEGIN
     RAISE EXCEPTION 'replayed identity batch duplicated the imported row';
   END IF;
 
+  -- Simulate drift during a bulk copy: finalization must recompute the exact
+  -- queue count instead of trusting the incremental trigger counter.
+  UPDATE private.product_extraction_queue_backlog_state
+  SET active_count = 999
+  WHERE singleton;
+
   v_result := public.finish_shard_data_import('worker-test');
   IF v_result->>'runtime_status' <> 'standby' THEN
     RAISE EXCEPTION 'worker must remain in standby after import';
   END IF;
-  IF (SELECT active_count FROM private.product_extraction_queue_backlog_state WHERE singleton) <> 1 THEN
+  IF (SELECT active_count FROM private.product_extraction_queue_backlog_state WHERE singleton) <> 1
+     OR (SELECT active_count FROM private.product_extraction_queue_backlog_state WHERE singleton)
+       <> (SELECT count(*) FROM public.product_extraction_queue WHERE status IN ('pending','processing')) THEN
     RAISE EXCEPTION 'finish must reconcile the exact active backlog counter';
   END IF;
   IF has_function_privilege('anon','public.apply_shard_data_import_batch(uuid,text,text,text,uuid,jsonb,text,integer)','EXECUTE')

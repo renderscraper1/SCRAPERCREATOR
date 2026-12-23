@@ -289,11 +289,29 @@ BEGIN
     RAISE EXCEPTION 'worker_shard_identity_mismatch';
   END IF;
 
-  PERFORM private.reset_product_extraction_queue_backlog_state();
+  -- Reconcile the exact queue count under the same singleton-row lock used
+  -- by the queue trigger. This is a normal SQL update, not a direct trigger call.
+  PERFORM 1
+  FROM private.product_extraction_queue_backlog_state
+  WHERE singleton
+  FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'product extraction queue backlog state row is missing';
+  END IF;
 
   SELECT count(*) INTO v_active_extractions
   FROM public.product_extraction_queue
   WHERE status IN ('pending','processing');
+
+  UPDATE private.product_extraction_queue_backlog_state
+  SET active_count = v_active_extractions,
+      initialized = true,
+      initialized_at = coalesce(initialized_at, clock_timestamp()),
+      updated_at = clock_timestamp()
+  WHERE singleton;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'product extraction queue backlog state row is missing';
+  END IF;
   SELECT count(*) INTO v_active_categories
   FROM public.site_category_pages
   WHERE status IN ('pending','processing');
