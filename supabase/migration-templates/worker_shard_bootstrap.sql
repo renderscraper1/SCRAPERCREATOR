@@ -2207,3 +2207,549 @@ GRANT SELECT ON public.global_product_offers TO service_role;
 -- stay unchanged; the final resolution is derived by the consensus view.
 COMMENT ON VIEW public.global_product_attribute_consensus IS
   'Verified-GTIN brand/category candidates with multi-store and name-corroborated evidence; raw source attributes remain unchanged.';
+
+-- ===== SOURCE 20261219091308_gtin_attribute_hint_quality_filters.sql =====
+-- Category hints require credible evidence and are rejected when the
+-- category label repeats a source product title or is a generic placeholder.
+-- The final quality-filtered definition is in the next migration.
+COMMENT ON VIEW public.global_product_attribute_consensus IS
+  'Category hints exclude title-like labels and generic placeholders; unresolved categories remain suggestions/conflicts.';
+
+
+-- ===== SOURCE 20261219091334_fix_recursive_gtin_attribute_view.sql =====
+CREATE OR REPLACE VIEW public.global_product_attribute_consensus
+WITH (security_invoker = true)
+AS
+ WITH source_rows AS (
+         SELECT gp.id AS global_product_id,
+            gp.gtin,
+            gp.gtin14_key,
+            pe.id AS product_extraction_id,
+            lower(pe.domain) AS domain,
+            pe.brand,
+            NULLIF(normalize_product_identity(pe.brand), ''::text) AS normalized_brand,
+            NULLIF(normalize_product_identity(pe.name), ''::text) AS normalized_name,
+            COALESCE(((pe.evidence -> 'brand'::text) ->> 'confidence'::text)::numeric, 0::numeric) AS brand_evidence_confidence,
+            pe.category,
+            NULLIF(normalize_product_identity(pe.category), ''::text) AS normalized_category,
+            COALESCE(((pe.evidence -> 'category'::text) ->> 'confidence'::text)::numeric, 0::numeric) AS category_evidence_confidence
+           FROM global_products gp
+             JOIN product_extractions pe ON pe.global_product_id = gp.id
+          WHERE pe.ean_verified = true AND is_valid_global_gtin(pe.ean)
+        ), identity_stats AS (
+         SELECT source_rows.global_product_id,
+            min(source_rows.gtin) AS gtin,
+            min(source_rows.gtin14_key) AS gtin14_key,
+            count(*)::integer AS source_record_count,
+            count(DISTINCT source_rows.domain)::integer AS store_count,
+            count(*) FILTER (WHERE source_rows.normalized_brand IS NULL)::integer AS records_missing_brand,
+            count(*) FILTER (WHERE source_rows.normalized_category IS NULL)::integer AS records_missing_category,
+            count(DISTINCT source_rows.normalized_brand) FILTER (WHERE source_rows.normalized_brand IS NOT NULL)::integer AS distinct_brand_count,
+            count(DISTINCT source_rows.normalized_category) FILTER (WHERE source_rows.normalized_category IS NOT NULL)::integer AS distinct_category_count
+           FROM source_rows
+          GROUP BY source_rows.global_product_id
+        ), brand_values AS (
+         SELECT source_rows.global_product_id,
+            source_rows.normalized_brand,
+            min(source_rows.brand) AS candidate_brand,
+            count(DISTINCT source_rows.domain)::integer AS supporting_store_count,
+            count(DISTINCT source_rows.domain) FILTER (WHERE source_rows.normalized_name ~~ (('%'::text || source_rows.normalized_brand) || '%'::text) AND source_rows.brand_evidence_confidence >= 0.75)::integer AS name_corroborated_store_count,
+            max(source_rows.brand_evidence_confidence) AS max_evidence_confidence,
+            array_agg(DISTINCT source_rows.domain ORDER BY source_rows.domain) AS supporting_stores,
+            count(*)::integer AS supporting_record_count
+           FROM source_rows
+          WHERE source_rows.normalized_brand IS NOT NULL
+          GROUP BY source_rows.global_product_id, source_rows.normalized_brand
+        ), brand_rollup AS (
+         SELECT brand_values.global_product_id,
+            count(*)::integer AS brand_candidate_count,
+            jsonb_agg(jsonb_build_object('brand', brand_values.candidate_brand, 'normalized_brand', brand_values.normalized_brand, 'supporting_store_count', brand_values.supporting_store_count, 'name_corroborated_store_count', brand_values.name_corroborated_store_count, 'max_evidence_confidence', brand_values.max_evidence_confidence, 'supporting_record_count', brand_values.supporting_record_count, 'supporting_stores', brand_values.supporting_stores) ORDER BY brand_values.supporting_store_count DESC, brand_values.name_corroborated_store_count DESC, brand_values.normalized_brand) AS brand_candidates,
+            (array_agg(brand_values.candidate_brand ORDER BY brand_values.supporting_store_count DESC, brand_values.normalized_brand))[1] AS top_brand,
+            (array_agg(brand_values.supporting_store_count ORDER BY brand_values.supporting_store_count DESC, brand_values.normalized_brand))[1] AS top_brand_store_count,
+            count(*) FILTER (WHERE brand_values.name_corroborated_store_count >= 1 AND brand_values.max_evidence_confidence >= 0.75)::integer AS name_corroborated_candidate_count,
+            min(brand_values.candidate_brand) FILTER (WHERE brand_values.name_corroborated_store_count >= 1 AND brand_values.max_evidence_confidence >= 0.75) AS name_corroborated_brand,
+            max(brand_values.supporting_store_count) FILTER (WHERE brand_values.name_corroborated_store_count >= 1 AND brand_values.max_evidence_confidence >= 0.75) AS name_corroborated_supporting_store_count,
+            max(brand_values.name_corroborated_store_count) FILTER (WHERE brand_values.name_corroborated_store_count >= 1 AND brand_values.max_evidence_confidence >= 0.75) AS brand_name_match_store_count
+           FROM brand_values
+          GROUP BY brand_values.global_product_id
+        ), category_values AS (
+         SELECT source_rows.global_product_id,
+            source_rows.normalized_category,
+            min(source_rows.category) AS candidate_category,
+            count(DISTINCT source_rows.domain)::integer AS supporting_store_count,
+            max(source_rows.category_evidence_confidence) AS max_evidence_confidence,
+            count(DISTINCT source_rows.domain) FILTER (WHERE source_rows.normalized_name ~~ (('%'::text || source_rows.normalized_category) || '%'::text) OR source_rows.normalized_category ~~ (('%'::text || source_rows.normalized_name) || '%'::text))::integer AS title_overlap_store_count,
+            array_agg(DISTINCT source_rows.domain ORDER BY source_rows.domain) AS supporting_stores,
+            count(*)::integer AS supporting_record_count
+           FROM source_rows
+          WHERE source_rows.normalized_category IS NOT NULL
+          GROUP BY source_rows.global_product_id, source_rows.normalized_category
+        ), category_rollup AS (
+         SELECT category_values.global_product_id,
+            jsonb_agg(jsonb_build_object('category', category_values.candidate_category, 'normalized_category', category_values.normalized_category, 'supporting_store_count', category_values.supporting_store_count, 'max_evidence_confidence', category_values.max_evidence_confidence, 'title_overlap_store_count', category_values.title_overlap_store_count, 'supporting_record_count', category_values.supporting_record_count, 'supporting_stores', category_values.supporting_stores) ORDER BY category_values.supporting_store_count DESC, category_values.normalized_category) AS category_candidates,
+            (array_agg(category_values.candidate_category ORDER BY category_values.supporting_store_count DESC, category_values.normalized_category))[1] AS top_category,
+            (array_agg(category_values.supporting_store_count ORDER BY category_values.supporting_store_count DESC, category_values.normalized_category))[1] AS top_category_store_count,
+            (array_agg(category_values.max_evidence_confidence ORDER BY category_values.supporting_store_count DESC, category_values.normalized_category))[1] AS top_category_confidence,
+            (array_agg(category_values.title_overlap_store_count ORDER BY category_values.supporting_store_count DESC, category_values.normalized_category))[1] AS top_category_title_overlap_count
+           FROM category_values
+          GROUP BY category_values.global_product_id
+        )
+ SELECT s.global_product_id,
+    s.gtin,
+    s.gtin14_key,
+    s.source_record_count,
+    s.store_count,
+    s.records_missing_brand,
+    s.records_missing_category,
+    s.distinct_brand_count,
+    s.distinct_category_count,
+    COALESCE(br.brand_candidates, '[]'::jsonb) AS brand_candidates,
+        CASE
+            WHEN s.store_count >= 2 AND s.distinct_brand_count = 1 AND COALESCE(br.top_brand_store_count, 0) >= 2 THEN br.top_brand
+            WHEN s.store_count >= 2 AND COALESCE(br.name_corroborated_candidate_count, 0) = 1 THEN br.name_corroborated_brand
+            ELSE NULL::text
+        END AS consensus_brand,
+        CASE
+            WHEN s.distinct_brand_count = 0 THEN 'no_evidence'::text
+            WHEN s.store_count = 1 THEN 'single_store_only'::text
+            WHEN s.distinct_brand_count = 1 AND COALESCE(br.top_brand_store_count, 0) >= 2 THEN 'multi_store_consensus'::text
+            WHEN COALESCE(br.name_corroborated_candidate_count, 0) = 1 THEN 'name_corroborated_resolution'::text
+            WHEN s.distinct_brand_count > 1 THEN 'conflict'::text
+            ELSE 'single_store_unverified'::text
+        END AS brand_resolution_status,
+        CASE
+            WHEN s.store_count >= 2 AND s.distinct_brand_count = 1 AND COALESCE(br.top_brand_store_count, 0) >= 2 THEN COALESCE(br.top_brand_store_count, 0)
+            WHEN s.store_count >= 2 AND COALESCE(br.name_corroborated_candidate_count, 0) = 1 THEN COALESCE(br.name_corroborated_supporting_store_count, 0)
+            ELSE COALESCE(br.top_brand_store_count, 0)
+        END AS brand_supporting_store_count,
+    COALESCE(cr.category_candidates, '[]'::jsonb) AS category_candidates,
+        CASE
+            WHEN s.distinct_category_count = 1 AND COALESCE(cr.top_category_store_count, 0) >= 2 AND COALESCE(cr.top_category_title_overlap_count, 0) = 0 THEN cr.top_category
+            ELSE NULL::text
+        END AS consensus_category,
+        CASE
+            WHEN s.distinct_category_count = 0 THEN 'no_evidence'::text
+            WHEN s.store_count = 1 THEN 'single_store_only'::text
+            WHEN s.distinct_category_count > 1 THEN 'conflict'::text
+            WHEN COALESCE(cr.top_category_store_count, 0) >= 2 AND COALESCE(cr.top_category_title_overlap_count, 0) = 0 THEN 'multi_store_consensus'::text
+            WHEN COALESCE(cr.top_category_title_overlap_count, 0) > 0 THEN 'category_matches_product_title'::text
+            WHEN COALESCE(cr.top_category_confidence, 0::numeric) >= 0.80 AND (normalize_product_identity(cr.top_category) <> ALL (ARRAY['productos'::text, 'tienda online'::text, 'one'::text, 'zorro'::text, 'marcas'::text, 'inicio'::text, 'home'::text])) THEN 'single_store_hint'::text
+            ELSE 'low_confidence_or_generic'::text
+        END AS category_resolution_status,
+        CASE
+            WHEN s.distinct_category_count = 1 AND s.store_count >= 2 AND COALESCE(cr.top_category_confidence, 0::numeric) >= 0.80 AND COALESCE(cr.top_category_title_overlap_count, 0) = 0 AND (normalize_product_identity(cr.top_category) <> ALL (ARRAY['productos'::text, 'tienda online'::text, 'one'::text, 'zorro'::text, 'marcas'::text, 'inicio'::text, 'home'::text])) THEN cr.top_category
+            ELSE NULL::text
+        END AS category_hint,
+    COALESCE(cr.top_category_store_count, 0) AS category_supporting_store_count,
+    COALESCE(br.brand_name_match_store_count, 0) AS brand_name_corroborated_store_count,
+    COALESCE(br.name_corroborated_candidate_count, 0) AS brand_name_corroborated_candidate_count,
+        CASE
+            WHEN COALESCE(cr.top_category_title_overlap_count, 0) > 0 THEN 0::numeric
+            ELSE COALESCE(cr.top_category_confidence, 0::numeric)
+        END AS category_hint_evidence_confidence
+   FROM identity_stats s
+     LEFT JOIN brand_rollup br USING (global_product_id)
+     LEFT JOIN category_rollup cr USING (global_product_id);;
+
+REVOKE ALL ON public.global_product_attribute_consensus FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON public.global_product_attribute_consensus TO service_role;
+
+
+-- ===== SOURCE 20261219094036_category_context_feedback_loop.sql =====
+alter table public.product_extraction_queue
+  add column if not exists discovered_from text,
+  add column if not exists category_id uuid references public.site_categories(id) on delete set null;
+
+create index if not exists product_extraction_queue_category_id_idx
+  on public.product_extraction_queue(category_id)
+  where category_id is not null;
+
+update public.product_extraction_queue q
+set discovered_from = coalesce(q.discovered_from, c.discovered_from),
+    category_id = coalesce(q.category_id, p.category_id),
+    updated_at = now()
+from public.site_crawl_candidates c
+left join public.site_category_pages p
+  on p.domain = c.domain
+ and p.page_url = c.discovered_from
+where c.candidate_type = 'product'
+  and c.status = 'queued'
+  and c.url = q.url
+  and (q.discovered_from is null or q.category_id is null);
+
+create or replace function public.admit_site_product_candidates(
+  p_limit integer default 100,
+  p_backlog_limit integer default 1000
+)
+returns integer
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  active_backlog integer := 0;
+  capacity integer := 0;
+  admitted integer := 0;
+begin
+  perform pg_advisory_xact_lock(hashtextextended('site_product_candidate_admission', 0));
+
+  select count(*)::integer into active_backlog
+  from public.product_extraction_queue
+  where status in ('pending','processing');
+
+  capacity := greatest(0,least(
+    coalesce(p_limit,100),
+    greatest(0,coalesce(p_backlog_limit,1000)-active_backlog)
+  ));
+  if capacity <= 0 then return 0; end if;
+
+  with picked as materialized (
+    select c.id,c.url,c.domain,c.discovered_from,p.category_id
+    from public.site_crawl_candidates c
+    left join public.site_category_pages p
+      on p.domain = c.domain
+     and p.page_url = c.discovered_from
+    where c.candidate_type='product' and c.status='pending'
+    order by c.first_seen_at,c.id
+    for update of c skip locked
+    limit capacity
+  ),
+  inserted as (
+    insert into public.product_extraction_queue(
+      url,discovered_from,category_id,status,attempts,max_attempts,
+      next_attempt_at,locked_at,last_error,updated_at
+    )
+    select p.url,p.discovered_from,p.category_id,'pending',0,5,now(),null,null,now()
+    from picked p
+    on conflict(url) do update
+      set discovered_from = coalesce(public.product_extraction_queue.discovered_from, excluded.discovered_from),
+          category_id = coalesce(public.product_extraction_queue.category_id, excluded.category_id),
+          updated_at = now()
+      where public.product_extraction_queue.discovered_from is null
+         or (public.product_extraction_queue.category_id is null and excluded.category_id is not null)
+    returning url
+  ),
+  marked as (
+    update public.site_crawl_candidates c
+    set status='queued',last_seen_at=now()
+    where c.id in (select id from picked)
+      and (
+        c.url in (select url from inserted)
+        or exists(select 1 from public.product_extraction_queue q where q.url=c.url)
+      )
+    returning c.id
+  )
+  select count(*)::integer into admitted from inserted;
+
+  return admitted;
+end;
+$function$;
+
+
+-- ===== SOURCE 20261219094938_site_field_strategy_profiles.sql =====
+-- Build an auditable per-domain/per-field strategy profile from real extraction evidence.
+-- This is an observational recommendation layer only: it does not change extraction precedence.
+
+create or replace view private.site_field_strategy_stats
+with (security_invoker = true)
+as
+with field_observations as (
+  select
+    pe.domain,
+    field_entry.key as field,
+    nullif(field_entry.value->>'method', '') as method,
+    case
+      when coalesce(field_entry.value->>'confidence', '') ~ '^(0(\\.[0-9]+)?|1(\\.0+)?)$'
+      then (field_entry.value->>'confidence')::numeric
+      else null
+    end as confidence,
+    coalesce(pe.ai_used, false) as ai_used,
+    coalesce(pe.ean_verified, false) as ean_verified,
+    pe.status,
+    pe.fetched_at
+  from public.product_extractions pe
+  cross join lateral jsonb_each(
+    case
+      when jsonb_typeof(pe.evidence) = 'object' then pe.evidence
+      else '{}'::jsonb
+    end
+  ) as field_entry(key, value)
+  where nullif(field_entry.value->>'method', '') is not null
+)
+select
+  domain,
+  field,
+  method,
+  count(*)::bigint as observations,
+  count(*) filter (where not ai_used)::bigint as non_ai_observations,
+  count(*) filter (where ai_used)::bigint as ai_observations,
+  round(avg(confidence), 3) as avg_confidence,
+  round(avg(confidence) filter (where not ai_used), 3) as avg_non_ai_confidence,
+  count(*) filter (where field = 'ean' and ean_verified)::bigint as verified_ean_observations,
+  count(*) filter (where status = 'complete')::bigint as complete_product_observations,
+  max(fetched_at) as last_observed_at
+from field_observations
+group by domain, field, method;
+
+create or replace view private.site_field_strategy_recommendations
+with (security_invoker = true)
+as
+with eligible as (
+  select
+    stats.*,
+    row_number() over (
+      partition by domain, field
+      order by
+        case when field = 'ean' then verified_ean_observations else non_ai_observations end desc,
+        avg_non_ai_confidence desc nulls last,
+        observations desc,
+        last_observed_at desc nulls last
+    ) as method_rank
+  from private.site_field_strategy_stats stats
+  where
+    (
+      field = 'ean'
+      and verified_ean_observations >= 3
+      and avg_non_ai_confidence >= 0.75
+    )
+    or
+    (
+      field <> 'ean'
+      and non_ai_observations >= 3
+      and avg_non_ai_confidence >= 0.75
+    )
+)
+select
+  domain,
+  field,
+  method as preferred_method,
+  observations,
+  non_ai_observations,
+  ai_observations,
+  avg_confidence,
+  avg_non_ai_confidence,
+  verified_ean_observations,
+  complete_product_observations,
+  last_observed_at
+from eligible
+where method_rank = 1;
+
+revoke all on private.site_field_strategy_stats from public, anon, authenticated;
+revoke all on private.site_field_strategy_recommendations from public, anon, authenticated;
+grant select on private.site_field_strategy_stats to service_role;
+grant select on private.site_field_strategy_recommendations to service_role;
+
+comment on view private.site_field_strategy_stats is
+  'Observed field extraction methods by domain, including sample counts and confidence; does not execute strategies.';
+comment on view private.site_field_strategy_recommendations is
+  'Conservative per-domain field-method recommendations from at least three non-AI observations; informational until explicitly wired into worker precedence.';
+
+
+-- ===== SOURCE 20261219095004_site_field_strategy_confidence_regex_fix.sql =====
+create or replace view private.site_field_strategy_stats
+with (security_invoker = true)
+as
+with field_observations as (
+  select
+    pe.domain,
+    field_entry.key as field,
+    nullif(field_entry.value->>'method', '') as method,
+    case
+      when coalesce(field_entry.value->>'confidence', '') ~ '^(0([.][0-9]+)?|1([.]0+)?)$'
+      then (field_entry.value->>'confidence')::numeric
+      else null
+    end as confidence,
+    coalesce(pe.ai_used, false) as ai_used,
+    coalesce(pe.ean_verified, false) as ean_verified,
+    pe.status,
+    pe.fetched_at
+  from public.product_extractions pe
+  cross join lateral jsonb_each(
+    case
+      when jsonb_typeof(pe.evidence) = 'object' then pe.evidence
+      else '{}'::jsonb
+    end
+  ) as field_entry(key, value)
+  where nullif(field_entry.value->>'method', '') is not null
+)
+select
+  domain,
+  field,
+  method,
+  count(*)::bigint as observations,
+  count(*) filter (where not ai_used)::bigint as non_ai_observations,
+  count(*) filter (where ai_used)::bigint as ai_observations,
+  round(avg(confidence), 3) as avg_confidence,
+  round(avg(confidence) filter (where not ai_used), 3) as avg_non_ai_confidence,
+  count(*) filter (where field = 'ean' and ean_verified)::bigint as verified_ean_observations,
+  count(*) filter (where status = 'complete')::bigint as complete_product_observations,
+  max(fetched_at) as last_observed_at
+from field_observations
+group by domain, field, method;
+
+create or replace view private.site_field_strategy_recommendations
+with (security_invoker = true)
+as
+with eligible as (
+  select
+    stats.*,
+    row_number() over (
+      partition by domain, field
+      order by
+        case when field = 'ean' then verified_ean_observations else non_ai_observations end desc,
+        avg_non_ai_confidence desc nulls last,
+        observations desc,
+        last_observed_at desc nulls last
+    ) as method_rank
+  from private.site_field_strategy_stats stats
+  where
+    (
+      field = 'ean'
+      and verified_ean_observations >= 3
+      and avg_non_ai_confidence >= 0.75
+    )
+    or
+    (
+      field <> 'ean'
+      and non_ai_observations >= 3
+      and avg_non_ai_confidence >= 0.75
+    )
+)
+select
+  domain,
+  field,
+  method as preferred_method,
+  observations,
+  non_ai_observations,
+  ai_observations,
+  avg_confidence,
+  avg_non_ai_confidence,
+  verified_ean_observations,
+  complete_product_observations,
+  last_observed_at
+from eligible
+where method_rank = 1;
+
+revoke all on private.site_field_strategy_stats from public, anon, authenticated;
+revoke all on private.site_field_strategy_recommendations from public, anon, authenticated;
+grant select on private.site_field_strategy_stats to service_role;
+grant select on private.site_field_strategy_recommendations to service_role;
+
+comment on view private.site_field_strategy_stats is
+  'Observed field extraction methods by domain, including sample counts and confidence; does not execute strategies.';
+comment on view private.site_field_strategy_recommendations is
+  'Conservative per-domain field-method recommendations from at least three non-AI observations; informational until explicitly wired into worker precedence.';
+
+
+-- ===== SOURCE 20261219103723_site_extraction_health_view.sql =====
+-- Read-only per-domain extraction health for operational diagnosis.
+-- This view does not change queue behavior, retry policy, or extraction precedence.
+
+CREATE OR REPLACE VIEW private.site_extraction_health AS
+WITH recent_runs AS (
+  SELECT
+    lower(btrim(domain)) AS domain,
+    status,
+    NULLIF(lower(btrim(error_code)), '') AS error_code,
+    duration_ms,
+    COALESCE(ai_used, false) AS ai_used,
+    created_at
+  FROM public.product_extraction_runs
+  WHERE created_at >= now() - interval '24 hours'
+    AND NULLIF(btrim(domain), '') IS NOT NULL
+)
+SELECT
+  domain,
+
+  count(*) AS attempts_24h,
+  count(*) FILTER (
+    WHERE created_at >= now() - interval '1 hour'
+  ) AS attempts_1h,
+
+  count(*) FILTER (WHERE status = 'complete') AS complete_24h,
+  count(*) FILTER (WHERE status = 'partial') AS partial_24h,
+  count(*) FILTER (WHERE status = 'failed') AS failed_24h,
+
+  count(*) FILTER (
+    WHERE created_at >= now() - interval '1 hour' AND status = 'complete'
+  ) AS complete_1h,
+  count(*) FILTER (
+    WHERE created_at >= now() - interval '1 hour' AND status = 'partial'
+  ) AS partial_1h,
+  count(*) FILTER (
+    WHERE created_at >= now() - interval '1 hour' AND status = 'failed'
+  ) AS failed_1h,
+
+  round(
+    100.0 * count(*) FILTER (
+      WHERE created_at >= now() - interval '1 hour' AND status = 'complete'
+    ) / NULLIF(count(*) FILTER (
+      WHERE created_at >= now() - interval '1 hour'
+    ), 0),
+    1
+  ) AS complete_rate_pct_1h,
+  round(
+    100.0 * count(*) FILTER (
+      WHERE status = 'complete'
+    ) / NULLIF(count(*), 0),
+    1
+  ) AS complete_rate_pct_24h,
+
+  count(*) FILTER (
+    WHERE created_at >= now() - interval '1 hour' AND error_code = 'http_403'
+  ) AS http_403_1h,
+  count(*) FILTER (
+    WHERE error_code = 'http_403'
+  ) AS http_403_24h,
+  count(*) FILTER (
+    WHERE created_at >= now() - interval '1 hour' AND error_code = 'empty_response'
+  ) AS empty_response_1h,
+  count(*) FILTER (
+    WHERE error_code = 'empty_response'
+  ) AS empty_response_24h,
+  count(*) FILTER (
+    WHERE created_at >= now() - interval '1 hour' AND error_code = 'fetch_timeout'
+  ) AS fetch_timeout_1h,
+  count(*) FILTER (
+    WHERE error_code = 'fetch_timeout'
+  ) AS fetch_timeout_24h,
+  count(*) FILTER (
+    WHERE created_at >= now() - interval '1 hour' AND error_code = 'http_404'
+  ) AS http_404_1h,
+  count(*) FILTER (
+    WHERE error_code = 'http_404'
+  ) AS http_404_24h,
+  count(*) FILTER (
+    WHERE created_at >= now() - interval '1 hour' AND error_code = 'http_500'
+  ) AS http_500_1h,
+  count(*) FILTER (
+    WHERE error_code = 'http_500'
+  ) AS http_500_24h,
+
+  count(*) FILTER (WHERE ai_used) AS ai_attempts_24h,
+  count(*) FILTER (
+    WHERE created_at >= now() - interval '1 hour' AND ai_used
+  ) AS ai_attempts_1h,
+
+  round(avg(duration_ms)) AS avg_duration_ms_24h,
+  round(
+    percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)::numeric
+  ) AS p95_duration_ms_24h,
+  round(avg(duration_ms) FILTER (
+    WHERE created_at >= now() - interval '1 hour'
+  )) AS avg_duration_ms_1h,
+
+  max(created_at) AS last_attempt_at,
+  max(created_at) FILTER (WHERE status = 'complete') AS last_complete_at,
+  max(created_at) FILTER (WHERE status = 'partial') AS last_partial_at,
+  max(created_at) FILTER (WHERE status = 'failed') AS last_failed_at,
+  max(created_at) FILTER (WHERE error_code IS NOT NULL) AS last_error_at,
+  array_remove(array_agg(DISTINCT error_code), NULL) AS error_codes_24h
+FROM recent_runs
+GROUP BY domain;
+
+COMMENT ON VIEW private.site_extraction_health IS
+  'Read-only, per-domain extraction health over the last 1h and 24h. Diagnostic only; does not pause domains, retry jobs, bypass site access controls, or alter extractor precedence.';
+
+REVOKE ALL ON TABLE private.site_extraction_health FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON TABLE private.site_extraction_health TO service_role;
