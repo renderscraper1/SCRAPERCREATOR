@@ -40,3 +40,9 @@ CREATE TABLE IF NOT EXISTS vault.decrypted_secrets(
 SQL
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$COORDINATOR_MIGRATION"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/coordinator-shard-data-migration.sql"
+
+# Apply the final reconciliation barrier after the base coordinator migration test.
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+  -f "$ROOT_DIR/supabase/migrations/20261223121000_shard_data_migration_reconciliation_barrier.sql"
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+  -f "$ROOT_DIR/tests/database/shard-data-migration-reconciliation-barrier.sql"
