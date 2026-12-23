@@ -1,6 +1,10 @@
 -- Verify the ledger-backed fair claim functions against large, multi-domain queues.
 -- This script is run only on the disposable PostgreSQL service in GitHub Actions.
 
+-- Bound diagnostics so a regressed claim cannot occupy the CI runner indefinitely.
+-- The actual performance acceptance threshold remains <= 2,000 ms.
+SET statement_timeout = '60s';
+
 -- Both activity ledgers and the lock-time partial indexes must exist and be valid.
 DO $test$
 DECLARE
