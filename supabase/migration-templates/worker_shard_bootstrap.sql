@@ -3580,3 +3580,1011 @@ COMMENT ON FUNCTION public.claim_site_category_pages(integer) IS
 
 REVOKE ALL ON FUNCTION public.claim_site_category_pages(integer) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.claim_site_category_pages(integer) TO service_role;
+
+-- ===== SOURCE 20261222183102_product_extraction_queue_backlog_counter.sql =====
+-- Exact, transactionally maintained count of pending + processing extraction jobs.
+-- A fixed 10,000 hard ceiling is retained; workers may request a lower limit.
+SET lock_timeout = '1500ms';
+SET statement_timeout = '15s';
+
+CREATE SCHEMA IF NOT EXISTS private AUTHORIZATION postgres;
+
+CREATE TABLE IF NOT EXISTS private.product_extraction_queue_backlog_state (
+  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+  active_count bigint NOT NULL DEFAULT 0 CHECK (active_count >= 0),
+  hard_limit integer NOT NULL DEFAULT 10000 CHECK (hard_limit = 10000),
+  initialized boolean NOT NULL DEFAULT false,
+  initialized_at timestamptz,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE private.product_extraction_queue_backlog_state ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE private.product_extraction_queue_backlog_state
+  FROM PUBLIC, anon, authenticated, service_role;
+
+-- Keep the state row available before installing triggers. During the brief bootstrap
+-- phase triggers serialize on this row but leave active_count untouched; the
+-- following reconciliation seeds the exact count and flips initialized=true.
+INSERT INTO private.product_extraction_queue_backlog_state (
+  singleton, active_count, hard_limit, initialized, initialized_at, updated_at
+)
+VALUES (true, 0, 10000, false, null, clock_timestamp())
+ON CONFLICT (singleton) DO NOTHING;
+
+CREATE OR REPLACE FUNCTION private.maintain_product_extraction_queue_backlog_state()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO ''
+AS $function$
+DECLARE
+  old_active integer := 0;
+  new_active integer := 0;
+  delta integer := 0;
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    new_active := CASE WHEN NEW.status IN ('pending', 'processing') THEN 1 ELSE 0 END;
+  ELSIF TG_OP = 'DELETE' THEN
+    old_active := CASE WHEN OLD.status IN ('pending', 'processing') THEN 1 ELSE 0 END;
+  ELSE
+    old_active := CASE WHEN OLD.status IN ('pending', 'processing') THEN 1 ELSE 0 END;
+    new_active := CASE WHEN NEW.status IN ('pending', 'processing') THEN 1 ELSE 0 END;
+  END IF;
+
+  delta := new_active - old_active;
+  IF delta <> 0 THEN
+    UPDATE private.product_extraction_queue_backlog_state
+    SET active_count = CASE
+          WHEN initialized THEN active_count + delta
+          ELSE active_count
+        END,
+        updated_at = pg_catalog.clock_timestamp()
+    WHERE singleton
+      -- This is the final global guard for every writer, including direct
+      -- enqueues that do not use admit_site_product_candidates(). The
+      -- singleton UPDATE serializes concurrent status transitions/inserts;
+      -- PostgreSQL rechecks this predicate after waiting for the row lock.
+      AND (
+        NOT initialized
+        OR delta <= 0
+        OR active_count + delta <= hard_limit
+      );
+
+    IF NOT FOUND THEN
+      IF EXISTS (
+        SELECT 1
+        FROM private.product_extraction_queue_backlog_state
+        WHERE singleton
+      ) THEN
+        RAISE EXCEPTION USING
+          ERRCODE = 'P0001',
+          MESSAGE = 'active product extraction queue hard limit (10000) exceeded';
+      END IF;
+
+      RAISE EXCEPTION 'product extraction queue backlog counter is missing';
+    END IF;
+  END IF;
+
+  RETURN NULL;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION private.reset_product_extraction_queue_backlog_state()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO ''
+AS $function$
+BEGIN
+  UPDATE private.product_extraction_queue_backlog_state
+  SET active_count = 0,
+      updated_at = pg_catalog.clock_timestamp()
+  WHERE singleton;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'product extraction queue backlog counter is not initialized';
+  END IF;
+
+  RETURN NULL;
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION private.maintain_product_extraction_queue_backlog_state()
+  FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION private.reset_product_extraction_queue_backlog_state()
+  FROM PUBLIC, anon, authenticated, service_role;
+
+DO $triggers$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_trigger
+    WHERE tgrelid = 'public.product_extraction_queue'::regclass
+      AND tgname = 'product_extraction_queue_backlog_state_row_trg'
+      AND NOT tgisinternal
+  ) THEN
+    EXECUTE 'CREATE TRIGGER product_extraction_queue_backlog_state_row_trg
+      AFTER INSERT OR UPDATE OF status OR DELETE
+      ON public.product_extraction_queue
+      FOR EACH ROW
+      EXECUTE FUNCTION private.maintain_product_extraction_queue_backlog_state()';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_trigger
+    WHERE tgrelid = 'public.product_extraction_queue'::regclass
+      AND tgname = 'product_extraction_queue_backlog_state_truncate_trg'
+      AND NOT tgisinternal
+  ) THEN
+    EXECUTE 'CREATE TRIGGER product_extraction_queue_backlog_state_truncate_trg
+      AFTER TRUNCATE
+      ON public.product_extraction_queue
+      FOR EACH STATEMENT
+      EXECUTE FUNCTION private.reset_product_extraction_queue_backlog_state()';
+  END IF;
+END;
+$triggers$;
+
+-- Serialize the exact one-time reconciliation against all active-status changes.
+-- The row trigger updates (or waits on) this same singleton row. If it commits
+-- before this lock, the count sees its queue change; if it starts after the lock,
+-- it waits and applies its delta after initialized=true is committed.
+DO $initialize$
+DECLARE
+  exact_active_count bigint;
+BEGIN
+  PERFORM 1
+  FROM private.product_extraction_queue_backlog_state
+  WHERE singleton
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'product extraction queue backlog state row is missing';
+  END IF;
+
+  SELECT count(*)::bigint
+  INTO exact_active_count
+  FROM public.product_extraction_queue
+  WHERE status IN ('pending', 'processing');
+
+  UPDATE private.product_extraction_queue_backlog_state
+  SET active_count = exact_active_count,
+      hard_limit = 10000,
+      initialized = true,
+      initialized_at = pg_catalog.clock_timestamp(),
+      updated_at = pg_catalog.clock_timestamp()
+  WHERE singleton;
+END;
+$initialize$;
+
+CREATE OR REPLACE FUNCTION public.admit_site_product_candidates(
+  p_limit integer DEFAULT 100,
+  p_backlog_limit integer DEFAULT 1000
+)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO 'public'
+AS $function$
+DECLARE
+  active_backlog bigint := 0;
+  hard_limit integer := 10000;
+  capacity integer := 0;
+  admitted integer := 0;
+  lock_attempt integer;
+  lock_acquired boolean := false;
+BEGIN
+  -- Serialize all candidate-admission workers. Other queue writers are
+  -- accounted for by the row trigger; no queue-wide COUNT is needed here.
+  FOR lock_attempt IN 1..20 LOOP
+    IF pg_try_advisory_xact_lock(
+      hashtextextended('site_product_candidate_admission', 0)
+    ) THEN
+      lock_acquired := true;
+      EXIT;
+    END IF;
+
+    IF lock_attempt < 20 THEN
+      PERFORM pg_sleep(0.025);
+    END IF;
+  END LOOP;
+
+  IF NOT lock_acquired THEN
+    RETURN 0;
+  END IF;
+
+  SELECT state.active_count, state.hard_limit
+  INTO active_backlog, hard_limit
+  FROM private.product_extraction_queue_backlog_state AS state
+  WHERE state.singleton
+    AND state.initialized;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'product extraction queue backlog counter is missing';
+  END IF;
+
+  capacity := greatest(0, least(
+    coalesce(p_limit, 100),
+    greatest(
+      0,
+      least(coalesce(p_backlog_limit, 1000), hard_limit)::bigint - active_backlog
+    )::integer
+  ));
+
+  IF capacity <= 0 THEN
+    RETURN 0;
+  END IF;
+
+  -- First lock and select only the IDs needed for this batch. The partial
+  -- (first_seen_at, id) index avoids sorting/scanning the full pending corpus.
+  WITH picked_ids AS MATERIALIZED (
+    SELECT c.id
+    FROM public.site_crawl_candidates c
+    WHERE c.candidate_type = 'product'
+      AND c.status = 'pending'
+    ORDER BY c.first_seen_at, c.id
+    FOR UPDATE OF c SKIP LOCKED
+    LIMIT capacity
+  ),
+  -- Resolve page/category context only for the already-limited rows.
+  picked AS MATERIALIZED (
+    SELECT
+      c.id,
+      c.url,
+      c.domain,
+      c.discovered_from,
+      p.category_id AS source_category_id
+    FROM picked_ids selected
+    JOIN public.site_crawl_candidates c
+      ON c.id = selected.id
+    LEFT JOIN public.site_category_pages p
+      ON p.domain = c.domain
+     AND p.page_url = c.discovered_from
+  ),
+  inserted AS (
+    INSERT INTO public.product_extraction_queue(
+      url,
+      discovered_from,
+      category_id,
+      status,
+      attempts,
+      max_attempts,
+      next_attempt_at,
+      locked_at,
+      last_error,
+      updated_at
+    )
+    SELECT
+      p.url,
+      p.discovered_from,
+      coalesce(
+        p.source_category_id,
+        public.resolve_site_product_category_id(p.domain, p.url)
+      ),
+      'pending',
+      0,
+      5,
+      now(),
+      null,
+      null,
+      now()
+    FROM picked p
+    ON CONFLICT (url) DO UPDATE
+      SET discovered_from = coalesce(
+            public.product_extraction_queue.discovered_from,
+            excluded.discovered_from
+          ),
+          category_id = coalesce(
+            public.product_extraction_queue.category_id,
+            excluded.category_id
+          ),
+          updated_at = now()
+      WHERE public.product_extraction_queue.discovered_from IS NULL
+         OR (
+           public.product_extraction_queue.category_id IS NULL
+           AND excluded.category_id IS NOT NULL
+         )
+    RETURNING url
+  ),
+  marked AS (
+    UPDATE public.site_crawl_candidates c
+    SET status = 'queued',
+        last_seen_at = now()
+    WHERE c.id IN (SELECT id FROM picked)
+      AND (
+        c.url IN (SELECT url FROM inserted)
+        OR EXISTS (
+          SELECT 1
+          FROM public.product_extraction_queue q
+          WHERE q.url = c.url
+        )
+      )
+    RETURNING c.id
+  )
+  SELECT count(*)::integer
+  INTO admitted
+  FROM inserted;
+
+  RETURN admitted;
+END;
+$function$;
+
+COMMENT ON TABLE private.product_extraction_queue_backlog_state IS
+  'Exact transactional count of pending + processing product extraction jobs; hard_limit remains fixed at 10000. initialized=false prevents candidate admission during an incomplete bootstrap.';
+
+COMMENT ON FUNCTION public.admit_site_product_candidates(integer, integer) IS
+  'Bounded-wait product-candidate admission. Reads an exact private counter maintained by queue status triggers instead of counting the active queue; preserves the 10,000 hard high-water limit, the caller lower limit, indexed candidate selection, category context and the 500 ms admission lock wait.';
+
+REVOKE ALL ON FUNCTION public.admit_site_product_candidates(integer, integer)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.admit_site_product_candidates(integer, integer)
+  TO service_role;
+
+RESET lock_timeout;
+RESET statement_timeout;
+
+
+-- ===== SOURCE 20261222183434_domain_fair_claim_cost_reduction.sql =====
+SET lock_timeout = '1500ms';
+SET statement_timeout = '15s';
+
+-- Replace per-claim full-queue domain aggregation with a compact activity ledger.
+CREATE SCHEMA IF NOT EXISTS private AUTHORIZATION postgres;
+GRANT USAGE ON SCHEMA private TO service_role;
+-- Each claim updates one row per selected domain in the same transaction.
+-- Unseen domains sort first; previously claimed domains rotate by last_claimed_at.
+
+CREATE TABLE IF NOT EXISTS private.site_category_domain_claim_activity (
+  domain text PRIMARY KEY,
+  last_claimed_at timestamptz NOT NULL
+);
+ALTER TABLE private.site_category_domain_claim_activity ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON private.site_category_domain_claim_activity FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON private.site_category_domain_claim_activity TO service_role;
+
+CREATE TABLE IF NOT EXISTS private.product_extraction_domain_claim_activity (
+  domain text PRIMARY KEY,
+  last_claimed_at timestamptz NOT NULL
+);
+ALTER TABLE private.product_extraction_domain_claim_activity ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON private.product_extraction_domain_claim_activity FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON private.product_extraction_domain_claim_activity TO service_role;
+
+-- These partial indexes locate active and expired leases by lock time without
+-- scanning the whole queue. Existing (domain, locked_at) indexes still support
+-- exact-domain lease exclusion.
+CREATE INDEX IF NOT EXISTS site_category_pages_processing_lease_idx
+  ON public.site_category_pages (locked_at, domain)
+  WHERE status = 'processing';
+
+CREATE INDEX IF NOT EXISTS product_extraction_queue_processing_lease_idx
+  ON public.product_extraction_queue (
+    locked_at,
+    public.product_extraction_queue_domain(url)
+  )
+  WHERE status = 'processing';
+
+CREATE OR REPLACE FUNCTION public.claim_site_category_pages(p_limit integer DEFAULT 2)
+RETURNS SETOF public.site_category_pages
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO 'public'
+AS $function$
+BEGIN
+  RETURN QUERY
+  WITH eligible AS MATERIALIZED (
+    SELECT p.id, p.domain, p.next_attempt_at, p.created_at
+    FROM public.site_category_pages p
+    WHERE p.status = 'pending'
+      AND p.next_attempt_at <= now()
+      AND p.attempts < p.max_attempts
+
+    UNION ALL
+
+    SELECT p.id, p.domain, p.next_attempt_at, p.created_at
+    FROM public.site_category_pages p
+    WHERE p.status = 'processing'
+      AND p.locked_at < now() - interval '15 minutes'
+      AND p.attempts < p.max_attempts
+  ),
+  active_domains AS MATERIALIZED (
+    SELECT DISTINCT p.domain
+    FROM public.site_category_pages p
+    WHERE p.status = 'processing'
+      AND p.locked_at >= now() - interval '15 minutes'
+  ),
+  one_per_domain AS MATERIALIZED (
+    SELECT DISTINCT ON (e.domain)
+      e.id,
+      e.domain,
+      e.next_attempt_at,
+      e.created_at
+    FROM eligible e
+    WHERE NOT EXISTS (
+      SELECT 1
+      FROM active_domains a
+      WHERE a.domain = e.domain
+    )
+    ORDER BY e.domain, e.next_attempt_at, e.created_at, e.id
+  ),
+  picked AS MATERIALIZED (
+    SELECT p.id, chosen.domain
+    FROM public.site_category_pages p
+    JOIN one_per_domain chosen
+      ON chosen.id = p.id
+    LEFT JOIN private.site_category_domain_claim_activity activity
+      ON activity.domain = chosen.domain
+    ORDER BY
+      coalesce(activity.last_claimed_at, '-infinity'::timestamptz),
+      chosen.next_attempt_at,
+      chosen.created_at,
+      chosen.domain,
+      chosen.id
+    FOR UPDATE OF p SKIP LOCKED
+    LIMIT greatest(1, least(coalesce(p_limit, 2), 5))
+  ),
+  updated AS (
+    UPDATE public.site_category_pages p
+    SET status = 'processing',
+        attempts = p.attempts + 1,
+        locked_at = now(),
+        updated_at = now()
+    FROM picked
+    WHERE p.id = picked.id
+    RETURNING p.*
+  ),
+  activity_write AS (
+    INSERT INTO private.site_category_domain_claim_activity(domain, last_claimed_at)
+    SELECT DISTINCT u.domain, now()
+    FROM updated u
+    ON CONFLICT (domain) DO UPDATE
+      SET last_claimed_at = excluded.last_claimed_at
+    RETURNING domain
+  )
+  SELECT updated.*
+  FROM updated
+  CROSS JOIN (SELECT count(*) FROM activity_write) activity_written;
+END;
+$function$;
+
+COMMENT ON FUNCTION public.claim_site_category_pages(integer) IS
+  'Domain-fair category-page claims using a transactional last-claimed domain ledger. Avoids a full site_category_pages domain-activity aggregation on every worker call; preserves one page per domain, live-lease exclusion, stale-lease recovery and SKIP LOCKED.';
+
+CREATE OR REPLACE FUNCTION public.claim_product_extraction_jobs(p_limit integer DEFAULT 2)
+RETURNS SETOF public.product_extraction_queue
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO 'public'
+AS $function$
+BEGIN
+  -- Preserve stale-lease recovery and retry delay; the partial lock-time index
+  -- makes this scan proportional to processing leases, not the full queue.
+  UPDATE public.product_extraction_queue
+  SET status = 'pending',
+      locked_at = NULL,
+      updated_at = now(),
+      next_attempt_at = now() + interval '1 minute',
+      last_error = coalesce(last_error, 'worker_lease_expired')
+  WHERE status = 'processing'
+    AND locked_at < now() - interval '10 minutes';
+
+  RETURN QUERY
+  WITH active_domains AS MATERIALIZED (
+    SELECT DISTINCT public.product_extraction_queue_domain(q.url) AS domain
+    FROM public.product_extraction_queue q
+    WHERE q.status = 'processing'
+      AND q.locked_at >= now() - interval '10 minutes'
+  ),
+  pending_candidates AS MATERIALIZED (
+    -- Compute the normalized domain once per due pending row. The ready index
+    -- bounds this to the pending, due portion of the queue.
+    SELECT
+      q.id,
+      public.product_extraction_queue_domain(q.url) AS domain,
+      q.next_attempt_at,
+      q.created_at,
+      q.last_error
+    FROM public.product_extraction_queue q
+    WHERE q.status = 'pending'
+      AND q.next_attempt_at <= now()
+      AND q.attempts < q.max_attempts
+  ),
+  ranked AS MATERIALIZED (
+    SELECT
+      c.id,
+      c.domain,
+      c.next_attempt_at,
+      c.created_at,
+      c.last_error,
+      row_number() OVER (
+        PARTITION BY c.domain
+        ORDER BY
+          CASE WHEN c.last_error LIKE 'revalidate_gtin_%' THEN 0 ELSE 1 END,
+          c.next_attempt_at,
+          c.created_at,
+          c.id
+      ) AS domain_rank
+    FROM pending_candidates c
+    WHERE NOT EXISTS (
+      SELECT 1
+      FROM active_domains a
+      WHERE a.domain = c.domain
+    )
+  ),
+  picked AS MATERIALIZED (
+    SELECT q.id, r.domain
+    FROM public.product_extraction_queue q
+    JOIN ranked r
+      ON r.id = q.id
+     AND r.domain_rank = 1
+    LEFT JOIN private.product_extraction_domain_claim_activity activity
+      ON activity.domain = r.domain
+    ORDER BY
+      CASE WHEN r.last_error LIKE 'revalidate_gtin_%' THEN 0 ELSE 1 END,
+      coalesce(activity.last_claimed_at, '-infinity'::timestamptz),
+      r.next_attempt_at,
+      r.created_at,
+      r.domain,
+      q.id
+    FOR UPDATE OF q SKIP LOCKED
+    LIMIT greatest(1, least(coalesce(p_limit, 2), 5))
+  ),
+  updated AS (
+    UPDATE public.product_extraction_queue q
+    SET status = 'processing',
+        attempts = q.attempts + 1,
+        locked_at = now(),
+        updated_at = now()
+    FROM picked
+    WHERE q.id = picked.id
+    RETURNING q.*
+  ),
+  activity_write AS (
+    INSERT INTO private.product_extraction_domain_claim_activity(domain, last_claimed_at)
+    SELECT DISTINCT public.product_extraction_queue_domain(u.url), now()
+    FROM updated u
+    ON CONFLICT (domain) DO UPDATE
+      SET last_claimed_at = excluded.last_claimed_at
+    RETURNING domain
+  )
+  SELECT updated.*
+  FROM updated
+  CROSS JOIN (SELECT count(*) FROM activity_write) activity_written;
+END;
+$function$;
+
+COMMENT ON FUNCTION public.claim_product_extraction_jobs(integer) IS
+  'Domain-fair product extraction claims using a transactional last-claimed domain ledger. Avoids a full product_extraction_queue domain-activity aggregation and repeated per-row domain parsing; preserves revalidation priority, active-domain exclusion, stale-lease recovery, max attempts and SKIP LOCKED.';
+
+REVOKE ALL ON FUNCTION public.claim_site_category_pages(integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.claim_site_category_pages(integer) TO service_role;
+REVOKE ALL ON FUNCTION public.claim_product_extraction_jobs(integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.claim_product_extraction_jobs(integer) TO service_role;
+
+RESET lock_timeout;
+RESET statement_timeout;
+
+
+-- ===== SOURCE 20261223012629_gemini_multi_project_key_pool.sql =====
+SET lock_timeout = '1500ms';
+SET statement_timeout = '15s';
+
+CREATE SCHEMA IF NOT EXISTS private AUTHORIZATION postgres;
+GRANT USAGE ON SCHEMA private TO service_role;
+
+CREATE TABLE IF NOT EXISTS private.gemini_project_quota_state (
+  quota_project_id text NOT NULL,
+  project_label text NOT NULL,
+  model text NOT NULL,
+  rpm_limit integer NOT NULL DEFAULT 0 CHECK (rpm_limit >= 0),
+  tpm_limit bigint NOT NULL DEFAULT 0 CHECK (tpm_limit >= 0),
+  rpd_limit integer NOT NULL DEFAULT 0 CHECK (rpd_limit >= 0),
+  daily_input_token_limit bigint NOT NULL DEFAULT 80000 CHECK (daily_input_token_limit > 0),
+  daily_output_token_limit bigint NOT NULL DEFAULT 10000 CHECK (daily_output_token_limit > 0),
+  usage_day date NOT NULL,
+  requests_today integer NOT NULL DEFAULT 0,
+  input_tokens_today bigint NOT NULL DEFAULT 0,
+  output_tokens_today bigint NOT NULL DEFAULT 0,
+  minute_bucket timestamptz NOT NULL,
+  requests_this_minute integer NOT NULL DEFAULT 0,
+  input_tokens_this_minute bigint NOT NULL DEFAULT 0,
+  cooldown_until timestamptz,
+  cooldown_reason text,
+  last_requested_at timestamptz,
+  last_success_at timestamptz,
+  last_error_at timestamptz,
+  last_http_status integer,
+  last_error_code text,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (quota_project_id, model)
+);
+
+ALTER TABLE private.gemini_project_quota_state ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON private.gemini_project_quota_state FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE ON private.gemini_project_quota_state TO service_role;
+
+CREATE TABLE IF NOT EXISTS private.gemini_api_credential_state (
+  credential_id text PRIMARY KEY,
+  credential_label text NOT NULL,
+  quota_project_id text NOT NULL,
+  enabled boolean NOT NULL DEFAULT true,
+  disabled_until timestamptz,
+  disable_reason text,
+  requests_total bigint NOT NULL DEFAULT 0,
+  successes_total bigint NOT NULL DEFAULT 0,
+  failures_total bigint NOT NULL DEFAULT 0,
+  input_tokens_total bigint NOT NULL DEFAULT 0,
+  output_tokens_total bigint NOT NULL DEFAULT 0,
+  last_used_at timestamptz,
+  last_success_at timestamptz,
+  last_http_status integer,
+  last_error_code text,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE private.gemini_api_credential_state ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON private.gemini_api_credential_state FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE ON private.gemini_api_credential_state TO service_role;
+
+CREATE TABLE IF NOT EXISTS private.gemini_api_usage_events (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  credential_id text NOT NULL,
+  credential_label text NOT NULL,
+  quota_project_id text NOT NULL,
+  model text NOT NULL,
+  outcome text NOT NULL,
+  http_status integer,
+  input_tokens integer NOT NULL DEFAULT 0,
+  output_tokens integer NOT NULL DEFAULT 0,
+  reserved_input_tokens integer NOT NULL DEFAULT 0,
+  reserved_output_tokens integer NOT NULL DEFAULT 0,
+  error_code text,
+  retry_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS gemini_api_usage_events_created_idx
+  ON private.gemini_api_usage_events (created_at DESC);
+CREATE INDEX IF NOT EXISTS gemini_api_usage_events_project_created_idx
+  ON private.gemini_api_usage_events (quota_project_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS gemini_api_usage_events_credential_created_idx
+  ON private.gemini_api_usage_events (credential_id, created_at DESC);
+
+ALTER TABLE private.gemini_api_usage_events ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON private.gemini_api_usage_events FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT ON private.gemini_api_usage_events TO service_role;
+GRANT USAGE, SELECT ON SEQUENCE private.gemini_api_usage_events_id_seq TO service_role;
+
+CREATE OR REPLACE FUNCTION public.reserve_gemini_project_budget(
+  p_project_id text,
+  p_project_label text,
+  p_credential_id text,
+  p_credential_label text,
+  p_model text,
+  p_input_tokens integer,
+  p_output_tokens integer,
+  p_daily_input_budget bigint,
+  p_daily_output_budget bigint,
+  p_rpm_limit integer,
+  p_tpm_limit bigint,
+  p_rpd_limit integer
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO ''
+AS $function$
+DECLARE
+  v_now timestamptz := clock_timestamp();
+  v_day date;
+  v_next_reset timestamptz;
+  v_state private.gemini_project_quota_state%ROWTYPE;
+  v_credential private.gemini_api_credential_state%ROWTYPE;
+  v_reason text;
+  v_retry_at timestamptz;
+BEGIN
+  IF nullif(btrim(p_project_id), '') IS NULL
+     OR nullif(btrim(p_credential_id), '') IS NULL
+     OR nullif(btrim(p_model), '') IS NULL
+     OR p_input_tokens <= 0 OR p_output_tokens <= 0
+     OR p_daily_input_budget <= 0 OR p_daily_output_budget <= 0
+     OR p_rpm_limit < 0 OR p_tpm_limit < 0 OR p_rpd_limit < 0 THEN
+    RETURN jsonb_build_object('allowed', false, 'reason', 'invalid_reservation');
+  END IF;
+
+  v_day := (v_now AT TIME ZONE 'America/Los_Angeles')::date;
+  v_next_reset := ((v_day + 1)::timestamp AT TIME ZONE 'America/Los_Angeles');
+
+  INSERT INTO private.gemini_project_quota_state (
+    quota_project_id, project_label, model, rpm_limit, tpm_limit, rpd_limit,
+    daily_input_token_limit, daily_output_token_limit, usage_day, minute_bucket
+  ) VALUES (
+    p_project_id, coalesce(nullif(p_project_label, ''), p_project_id), p_model,
+    p_rpm_limit, p_tpm_limit, p_rpd_limit,
+    p_daily_input_budget, p_daily_output_budget, v_day,
+    date_trunc('minute', v_now)
+  )
+  ON CONFLICT (quota_project_id, model) DO UPDATE SET
+    project_label = excluded.project_label,
+    model = excluded.model,
+    rpm_limit = excluded.rpm_limit,
+    tpm_limit = excluded.tpm_limit,
+    rpd_limit = excluded.rpd_limit,
+    daily_input_token_limit = excluded.daily_input_token_limit,
+    daily_output_token_limit = excluded.daily_output_token_limit,
+    updated_at = v_now;
+
+  INSERT INTO private.gemini_api_credential_state (
+    credential_id, credential_label, quota_project_id
+  ) VALUES (
+    p_credential_id, coalesce(nullif(p_credential_label, ''), p_credential_id), p_project_id
+  )
+  ON CONFLICT (credential_id) DO UPDATE SET
+    credential_label = excluded.credential_label,
+    quota_project_id = excluded.quota_project_id,
+    updated_at = v_now;
+
+  SELECT * INTO v_state
+  FROM private.gemini_project_quota_state
+  WHERE quota_project_id = p_project_id AND model = p_model
+  FOR UPDATE;
+
+  SELECT * INTO v_credential
+  FROM private.gemini_api_credential_state
+  WHERE credential_id = p_credential_id
+  FOR UPDATE;
+
+  IF v_state.usage_day <> v_day THEN
+    UPDATE private.gemini_project_quota_state
+    SET usage_day = v_day,
+        requests_today = 0,
+        input_tokens_today = 0,
+        output_tokens_today = 0,
+        cooldown_until = CASE
+          WHEN cooldown_until <= v_now THEN NULL
+          ELSE cooldown_until
+        END,
+        cooldown_reason = CASE
+          WHEN cooldown_until <= v_now THEN NULL
+          ELSE cooldown_reason
+        END,
+        updated_at = v_now
+    WHERE quota_project_id = p_project_id AND model = p_model
+    RETURNING * INTO v_state;
+  END IF;
+
+  IF v_state.minute_bucket <> date_trunc('minute', v_now) THEN
+    UPDATE private.gemini_project_quota_state
+    SET minute_bucket = date_trunc('minute', v_now),
+        requests_this_minute = 0,
+        input_tokens_this_minute = 0,
+        updated_at = v_now
+    WHERE quota_project_id = p_project_id AND model = p_model
+    RETURNING * INTO v_state;
+  END IF;
+
+  IF v_credential.disabled_until IS NOT NULL AND v_credential.disabled_until > v_now THEN
+    RETURN jsonb_build_object(
+      'allowed', false, 'reason', 'credential_cooldown',
+      'retry_at', v_credential.disabled_until, 'project_id', p_project_id
+    );
+  END IF;
+
+  IF v_state.cooldown_until IS NOT NULL AND v_state.cooldown_until > v_now THEN
+    RETURN jsonb_build_object(
+      'allowed', false, 'reason', coalesce(v_state.cooldown_reason, 'project_cooldown'),
+      'retry_at', v_state.cooldown_until, 'project_id', p_project_id
+    );
+  END IF;
+
+  IF v_state.rpd_limit > 0 AND v_state.requests_today >= v_state.rpd_limit THEN
+    v_reason := 'requests_per_day_limit';
+    v_retry_at := v_next_reset;
+  ELSIF v_state.daily_input_token_limit > 0
+        AND v_state.input_tokens_today + p_input_tokens > v_state.daily_input_token_limit THEN
+    v_reason := 'daily_input_token_budget';
+    v_retry_at := v_next_reset;
+  ELSIF v_state.daily_output_token_limit > 0
+        AND v_state.output_tokens_today + p_output_tokens > v_state.daily_output_token_limit THEN
+    v_reason := 'daily_output_token_budget';
+    v_retry_at := v_next_reset;
+  ELSIF v_state.rpm_limit > 0 AND v_state.requests_this_minute >= v_state.rpm_limit THEN
+    v_reason := 'requests_per_minute_limit';
+    v_retry_at := date_trunc('minute', v_now) + interval '1 minute';
+  ELSIF v_state.tpm_limit > 0
+        AND v_state.input_tokens_this_minute + p_input_tokens > v_state.tpm_limit THEN
+    v_reason := 'tokens_per_minute_limit';
+    v_retry_at := date_trunc('minute', v_now) + interval '1 minute';
+  END IF;
+
+  IF v_reason IS NOT NULL THEN
+    UPDATE private.gemini_project_quota_state
+    SET cooldown_until = greatest(coalesce(cooldown_until, '-infinity'::timestamptz), v_retry_at),
+        cooldown_reason = v_reason,
+        updated_at = v_now
+    WHERE quota_project_id = p_project_id AND model = p_model;
+    RETURN jsonb_build_object(
+      'allowed', false, 'reason', v_reason,
+      'retry_at', v_retry_at, 'project_id', p_project_id
+    );
+  END IF;
+
+  UPDATE private.gemini_project_quota_state
+  SET requests_today = requests_today + 1,
+      input_tokens_today = input_tokens_today + p_input_tokens,
+      output_tokens_today = output_tokens_today + p_output_tokens,
+      requests_this_minute = requests_this_minute + 1,
+      input_tokens_this_minute = input_tokens_this_minute + p_input_tokens,
+      last_requested_at = v_now,
+      updated_at = v_now
+  WHERE quota_project_id = p_project_id AND model = p_model;
+
+  UPDATE private.gemini_api_credential_state
+  SET requests_total = requests_total + 1,
+      last_used_at = v_now,
+      updated_at = v_now
+  WHERE credential_id = p_credential_id;
+
+  RETURN jsonb_build_object(
+    'allowed', true, 'project_id', p_project_id,
+    'credential_id', p_credential_id,
+    'reserved_input_tokens', p_input_tokens,
+    'reserved_output_tokens', p_output_tokens,
+    'usage_day', v_day,
+    'daily_reset_at', v_next_reset
+  );
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.record_gemini_api_usage(
+  p_project_id text,
+  p_credential_id text,
+  p_credential_label text,
+  p_model text,
+  p_outcome text,
+  p_http_status integer,
+  p_input_tokens integer,
+  p_output_tokens integer,
+  p_reserved_input_tokens integer,
+  p_reserved_output_tokens integer,
+  p_error_code text,
+  p_cooldown_seconds integer,
+  p_credential_cooldown_seconds integer
+)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO ''
+AS $function$
+DECLARE
+  v_now timestamptz := clock_timestamp();
+  v_day date := (clock_timestamp() AT TIME ZONE 'America/Los_Angeles')::date;
+  v_cooldown_seconds integer := greatest(0, least(coalesce(p_cooldown_seconds, 0), 90000));
+  v_credential_cooldown integer := greatest(0, least(coalesce(p_credential_cooldown_seconds, 0), 604800));
+BEGIN
+  IF nullif(btrim(p_project_id), '') IS NULL OR nullif(btrim(p_credential_id), '') IS NULL THEN
+    RETURN;
+  END IF;
+
+  UPDATE private.gemini_project_quota_state
+  SET input_tokens_today = greatest(0, input_tokens_today - greatest(0,coalesce(p_reserved_input_tokens,0)) + greatest(0,coalesce(p_input_tokens,0))),
+      output_tokens_today = greatest(0, output_tokens_today - greatest(0,coalesce(p_reserved_output_tokens,0)) + greatest(0,coalesce(p_output_tokens,0))),
+      input_tokens_this_minute = CASE
+        WHEN minute_bucket = date_trunc('minute', v_now)
+          THEN greatest(0, input_tokens_this_minute - greatest(0,coalesce(p_reserved_input_tokens,0)) + greatest(0,coalesce(p_input_tokens,0)))
+        ELSE input_tokens_this_minute
+      END,
+      last_http_status = p_http_status,
+      last_error_code = p_error_code,
+      last_success_at = CASE WHEN p_outcome = 'success' THEN v_now ELSE last_success_at END,
+      last_error_at = CASE WHEN p_outcome <> 'success' THEN v_now ELSE last_error_at END,
+      cooldown_until = CASE
+        WHEN v_cooldown_seconds > 0 THEN greatest(coalesce(cooldown_until, '-infinity'::timestamptz), v_now + make_interval(secs => v_cooldown_seconds))
+        WHEN cooldown_until <= v_now THEN NULL
+        ELSE cooldown_until
+      END,
+      cooldown_reason = CASE
+        WHEN v_cooldown_seconds > 0 THEN coalesce(p_error_code, p_outcome)
+        WHEN cooldown_until <= v_now THEN NULL
+        ELSE cooldown_reason
+      END,
+      updated_at = v_now
+  WHERE quota_project_id = p_project_id AND model = p_model
+    AND usage_day = v_day;
+
+  UPDATE private.gemini_api_credential_state
+  SET successes_total = successes_total + CASE WHEN p_outcome = 'success' THEN 1 ELSE 0 END,
+      failures_total = failures_total + CASE WHEN p_outcome = 'success' THEN 0 ELSE 1 END,
+      input_tokens_total = input_tokens_total + greatest(0,coalesce(p_input_tokens,0)),
+      output_tokens_total = output_tokens_total + greatest(0,coalesce(p_output_tokens,0)),
+      last_http_status = p_http_status,
+      last_error_code = p_error_code,
+      last_success_at = CASE WHEN p_outcome = 'success' THEN v_now ELSE last_success_at END,
+      disabled_until = CASE
+        WHEN v_credential_cooldown > 0 THEN greatest(coalesce(disabled_until, '-infinity'::timestamptz), v_now + make_interval(secs => v_credential_cooldown))
+        WHEN disabled_until <= v_now THEN NULL
+        ELSE disabled_until
+      END,
+      disable_reason = CASE
+        WHEN v_credential_cooldown > 0 THEN coalesce(p_error_code, 'credential_error')
+        WHEN disabled_until <= v_now THEN NULL
+        ELSE disable_reason
+      END,
+      updated_at = v_now
+  WHERE credential_id = p_credential_id;
+
+  INSERT INTO private.gemini_api_usage_events (
+    credential_id, credential_label, quota_project_id, model, outcome, http_status,
+    input_tokens, output_tokens, reserved_input_tokens, reserved_output_tokens,
+    error_code, retry_at, created_at
+  ) VALUES (
+    p_credential_id, coalesce(nullif(p_credential_label,''),p_credential_id),
+    p_project_id, coalesce(nullif(p_model,''),'unknown'),
+    coalesce(nullif(p_outcome,''),'unknown'), p_http_status,
+    greatest(0,coalesce(p_input_tokens,0)), greatest(0,coalesce(p_output_tokens,0)),
+    greatest(0,coalesce(p_reserved_input_tokens,0)), greatest(0,coalesce(p_reserved_output_tokens,0)),
+    p_error_code,
+    CASE WHEN v_cooldown_seconds > 0 OR v_credential_cooldown > 0
+      THEN v_now + make_interval(secs => greatest(v_cooldown_seconds,v_credential_cooldown))
+      ELSE NULL END,
+    v_now
+  );
+END;
+$function$;
+
+CREATE OR REPLACE VIEW private.gemini_api_usage_dashboard AS
+SELECT
+  p.quota_project_id,
+  p.project_label,
+  p.model,
+  p.rpm_limit,
+  p.tpm_limit,
+  p.rpd_limit,
+  p.daily_input_token_limit,
+  p.daily_output_token_limit,
+  p.usage_day,
+  p.requests_today,
+  p.input_tokens_today,
+  p.output_tokens_today,
+  p.requests_this_minute,
+  p.input_tokens_this_minute,
+  p.cooldown_until,
+  p.cooldown_reason,
+  p.last_requested_at,
+  p.last_success_at,
+  p.last_http_status,
+  p.last_error_code,
+  p.updated_at,
+  coalesce(c.credentials, '[]'::jsonb) AS credentials
+FROM private.gemini_project_quota_state p
+LEFT JOIN LATERAL (
+  SELECT jsonb_agg(jsonb_build_object(
+    'credential_id', s.credential_id,
+    'credential_label', s.credential_label,
+    'enabled', s.enabled,
+    'disabled_until', s.disabled_until,
+    'disable_reason', s.disable_reason,
+    'requests_total', s.requests_total,
+    'successes_total', s.successes_total,
+    'failures_total', s.failures_total,
+    'input_tokens_total', s.input_tokens_total,
+    'output_tokens_total', s.output_tokens_total,
+    'last_used_at', s.last_used_at,
+    'last_success_at', s.last_success_at,
+    'last_http_status', s.last_http_status,
+    'last_error_code', s.last_error_code
+  ) ORDER BY s.credential_id) AS credentials
+  FROM private.gemini_api_credential_state s
+  WHERE s.quota_project_id = p.quota_project_id
+) c ON true;
+
+ALTER VIEW private.gemini_api_usage_dashboard SET (security_invoker = true);
+REVOKE ALL ON private.gemini_api_usage_dashboard FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON private.gemini_api_usage_dashboard TO service_role;
+
+REVOKE ALL ON FUNCTION public.reserve_gemini_project_budget(text,text,text,text,text,integer,integer,bigint,bigint,integer,bigint,integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.reserve_gemini_project_budget(text,text,text,text,text,integer,integer,bigint,bigint,integer,bigint,integer) TO service_role;
+REVOKE ALL ON FUNCTION public.record_gemini_api_usage(text,text,text,text,text,integer,integer,integer,integer,integer,text,integer,integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.record_gemini_api_usage(text,text,text,text,text,integer,integer,integer,integer,integer,text,integer,integer) TO service_role;
+
+RESET lock_timeout;
+RESET statement_timeout;
