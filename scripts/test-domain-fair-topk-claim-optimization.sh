@@ -15,3 +15,4 @@ fi
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$TOPK_MIGRATION_FILE"
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$RECOVERY_MIGRATION_FILE"
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/domain-fair-claim-cost-reduction.sql"
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/domain-fair-claim-timeout-recovery.sql"
