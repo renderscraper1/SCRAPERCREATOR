@@ -69,6 +69,7 @@ jobs:
           deno check supabase/functions/scraper-cluster-coordinator/index.ts
           deno check supabase/functions/shard-data-import/index.ts
           deno check supabase/functions/shard-data-migration-controller/index.ts
+          deno test supabase/functions/shard-data-migration-controller/deterministic-uuid.test.ts
       - run: npm install --ignore-scripts --no-package-lock --no-audit --no-fund
       - run: npx playwright install --with-deps chromium
       - run: npm test
