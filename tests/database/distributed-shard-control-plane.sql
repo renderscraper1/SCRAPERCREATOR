@@ -32,6 +32,16 @@ BEGIN
      OR has_table_privilege('authenticated','public.scraper_cluster_inbox','INSERT') THEN
     RAISE EXCEPTION 'client roles must not have access to cluster control tables';
   END IF;
+  BEGIN
+    INSERT INTO public.scraper_cluster_outbox(
+      idempotency_key,target_shard_id,event_type,domain,status,lease_until
+    ) VALUES (
+      'invalid-pending-lease','worker_a','worker.metrics','fixture-shop.example','pending',now()
+    );
+    RAISE EXCEPTION 'a non-leased event must not retain a lease timestamp';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
   IF NOT has_table_privilege('service_role','public.scraper_cluster_shards','SELECT')
      OR NOT has_function_privilege('service_role',
        'public.claim_scraper_cluster_outbox(text,integer,integer)','EXECUTE') THEN
