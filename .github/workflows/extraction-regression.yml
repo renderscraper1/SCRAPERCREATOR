@@ -32,7 +32,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: extraction-regression-${{ github.workflow }}-${{ github.ref }}
+  group: extraction-regression-${{ github.workflow }}-${{ github.ref }}-v2
   cancel-in-progress: true
 jobs:
   extraction-regression:
