@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+: "${DATABASE_URL:?DATABASE_URL must point to the isolated PostgreSQL service}"
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BOOTSTRAP="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_worker_shard_bootstrap.sql' -print -quit)"
+COORDINATOR_MIGRATION="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_coordinator_shard_data_migration.sql' -print -quit)"
+if [[ -z "$BOOTSTRAP" || -z "$COORDINATOR_MIGRATION" ]]; then
+  echo "FAIL: worker bootstrap or coordinator shard data migration was not found" >&2
+  exit 1
+fi
+
+ADMIN_DATABASE_URL="${DATABASE_URL%/*}/postgres"
+TEST_DATABASE_URL="${DATABASE_URL%/*}/coordinator_shard_data_migration_test"
+psql "$ADMIN_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS coordinator_shard_data_migration_test WITH (FORCE)"
+psql "$ADMIN_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c "CREATE DATABASE coordinator_shard_data_migration_test"
+cleanup() {
+  psql "$ADMIN_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS coordinator_shard_data_migration_test WITH (FORCE)" >/dev/null
+}
+trap cleanup EXIT
+
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+DO $roles$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon NOLOGIN; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role NOLOGIN BYPASSRLS; END IF;
+END;
+$roles$;
+SQL
+
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$BOOTSTRAP"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+CREATE SCHEMA IF NOT EXISTS vault;
+CREATE TABLE IF NOT EXISTS vault.decrypted_secrets(
+  name text PRIMARY KEY,
+  decrypted_secret text NOT NULL
+);
+SQL
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$COORDINATOR_MIGRATION"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/coordinator-shard-data-migration.sql"
