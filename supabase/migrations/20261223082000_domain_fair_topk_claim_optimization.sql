@@ -1,5 +1,5 @@
 SET lock_timeout = '1500ms';
-SET statement_timeout = '15s';
+SET statement_timeout = '60s';
 
 -- Replace full-row ranking of every eligible queue item with a domain-first
 -- candidate set and at most two index-backed lookups per domain.
