@@ -68,6 +68,7 @@ BEGIN
     IF EXISTS (
       SELECT
         e.ean, e.name, e.brand, e.category, e.subcategory,
+        e.platform, e.evidence, e.ai_used, e.ai_model, e.ai_input_tokens, e.ai_output_tokens,
         e.effective_brand, e.effective_brand_source,
         e.effective_category, e.effective_category_source
       FROM public.product_extractions_enriched e
@@ -75,18 +76,23 @@ BEGIN
       EXCEPT ALL
       SELECT
         targeted.ean, targeted.name, targeted.brand, targeted.category, targeted.subcategory,
+        targeted.platform, targeted.evidence, targeted.ai_used, targeted.ai_model,
+        targeted.ai_input_tokens, targeted.ai_output_tokens,
         targeted.effective_brand, targeted.effective_brand_source,
         targeted.effective_category, targeted.effective_category_source
       FROM public.get_product_enrichment_context(v_url) targeted
     ) OR EXISTS (
       SELECT
         targeted.ean, targeted.name, targeted.brand, targeted.category, targeted.subcategory,
+        targeted.platform, targeted.evidence, targeted.ai_used, targeted.ai_model,
+        targeted.ai_input_tokens, targeted.ai_output_tokens,
         targeted.effective_brand, targeted.effective_brand_source,
         targeted.effective_category, targeted.effective_category_source
       FROM public.get_product_enrichment_context(v_url) targeted
       EXCEPT ALL
       SELECT
         e.ean, e.name, e.brand, e.category, e.subcategory,
+        e.platform, e.evidence, e.ai_used, e.ai_model, e.ai_input_tokens, e.ai_output_tokens,
         e.effective_brand, e.effective_brand_source,
         e.effective_category, e.effective_category_source
       FROM public.product_extractions_enriched e
