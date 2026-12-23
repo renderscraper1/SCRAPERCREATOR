@@ -1046,9 +1046,9 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
   const nearbyVisibleGtinAmbiguous = nearbyVisibleGtin.candidateCount > 1;
   const labelledProductGtins = findLabelledProductGtinsInCurrentDetail(html);
   const labelledProductGtinAmbiguous = labelledProductGtins.candidateCount > 1;
+  const genericEmbeddedEanSources = new Set(["script_variable", "json_ld_or_embedded_product"]);
   const replaceableEanSources = new Set([
-    "script_variable",
-    "json_ld_or_embedded_product",
+    ...genericEmbeddedEanSources,
     "visible_product_gtin_near_heading",
     "visible_labelled_barcode",
     "visible_labelled_sku_gtin",
@@ -1086,15 +1086,15 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
       reason: "ambiguous_multiple_gtins_near_product_heading",
     });
   }
-  if (nearbyVisibleGtin.value &&
-      (!fields.ean || replaceableEanSources.has(String(evidence.ean?.method || "")))) {
+  if (!labelledProductGtinAmbiguous && nearbyVisibleGtin.value &&
+      (!fields.ean || genericEmbeddedEanSources.has(String(evidence.ean?.method || "")))) {
     if (fields.ean && fields.ean !== nearbyVisibleGtin.value) {
       rejectQuality("ean", fields.ean, "script_gtin_conflicts_with_unique_visible_heading_gtin");
     }
     fields.ean = nearbyVisibleGtin.value;
     evidence.ean = { method: "visible_product_gtin_near_heading", confidence: 0.88 };
   } else if (nearbyVisibleGtinAmbiguous &&
-      replaceableEanSources.has(String(evidence.ean?.method || ""))) {
+      genericEmbeddedEanSources.has(String(evidence.ean?.method || ""))) {
     rejectQuality("ean", fields.ean, "multiple_visible_gtins_near_product_heading");
     fields.ean = "";
     delete evidence.ean;
@@ -1118,7 +1118,7 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
       // the current H1, never from recommendations, footer text or the whole page.
       const labelled = nearbyVisibleGtinAmbiguous || labelledProductGtinAmbiguous ? null :
         /(?:EAN(?:[-\s]?(?:8|12|13|14))?|GTIN(?:[-\s]?(?:8|12|13|14))?|c[oó]digo\s+de\s+barras|barcode)\D{0,45}(\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/i.exec(
-          productHeadingForIsbn >= 0 ? decodeEntities(visibleIsbnRegion) : ""
+          productHeadingForIsbn >= 0 ? labelledProductGtins.detailText : ""
         );
       const ean = validGtin(labelled?.[1]);
       if (ean) {
