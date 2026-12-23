@@ -331,9 +331,9 @@ function enclosingObjectContexts(source: string, position: number): string[] {
 
 function productVariantTokens(value: string): string[] {
   const normalized = normalizedProductContext(value)
-    .replace(/(\\d)([a-z])/g, "$1 $2")
-    .replace(/([a-z])(\\d)/g, "$1 $2");
-  const tokens = normalized.split(/\\s+/).filter(Boolean);
+    .replace(/(\d)([a-z])/g, "$1 $2")
+    .replace(/([a-z])(\d)/g, "$1 $2");
+  const tokens = normalized.split(/\s+/).filter(Boolean);
   const aliases: Record<string, string> = {
     gr: "g", gramo: "g", gramos: "g",
     lt: "l", litro: "l", litros: "l",
@@ -343,7 +343,7 @@ function productVariantTokens(value: string): string[] {
   const units = new Set(["g","kg","mg","ml","l","cm","mm","gb","tb","w","kw"]);
   const variants: string[] = [];
   for (let index = 0; index < tokens.length; index++) {
-    if (!/^\\d+$/.test(tokens[index])) continue;
+    if (!/^\d+$/.test(tokens[index])) continue;
     const rawUnit = tokens[index + 1] || "";
     const unit = aliases[rawUnit] || rawUnit;
     variants.push(tokens[index] + (units.has(unit) ? unit : ""));
@@ -397,7 +397,7 @@ function isChildOfMultiIdentifierCollection(child: string, parent: string): bool
   if (childAt < 0) return false;
   const prefix = parent.slice(0, childAt);
   const collectionMarkers = [
-    ...prefix.matchAll(/["']?(?:variants?|options?|offers?|recommendations?|related[_ ]?products?|items|products)["']?\\s*[:=]\\s*\\[/gi),
+    ...prefix.matchAll(/["']?(?:variants?|options?|offers?|recommendations?|related[_ ]?products?|items|products)["']?\s*[:=]\s*\[/gi),
   ];
   const collection = collectionMarkers.at(-1);
   if (!collection || collection.index == null) return false;
@@ -407,7 +407,7 @@ function isChildOfMultiIdentifierCollection(child: string, parent: string): bool
   // variant. Do not inherit the parent's product name for an arbitrary child.
   const collectionContent = parent.slice(collection.index);
   const identifierKeys = collectionContent.match(
-    /\\b(?:isbn(?:10|13)?|gtin(?:8|12|13|14)?|ean(?:8|12|13|14)?|barcode|bar_code)\\b\\s*[:=]/gi,
+    /\b(?:isbn(?:10|13)?|gtin(?:8|12|13|14)?|ean(?:8|12|13|14)?|barcode|bar_code)\b\s*[:=]/gi,
   ) || [];
   return identifierKeys.length > 1;
 }
@@ -452,7 +452,7 @@ function findScopedScriptIdentifier(
       // Short numeric values under a generic "ean"/"gtin" key are commonly
       // seller SKUs. Require an explicit EAN-8/GTIN-8 field name or a dedicated
       // barcode key instead of trusting checksum validity alone.
-      const digitLength = String(value).replace(/\\D/g, "").length;
+      const digitLength = String(value).replace(/\D/g, "").length;
       if (digitLength === 8 && (fieldName === "ean" || fieldName === "gtin")) continue;
 
       const contexts = enclosingObjectContexts(chunk, match.index);
@@ -1470,7 +1470,7 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
       product_price_markers: productPriceMarkers,
       product_region_chars: productRegion.length,
       product_metadata_window_chars: productMetadataWindow.length,
-      product_metadata_has_brand_label: /(?:marca|brand|fabricante|manufacturer|vendor)\\s*:/i.test(productMetadataWindow),
+      product_metadata_has_brand_label: /(?:marca|brand|fabricante|manufacturer|vendor)\s*:/i.test(productMetadataWindow),
       product_region_has_contact_cta: /\bcontactanos\b|\bcontacta(?:r|nos)\b/i.test(productRegionText),
       product_region_has_code_label: /\b(?:cod(?:igo)?\.?|c\.?\s*barras?)\s*:/i.test(productRegionText),
       product_region_has_price_markup: productHasPriceMarkup,
