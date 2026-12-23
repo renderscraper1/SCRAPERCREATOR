@@ -235,10 +235,13 @@ async function processMigration(body: Dict): Promise<Response> {
           p_done: true,
         });
       } else {
-        const payloadDigest = String(exported.payload_sha256 || "");
-        if (!/^[0-9a-f]{64}$/.test(payloadDigest) || rowCount !== exported.rows.length) {
+        const sourceDigest = String(exported.payload_sha256 || "");
+        if (!/^[0-9a-f]{64}$/.test(sourceDigest) || rowCount !== exported.rows.length) {
           throw new Error("migration_export_digest_or_count_invalid");
         }
+        // Hash the JSON representation that actually crosses the Edge-to-Edge boundary.
+        // This avoids PostgreSQL numeric-scale vs JavaScript number serialization differences.
+        const payloadDigest = await sha256Hex(JSON.stringify(exported.rows));
         const deterministic = await sha256Hex([
           runId, shardId, tableName, String(progress.last_cursor ?? "START"), payloadDigest,
         ].join(":"));
