@@ -130,6 +130,7 @@ DECLARE
   v_existing private.shard_data_import_receipts%ROWTYPE;
   v_columns text;
   v_updates text;
+  v_pk_columns text;
   v_identity_override text := '';
   v_rows_affected integer := 0;
   v_digest text;
@@ -192,16 +193,27 @@ BEGIN
     RAISE EXCEPTION 'import_table_not_allowlisted';
   END IF;
 
-  SELECT string_agg(format('%I', a.attname), ', ' ORDER BY a.attnum),
-         string_agg(format('%1$I = EXCLUDED.%1$I', a.attname), ', ' ORDER BY a.attnum)
-  INTO v_columns, v_updates
+  SELECT
+    string_agg(format('%I', a.attname), ', ' ORDER BY a.attnum),
+    string_agg(format('%1$I = EXCLUDED.%1$I', a.attname), ', ' ORDER BY a.attnum)
+      FILTER (WHERE NOT a.attisdropped AND a.attgenerated = ''),
+    (
+      SELECT string_agg(format('%I', pa.attname), ', ' ORDER BY key_col.ordinality)
+      FROM pg_index pi
+      CROSS JOIN LATERAL unnest(pi.indkey) WITH ORDINALITY AS key_col(attnum, ordinality)
+      JOIN pg_attribute pa
+        ON pa.attrelid = pi.indrelid AND pa.attnum = key_col.attnum
+      WHERE pi.indrelid = a.attrelid AND pi.indisprimary
+    )
+  INTO v_columns, v_updates, v_pk_columns
   FROM pg_attribute a
   WHERE a.attrelid = format('public.%I', p_table_name)::regclass
     AND a.attnum > 0 AND NOT a.attisdropped
-    AND a.attgenerated = '';
+    AND a.attgenerated = ''
+  GROUP BY a.attrelid;
 
-  IF v_columns IS NULL OR v_updates IS NULL THEN
-    RAISE EXCEPTION 'import_table_schema_missing';
+  IF v_columns IS NULL OR v_pk_columns IS NULL THEN
+    RAISE EXCEPTION 'import_table_schema_or_primary_key_missing';
   END IF;
 
   PERFORM set_config('app.shard_data_import','on',true);
@@ -213,8 +225,8 @@ BEGIN
   EXECUTE format(
     'INSERT INTO public.%1$I (%2$s)%3$s
      SELECT (jsonb_populate_recordset(NULL::public.%1$I, $1)).*
-     ON CONFLICT DO UPDATE SET %4$s',
-    p_table_name, v_columns, v_identity_override, v_updates
+     ON CONFLICT (%5$s) DO UPDATE SET %4$s',
+    p_table_name, v_columns, v_identity_override, v_updates, v_pk_columns
   )
   USING p_rows;
 
