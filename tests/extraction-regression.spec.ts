@@ -572,6 +572,25 @@ test("keeps the EAN empty when multiple labelled GTINs appear near the current h
   );
 });
 
+test("clears a generic embedded Product GTIN when multiple visible variants are ambiguous", () => {
+  const html = `<!doctype html><html><body>
+    <h1>Shampoo Sedal Ceramidas 340 ml</h1>
+    <p>EAN: 7791293030777, 7791293043357, 7791293045733</p>
+    <script type="application/ld+json">
+      { "@context":"https://schema.org", "@type":"Product",
+        "name":"Shampoo Sedal Ceramidas 340 ml", "gtin13":"7791293030777" }
+    </script>
+  </body></html>`;
+  const result = extractData(html, new URL("https://fixture.example/product/shampoo-sedal-340ml"));
+  expect(result.fields.ean).toBe("");
+  expect(result.evidence.ean).toBeUndefined();
+  expect(result.evidence._quality?.rejected_candidates).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ field: "ean", reason: "multiple_visible_gtins_near_product_heading" }),
+    ]),
+  );
+});
+
 test("does not accept a short numeric seller identifier as an unlabelled GTIN below the heading", () => {
   const html = `<!doctype html><html><body>
     <h1>Shampoo Dove Bond Intense Repair 400 Ml</h1>
