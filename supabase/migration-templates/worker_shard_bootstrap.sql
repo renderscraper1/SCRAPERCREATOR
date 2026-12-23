@@ -2753,3 +2753,830 @@ COMMENT ON VIEW private.site_extraction_health IS
 
 REVOKE ALL ON TABLE private.site_extraction_health FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON TABLE private.site_extraction_health TO service_role;
+
+-- ===== SOURCE 20261219104823_resolve_product_category_membership.sql =====
+-- Resolve missing product category context only when catalog membership is unique.
+-- Exact product URL membership is preferred. A single known category-route suffix is
+-- allowed only when it matches the category's own canonical URL slug.
+-- Ambiguous products remain unassigned; no category or subcategory is guessed.
+
+CREATE OR REPLACE FUNCTION public.resolve_site_product_category_id(
+  p_domain text,
+  p_url text
+)
+RETURNS uuid
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_domain text;
+  v_url text;
+  v_matches uuid[];
+BEGIN
+  v_domain := regexp_replace(lower(btrim(COALESCE(p_domain, ''))), '^www\.', '');
+  v_url := lower(btrim(COALESCE(p_url, '')));
+  v_url := regexp_replace(v_url, '[?#].*$', '');
+  v_url := regexp_replace(v_url, '/+$', '');
+  v_url := regexp_replace(v_url, '^(https?://)www\.', '\1');
+
+  IF v_domain = '' OR v_url = '' THEN
+    RETURN NULL;
+  END IF;
+
+  -- First pass: exact canonical product URL membership.
+  SELECT array_agg(DISTINCT sc.id)
+  INTO v_matches
+  FROM public.site_categories sc
+  CROSS JOIN LATERAL jsonb_array_elements_text(
+    CASE
+      WHEN jsonb_typeof(sc.signals->'product_url_keys') = 'array'
+        THEN sc.signals->'product_url_keys'
+      ELSE '[]'::jsonb
+    END
+  ) AS product_key(value)
+  CROSS JOIN LATERAL (
+    SELECT regexp_replace(
+      regexp_replace(
+        regexp_replace(lower(btrim(product_key.value)), '[?#].*$', ''),
+        '/+$', ''
+      ),
+      '^(https?://)www\.', '\1'
+    ) AS normalized_key
+  ) normalized
+  WHERE lower(regexp_replace(sc.domain, '^www\.', '')) = v_domain
+    AND normalized.normalized_key = v_url;
+
+  IF COALESCE(cardinality(v_matches), 0) = 1 THEN
+    RETURN v_matches[1];
+  ELSIF COALESCE(cardinality(v_matches), 0) > 1 THEN
+    RETURN NULL;
+  END IF;
+
+  -- Second pass: some catalogs expose product links as /producto/slug/category-slug,
+  -- while the canonical product URL is /producto/slug. Accept this only if the suffix
+  -- exactly equals the final slug of the category's canonical URL.
+  IF v_url !~ '^https?://[^/]+/producto/[^/]+$' THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT array_agg(DISTINCT sc.id)
+  INTO v_matches
+  FROM public.site_categories sc
+  CROSS JOIN LATERAL jsonb_array_elements_text(
+    CASE
+      WHEN jsonb_typeof(sc.signals->'product_url_keys') = 'array'
+        THEN sc.signals->'product_url_keys'
+      ELSE '[]'::jsonb
+    END
+  ) AS product_key(value)
+  CROSS JOIN LATERAL (
+    SELECT regexp_replace(
+      regexp_replace(
+        regexp_replace(lower(btrim(product_key.value)), '[?#].*$', ''),
+        '/+$', ''
+      ),
+      '^(https?://)www\.', '\1'
+    ) AS normalized_key
+  ) normalized
+  CROSS JOIN LATERAL (
+    SELECT regexp_replace(
+      regexp_replace(
+        regexp_replace(lower(btrim(sc.canonical_url)), '[?#].*$', ''),
+        '/+$', ''
+      ),
+      '^(https?://)www\.', '\1'
+    ) AS normalized_category_url
+  ) category_url
+  WHERE lower(regexp_replace(sc.domain, '^www\.', '')) = v_domain
+    AND normalized.normalized_key ~ '^https?://[^/]+/producto/[^/]+/[^/]+$'
+    AND regexp_replace(normalized.normalized_key, '/[^/]+$', '') = v_url
+    AND regexp_replace(normalized.normalized_key, '^.*/', '') =
+        regexp_replace(category_url.normalized_category_url, '^.*/', '');
+
+  IF COALESCE(cardinality(v_matches), 0) = 1 THEN
+    RETURN v_matches[1];
+  END IF;
+
+  -- Zero matches or multiple category matches: deliberately return NULL.
+  RETURN NULL;
+END;
+$function$;
+
+COMMENT ON FUNCTION public.resolve_site_product_category_id(text, text) IS
+  'Returns a site_categories.id only for a unique exact product_url_keys match or a unique product URL with a matching category-route suffix. Ambiguous matches return NULL.';
+
+REVOKE ALL ON FUNCTION public.resolve_site_product_category_id(text, text)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.resolve_site_product_category_id(text, text)
+  TO service_role;
+
+-- Backfill only pending extraction jobs. Completed history and currently-processing
+-- jobs are not rewritten; product_extractions rows are never changed by this migration.
+WITH resolved AS (
+  SELECT
+    q.id,
+    public.resolve_site_product_category_id(
+      lower(regexp_replace(split_part(q.url, '/', 3), '^www[.]', '')),
+      q.url
+    ) AS category_id
+  FROM public.product_extraction_queue q
+  WHERE q.status = 'pending'
+    AND q.category_id IS NULL
+)
+UPDATE public.product_extraction_queue q
+SET category_id = resolved.category_id,
+    updated_at = now()
+FROM resolved
+WHERE q.id = resolved.id
+  AND resolved.category_id IS NOT NULL;
+
+-- Future candidate admission keeps the existing source-page join as first priority,
+-- and falls back to catalog product membership only when that mapping is unique.
+CREATE OR REPLACE FUNCTION public.admit_site_product_candidates(
+  p_limit integer DEFAULT 100,
+  p_backlog_limit integer DEFAULT 1000
+)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO 'public'
+AS $function$
+DECLARE
+  active_backlog integer := 0;
+  capacity integer := 0;
+  admitted integer := 0;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('site_product_candidate_admission', 0));
+
+  SELECT count(*)::integer INTO active_backlog
+  FROM public.product_extraction_queue
+  WHERE status IN ('pending','processing');
+
+  capacity := greatest(0, least(
+    coalesce(p_limit,100),
+    greatest(0,coalesce(p_backlog_limit,1000)-active_backlog)
+  ));
+  IF capacity <= 0 THEN RETURN 0; END IF;
+
+  WITH picked AS MATERIALIZED (
+    SELECT
+      c.id,
+      c.url,
+      c.domain,
+      c.discovered_from,
+      coalesce(
+        p.category_id,
+        public.resolve_site_product_category_id(c.domain, c.url)
+      ) AS category_id
+    FROM public.site_crawl_candidates c
+    LEFT JOIN public.site_category_pages p
+      ON p.domain = c.domain
+     AND p.page_url = c.discovered_from
+    WHERE c.candidate_type='product'
+      AND c.status='pending'
+    ORDER BY c.first_seen_at,c.id
+    FOR UPDATE OF c SKIP LOCKED
+    LIMIT capacity
+  ),
+  inserted AS (
+    INSERT INTO public.product_extraction_queue(
+      url,discovered_from,category_id,status,attempts,max_attempts,
+      next_attempt_at,locked_at,last_error,updated_at
+    )
+    SELECT
+      p.url,p.discovered_from,p.category_id,'pending',0,5,now(),null,null,now()
+    FROM picked p
+    ON CONFLICT(url) DO UPDATE
+      SET discovered_from = coalesce(public.product_extraction_queue.discovered_from, excluded.discovered_from),
+          category_id = coalesce(public.product_extraction_queue.category_id, excluded.category_id),
+          updated_at = now()
+      WHERE public.product_extraction_queue.discovered_from IS NULL
+         OR (public.product_extraction_queue.category_id IS NULL AND excluded.category_id IS NOT NULL)
+    RETURNING url
+  ),
+  marked AS (
+    UPDATE public.site_crawl_candidates c
+    SET status='queued',last_seen_at=now()
+    WHERE c.id IN (SELECT id FROM picked)
+      AND (
+        c.url IN (SELECT url FROM inserted)
+        OR EXISTS(SELECT 1 FROM public.product_extraction_queue q WHERE q.url=c.url)
+      )
+    RETURNING c.id
+  )
+  SELECT count(*)::integer INTO admitted FROM inserted;
+
+  RETURN admitted;
+END;
+$function$;
+
+
+-- ===== SOURCE 20261219162556_domain_aware_category_page_claim.sql =====
+-- Domain-fair category page claiming.
+-- Each batch selects at most one page per domain and gives priority to the
+-- domain with the oldest observed update, while preserving lease recovery and
+-- row-level SKIP LOCKED behavior.
+
+CREATE OR REPLACE FUNCTION public.claim_site_category_pages(p_limit integer DEFAULT 2)
+RETURNS SETOF public.site_category_pages
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO 'public'
+AS $function$
+BEGIN
+  RETURN QUERY
+  WITH domain_activity AS MATERIALIZED (
+    SELECT p.domain, max(p.updated_at) AS last_activity
+    FROM public.site_category_pages p
+    GROUP BY p.domain
+  ),
+  ranked AS MATERIALIZED (
+    SELECT
+      p.id,
+      p.domain,
+      p.next_attempt_at,
+      p.created_at,
+      row_number() OVER (
+        PARTITION BY p.domain
+        ORDER BY p.next_attempt_at, p.created_at, p.id
+      ) AS domain_rank
+    FROM public.site_category_pages p
+    WHERE (
+      (p.status = 'pending' AND p.next_attempt_at <= now())
+      OR
+      (p.status = 'processing' AND p.locked_at < now() - interval '15 minutes')
+    )
+    AND p.attempts < p.max_attempts
+    AND NOT EXISTS (
+      SELECT 1
+      FROM public.site_category_pages active
+      WHERE active.domain = p.domain
+        AND active.status = 'processing'
+        AND active.locked_at >= now() - interval '15 minutes'
+    )
+  ),
+  picked AS MATERIALIZED (
+    SELECT p.id
+    FROM public.site_category_pages p
+    JOIN ranked r
+      ON r.id = p.id
+     AND r.domain_rank = 1
+    JOIN domain_activity activity
+      ON activity.domain = p.domain
+    ORDER BY
+      activity.last_activity ASC,
+      r.next_attempt_at,
+      r.created_at,
+      p.domain,
+      p.id
+    FOR UPDATE OF p SKIP LOCKED
+    LIMIT greatest(1, least(coalesce(p_limit, 2), 5))
+  )
+  UPDATE public.site_category_pages p
+  SET status = 'processing',
+      attempts = p.attempts + 1,
+      locked_at = now(),
+      updated_at = now()
+  FROM picked
+  WHERE p.id = picked.id
+  RETURNING p.*;
+END;
+$function$;
+
+COMMENT ON FUNCTION public.claim_site_category_pages(integer) IS
+  'Claims at most one eligible category page per domain per batch, prioritizing least-recently-updated domains while retaining stale-lease recovery and SKIP LOCKED concurrency.';
+
+REVOKE ALL ON FUNCTION public.claim_site_category_pages(integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.claim_site_category_pages(integer) TO service_role;
+
+
+-- ===== SOURCE 20261219200344_domain_aware_product_extraction_claim.sql =====
+-- Domain-fair product extraction queue claiming.
+-- Each claim takes at most one pending product URL per domain, excludes domains
+-- with a live extraction lease, and prioritizes domains with the oldest queue
+-- activity. This keeps FIFO hot spots from monopolizing the worker pool.
+
+CREATE OR REPLACE FUNCTION public.product_extraction_queue_domain(p_url text)
+RETURNS text
+LANGUAGE sql
+IMMUTABLE
+PARALLEL SAFE
+SET search_path TO 'pg_catalog'
+AS $function$
+  SELECT COALESCE(
+    NULLIF(
+      regexp_replace(
+        lower(split_part(split_part(split_part(coalesce(p_url, ''), '://', 2), '/', 1), ':', 1)),
+        '^www[.]',
+        ''
+      ),
+      ''
+    ),
+    'unknown'
+  );
+$function$;
+
+CREATE INDEX IF NOT EXISTS product_extraction_queue_domain_ready_idx
+  ON public.product_extraction_queue (
+    public.product_extraction_queue_domain(url),
+    next_attempt_at,
+    created_at
+  )
+  WHERE status = 'pending';
+
+CREATE INDEX IF NOT EXISTS product_extraction_queue_domain_active_idx
+  ON public.product_extraction_queue (
+    public.product_extraction_queue_domain(url),
+    locked_at
+  )
+  WHERE status = 'processing';
+
+CREATE OR REPLACE FUNCTION public.claim_product_extraction_jobs(p_limit integer DEFAULT 2)
+RETURNS SETOF public.product_extraction_queue
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO 'public'
+AS $function$
+BEGIN
+  -- Preserve the existing stale-lease recovery behavior and retry delay.
+  UPDATE public.product_extraction_queue
+  SET status = 'pending',
+      locked_at = NULL,
+      updated_at = now(),
+      next_attempt_at = now() + interval '1 minute',
+      last_error = coalesce(last_error, 'worker_lease_expired')
+  WHERE status = 'processing'
+    AND locked_at < now() - interval '10 minutes';
+
+  RETURN QUERY
+  WITH domain_activity AS MATERIALIZED (
+    SELECT
+      public.product_extraction_queue_domain(q.url) AS domain,
+      max(q.updated_at) AS last_activity
+    FROM public.product_extraction_queue q
+    GROUP BY public.product_extraction_queue_domain(q.url)
+  ),
+  ranked AS MATERIALIZED (
+    SELECT
+      q.id,
+      public.product_extraction_queue_domain(q.url) AS domain,
+      q.next_attempt_at,
+      q.created_at,
+      q.last_error,
+      row_number() OVER (
+        PARTITION BY public.product_extraction_queue_domain(q.url)
+        ORDER BY
+          CASE WHEN q.last_error LIKE 'revalidate_gtin_%' THEN 0 ELSE 1 END,
+          q.next_attempt_at,
+          q.created_at,
+          q.id
+      ) AS domain_rank
+    FROM public.product_extraction_queue q
+    WHERE q.status = 'pending'
+      AND q.next_attempt_at <= now()
+      AND q.attempts < q.max_attempts
+      AND NOT EXISTS (
+        SELECT 1
+        FROM public.product_extraction_queue active
+        WHERE active.status = 'processing'
+          AND active.locked_at >= now() - interval '10 minutes'
+          AND public.product_extraction_queue_domain(active.url) =
+              public.product_extraction_queue_domain(q.url)
+      )
+  ),
+  picked AS MATERIALIZED (
+    SELECT q.id
+    FROM public.product_extraction_queue q
+    JOIN ranked r
+      ON r.id = q.id
+     AND r.domain_rank = 1
+    JOIN domain_activity activity
+      ON activity.domain = r.domain
+    ORDER BY
+      CASE WHEN q.last_error LIKE 'revalidate_gtin_%' THEN 0 ELSE 1 END,
+      activity.last_activity ASC,
+      r.next_attempt_at,
+      r.created_at,
+      r.domain,
+      q.id
+    FOR UPDATE OF q SKIP LOCKED
+    LIMIT greatest(1, least(coalesce(p_limit, 2), 5))
+  )
+  UPDATE public.product_extraction_queue q
+  SET status = 'processing',
+      attempts = q.attempts + 1,
+      locked_at = now(),
+      updated_at = now()
+  FROM picked
+  WHERE q.id = picked.id
+  RETURNING q.*;
+END;
+$function$;
+
+COMMENT ON FUNCTION public.claim_product_extraction_jobs(integer) IS
+  'Claims at most one product URL per domain per batch, excludes domains with live extraction leases, prioritizes least-recently-updated domains, and preserves revalidation priority, max attempts, stale-lease recovery and SKIP LOCKED concurrency.';
+
+REVOKE ALL ON FUNCTION public.product_extraction_queue_domain(text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.product_extraction_queue_domain(text) TO service_role;
+REVOKE ALL ON FUNCTION public.claim_product_extraction_jobs(integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.claim_product_extraction_jobs(integer) TO service_role;
+
+
+-- ===== SOURCE 20261219223211_product_url_fallback_name_repair.sql =====
+-- Repair product names that were incorrectly derived from terminal UUIDs.
+-- This migration is intentionally narrow: only explicit URL-only fallback rows
+-- with a UUID-shaped name, a terminal UUID path segment, and a simple ASCII
+-- descriptive slug immediately before it are eligible.
+--
+-- Preserve the previous bad value and repair provenance in evidence. Do not
+-- modify fetched_at, price, EAN, brand, category, status or global identity.
+
+WITH source_rows AS (
+  SELECT
+    pe.id,
+    pe.name AS legacy_name,
+    pe.evidence,
+    regexp_replace(
+      split_part(split_part(pe.url, '#', 1), '?', 1),
+      '^https?://[^/]+',
+      '',
+      'i'
+    ) AS path
+  FROM public.product_extractions pe
+  WHERE pe.name ~* '^[0-9a-f]{8} [0-9a-f]{4} [0-9a-f]{4} [0-9a-f]{4} [0-9a-f]{12}$'
+    AND pe.evidence -> 'name' ->> 'method' = 'product_url_slug'
+    AND pe.evidence -> 'page_fetch_failure' ->> 'source' = 'url_only_fallback'
+),
+path_segments AS (
+  SELECT
+    id,
+    legacy_name,
+    evidence,
+    array_remove(regexp_split_to_array(trim(both '/' FROM path), '/'), '') AS segments
+  FROM source_rows
+),
+slug_candidates AS (
+  SELECT
+    id,
+    legacy_name,
+    evidence,
+    segments[array_length(segments, 1) - 1] AS source_slug
+  FROM path_segments
+  WHERE array_length(segments, 1) >= 2
+    AND segments[array_length(segments, 1)] ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+),
+cleaned_slugs AS (
+  SELECT
+    id,
+    legacy_name,
+    evidence,
+    regexp_replace(
+      regexp_replace(source_slug, '^\d{3,10}[-_]', ''),
+      '\.(html?|php|aspx?)$',
+      '',
+      'i'
+    ) AS clean_slug
+  FROM slug_candidates
+  -- Keep the repair deliberately conservative. Percent-encoded, dotted,
+  -- space-containing and otherwise ambiguous slugs are left untouched.
+  WHERE source_slug ~ '^[A-Za-z0-9]+([-_][A-Za-z0-9]+)+$'
+),
+slug_words AS (
+  SELECT
+    s.id,
+    s.legacy_name,
+    s.evidence,
+    w.word,
+    w.ordinality
+  FROM cleaned_slugs s
+  CROSS JOIN LATERAL regexp_split_to_table(
+    regexp_replace(s.clean_slug, '[-_]+', ' ', 'g'),
+    '\s+'
+  ) WITH ORDINALITY AS w(word, ordinality)
+  WHERE w.word <> ''
+),
+repair_candidates AS (
+  SELECT
+    id,
+    legacy_name,
+    evidence,
+    count(*) FILTER (WHERE word ~* '[a-z]') AS meaningful_word_count,
+    string_agg(
+      CASE
+        WHEN word ~ '^[0-9]' THEN word
+        ELSE upper(left(word, 1)) || substring(word FROM 2)
+      END,
+      ' ' ORDER BY ordinality
+    ) AS repaired_name
+  FROM slug_words
+  GROUP BY id, legacy_name, evidence
+),
+repairable AS (
+  SELECT *
+  FROM repair_candidates
+  WHERE meaningful_word_count >= 2
+    AND NULLIF(btrim(repaired_name), '') IS NOT NULL
+    AND lower(btrim(repaired_name)) NOT IN ('product', 'producto', 'productos', 'item', 'default', 'index')
+)
+UPDATE public.product_extractions pe
+SET
+  name = repairable.repaired_name,
+  evidence = jsonb_set(
+    jsonb_set(
+      COALESCE(pe.evidence, '{}'::jsonb),
+      '{name,legacy_value}',
+      to_jsonb(repairable.legacy_name),
+      true
+    ),
+    '{name,repair}',
+    jsonb_build_object(
+      'method', 'terminal_uuid_slug_repair',
+      'source', 'previous_url_path_segment',
+      'source_slug', regexp_replace(
+        split_part(split_part(pe.url, '#', 1), '?', 1),
+        '^.*/([^/]+)/[0-9a-f-]+/?$',
+        E'\\1',
+        'i'
+      ),
+      'repaired_at', now()
+    ),
+    true
+  ),
+  updated_at = now()
+FROM repairable
+WHERE pe.id = repairable.id
+  AND pe.name = repairable.legacy_name;
+
+
+-- ===== SOURCE 20261222061606_site_product_candidate_admission_performance.sql =====
+-- Fast, non-blocking admission of discovered product candidates.
+-- The global advisory lock still protects the 10k active-queue high-water mark,
+-- but contending workers wait for at most 500 ms for the current small batch.
+-- If that bounded wait expires they skip admission instead of reaching the
+-- database statement timeout. Candidate selection is index-backed and category resolution happens
+-- only after the small candidate batch has been claimed.
+
+CREATE INDEX IF NOT EXISTS site_crawl_candidates_product_pending_admission_idx
+  ON public.site_crawl_candidates (first_seen_at, id)
+  WHERE candidate_type = 'product'
+    AND status = 'pending';
+
+CREATE INDEX IF NOT EXISTS site_category_pages_domain_page_url_admission_idx
+  ON public.site_category_pages (domain, page_url)
+  INCLUDE (category_id);
+
+CREATE OR REPLACE FUNCTION public.admit_site_product_candidates(
+  p_limit integer DEFAULT 100,
+  p_backlog_limit integer DEFAULT 1000
+)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO 'public'
+AS $function$
+DECLARE
+  active_backlog integer := 0;
+  capacity integer := 0;
+  admitted integer := 0;
+  lock_attempt integer;
+  lock_acquired boolean := false;
+BEGIN
+  -- Preserve all three workers' normal admission throughput while bounding
+  -- contention. With the indexed batch query this lock is normally held only
+  -- briefly; a pathological holder cannot make peers wait until statement
+  -- timeout. Twenty 25 ms polls give each worker at most 500 ms to acquire it.
+  FOR lock_attempt IN 1..20 LOOP
+    IF pg_try_advisory_xact_lock(
+      hashtextextended('site_product_candidate_admission', 0)
+    ) THEN
+      lock_acquired := true;
+      EXIT;
+    END IF;
+
+    IF lock_attempt < 20 THEN
+      PERFORM pg_sleep(0.025);
+    END IF;
+  END LOOP;
+
+  IF NOT lock_acquired THEN
+    RETURN 0;
+  END IF;
+
+  SELECT count(*)::integer
+  INTO active_backlog
+  FROM public.product_extraction_queue
+  WHERE status IN ('pending', 'processing');
+
+  capacity := greatest(0, least(
+    coalesce(p_limit, 100),
+    greatest(0, coalesce(p_backlog_limit, 1000) - active_backlog)
+  ));
+
+  IF capacity <= 0 THEN
+    RETURN 0;
+  END IF;
+
+  -- First lock and select only the IDs needed for this batch. The partial
+  -- (first_seen_at, id) index avoids sorting/scanning the full pending corpus.
+  WITH picked_ids AS MATERIALIZED (
+    SELECT c.id
+    FROM public.site_crawl_candidates c
+    WHERE c.candidate_type = 'product'
+      AND c.status = 'pending'
+    ORDER BY c.first_seen_at, c.id
+    FOR UPDATE OF c SKIP LOCKED
+    LIMIT capacity
+  ),
+  -- Resolve page/category context only for the already-limited rows. The
+  -- composite page index makes each source-page lookup a small indexed probe.
+  picked AS MATERIALIZED (
+    SELECT
+      c.id,
+      c.url,
+      c.domain,
+      c.discovered_from,
+      p.category_id AS source_category_id
+    FROM picked_ids selected
+    JOIN public.site_crawl_candidates c
+      ON c.id = selected.id
+    LEFT JOIN public.site_category_pages p
+      ON p.domain = c.domain
+     AND p.page_url = c.discovered_from
+  ),
+  inserted AS (
+    INSERT INTO public.product_extraction_queue(
+      url,
+      discovered_from,
+      category_id,
+      status,
+      attempts,
+      max_attempts,
+      next_attempt_at,
+      locked_at,
+      last_error,
+      updated_at
+    )
+    SELECT
+      p.url,
+      p.discovered_from,
+      coalesce(
+        p.source_category_id,
+        public.resolve_site_product_category_id(p.domain, p.url)
+      ),
+      'pending',
+      0,
+      5,
+      now(),
+      null,
+      null,
+      now()
+    FROM picked p
+    ON CONFLICT (url) DO UPDATE
+      SET discovered_from = coalesce(
+            public.product_extraction_queue.discovered_from,
+            excluded.discovered_from
+          ),
+          category_id = coalesce(
+            public.product_extraction_queue.category_id,
+            excluded.category_id
+          ),
+          updated_at = now()
+      WHERE public.product_extraction_queue.discovered_from IS NULL
+         OR (
+           public.product_extraction_queue.category_id IS NULL
+           AND excluded.category_id IS NOT NULL
+         )
+    RETURNING url
+  ),
+  marked AS (
+    UPDATE public.site_crawl_candidates c
+    SET status = 'queued',
+        last_seen_at = now()
+    WHERE c.id IN (SELECT id FROM picked)
+      AND (
+        c.url IN (SELECT url FROM inserted)
+        OR EXISTS (
+          SELECT 1
+          FROM public.product_extraction_queue q
+          WHERE q.url = c.url
+        )
+      )
+    RETURNING c.id
+  )
+  SELECT count(*)::integer
+  INTO admitted
+  FROM inserted;
+
+  RETURN admitted;
+END;
+$function$;
+
+COMMENT ON FUNCTION public.admit_site_product_candidates(integer, integer) IS
+  'Bounded-wait product-candidate admission. Uses a partial ordered candidate index, resolves category context only for the selected batch, preserves source-page category precedence, and enforces the active extraction backlog high-water mark. A contending worker polls for at most 500 ms, then returns zero and may continue claiming already-admitted work.';
+
+REVOKE ALL ON FUNCTION public.admit_site_product_candidates(integer, integer)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.admit_site_product_candidates(integer, integer)
+  TO service_role;
+
+
+-- ===== SOURCE 20261222063515_category_page_claim_performance.sql =====
+-- Faster, domain-fair category-page claims.
+-- Separate partial indexes let PostgreSQL locate due pending pages and stale
+-- processing leases without scanning the entire category-page table.
+
+CREATE INDEX IF NOT EXISTS site_category_pages_pending_domain_ready_idx
+  ON public.site_category_pages (domain, next_attempt_at, created_at, id)
+  WHERE status = 'pending';
+
+CREATE INDEX IF NOT EXISTS site_category_pages_processing_domain_lock_idx
+  ON public.site_category_pages (domain, locked_at)
+  WHERE status = 'processing';
+
+CREATE OR REPLACE FUNCTION public.claim_site_category_pages(p_limit integer DEFAULT 2)
+RETURNS SETOF public.site_category_pages
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO 'public'
+AS $function$
+BEGIN
+  RETURN QUERY
+  WITH eligible AS MATERIALIZED (
+    -- Use the pending-only partial index for due pages.
+    SELECT p.id, p.domain, p.next_attempt_at, p.created_at
+    FROM public.site_category_pages p
+    WHERE p.status = 'pending'
+      AND p.next_attempt_at <= now()
+      AND p.attempts < p.max_attempts
+
+    UNION ALL
+
+    -- Recover expired leases separately; processing rows are a much smaller
+    -- set and the partial processing index also supports the live-lease test.
+    SELECT p.id, p.domain, p.next_attempt_at, p.created_at
+    FROM public.site_category_pages p
+    WHERE p.status = 'processing'
+      AND p.locked_at < now() - interval '15 minutes'
+      AND p.attempts < p.max_attempts
+  ),
+  active_domains AS MATERIALIZED (
+    SELECT DISTINCT p.domain
+    FROM public.site_category_pages p
+    WHERE p.status = 'processing'
+      AND p.locked_at >= now() - interval '15 minutes'
+  ),
+  domain_activity AS MATERIALIZED (
+    SELECT p.domain, max(p.updated_at) AS last_activity
+    FROM public.site_category_pages p
+    GROUP BY p.domain
+  ),
+  one_per_domain AS MATERIALIZED (
+    -- A live lease excludes every sibling. Otherwise keep the earliest
+    -- eligible page for that domain, whether pending or a stale lease.
+    SELECT DISTINCT ON (e.domain)
+      e.id,
+      e.domain,
+      e.next_attempt_at,
+      e.created_at
+    FROM eligible e
+    WHERE NOT EXISTS (
+      SELECT 1
+      FROM active_domains a
+      WHERE a.domain = e.domain
+    )
+    ORDER BY e.domain, e.next_attempt_at, e.created_at, e.id
+  ),
+  picked AS MATERIALIZED (
+    SELECT p.id
+    FROM public.site_category_pages p
+    JOIN one_per_domain chosen
+      ON chosen.id = p.id
+    JOIN domain_activity activity
+      ON activity.domain = chosen.domain
+    ORDER BY
+      activity.last_activity ASC,
+      chosen.next_attempt_at,
+      chosen.created_at,
+      chosen.domain,
+      chosen.id
+    FOR UPDATE OF p SKIP LOCKED
+    LIMIT greatest(1, least(coalesce(p_limit, 2), 5))
+  )
+  UPDATE public.site_category_pages p
+  SET status = 'processing',
+      attempts = p.attempts + 1,
+      locked_at = now(),
+      updated_at = now()
+  FROM picked
+  WHERE p.id = picked.id
+  RETURNING p.*;
+END;
+$function$;
+
+COMMENT ON FUNCTION public.claim_site_category_pages(integer) IS
+  'Index-backed domain-fair category-page claims. Separates due pending pages from expired processing leases, excludes domains with live leases, keeps one eligible page per domain per batch, prioritizes least-recently-updated domains, and preserves SKIP LOCKED concurrency.';
+
+REVOKE ALL ON FUNCTION public.claim_site_category_pages(integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.claim_site_category_pages(integer) TO service_role;
