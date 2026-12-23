@@ -81,3 +81,14 @@ export async function selectRendezvousShard(
   ranked.sort((a, b) => a.score - b.score || a.shard_id.localeCompare(b.shard_id));
   return ranked[0];
 }
+
+export function isShardHeartbeatFresh(
+  heartbeatAt: string | null | undefined,
+  nowMs = Date.now(),
+  maxAgeMs = 120_000,
+): boolean {
+  const timestamp = Date.parse(String(heartbeatAt || ""));
+  if (!Number.isFinite(timestamp)) return false;
+  const ageMs = nowMs - timestamp;
+  return ageMs >= -30_000 && ageMs <= maxAgeMs;
+}
