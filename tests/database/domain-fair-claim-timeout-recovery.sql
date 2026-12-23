@@ -2,9 +2,6 @@
 
 -- This test must run only after domain_fair_claim_timeout_recovery is applied.
 -- Keep 250 stale domains so one call must recover only its first 100 rows.
-TRUNCATE public.product_extraction_queue;
-TRUNCATE private.product_extraction_domain_claim_activity;
-
 -- Bounded stale-lease recovery: never update an unbounded processing backlog.
 -- Keep 250 stale domains so one call must recover only its first 100 rows.
 TRUNCATE public.product_extraction_queue;
