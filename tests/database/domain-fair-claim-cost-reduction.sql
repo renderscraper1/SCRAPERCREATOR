@@ -236,6 +236,13 @@ SELECT * FROM public.product_extraction_queue WHERE false;
 CREATE TEMP TABLE product_second_batch AS
 SELECT * FROM public.product_extraction_queue WHERE false;
 
+-- Temporary, isolated CI-only query-plan capture. Roll back its queue and
+-- backlog-trigger changes so the actual assertions start from the same fixture.
+BEGIN;
+EXPLAIN (ANALYZE, BUFFERS, VERBOSE, SETTINGS)
+SELECT * FROM public.claim_product_extraction_jobs(5);
+ROLLBACK;
+
 DO $test$
 DECLARE
   started_at timestamptz;
