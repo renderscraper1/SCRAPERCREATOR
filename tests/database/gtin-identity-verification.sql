@@ -45,8 +45,8 @@ BEGIN
   END IF;
 
   SELECT v.review_status INTO v_review_status
-  FROM public.product_extraction_gtin_identity_review
-  WHERE url='https://legacy-shop.example/product/dove-400';
+  FROM public.product_extraction_gtin_identity_review v
+  WHERE v.url='https://legacy-shop.example/product/dove-400';
 
   IF v_review_status <> 'legacy_checksum_only_global_link' THEN
     RAISE EXCEPTION 'legacy checksum-only link must appear in identity review';
