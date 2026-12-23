@@ -68,7 +68,7 @@ VALUES ('fixture-shop.example','worker_a');
 
 -- A repeated idempotency key cannot create a second delivery.
 INSERT INTO public.scraper_cluster_outbox(idempotency_key,target_shard_id,event_type,domain,payload)
-VALUES ('fixture:product:1','worker_a','product.extraction.completed','fixture-shop.example','{"url":"https://fixture-shop.example/p/1"}')
+VALUES ('fixture:product:1','worker_a','product.extract','fixture-shop.example','{"url":"https://fixture-shop.example/p/1"}')
 ON CONFLICT (idempotency_key) DO NOTHING;
 INSERT INTO public.scraper_cluster_outbox(idempotency_key,target_shard_id,event_type,domain,payload)
 VALUES ('fixture:product:1','worker_a','product.extraction.completed','fixture-shop.example','{"url":"https://fixture-shop.example/p/1"}')
