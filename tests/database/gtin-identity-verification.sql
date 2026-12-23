@@ -200,6 +200,38 @@ BEGIN
 END;
 $test$;
 
+-- Changing the product name invalidates an earlier identity proof too.
+UPDATE public.product_extractions
+SET name='Unrelated Replacement Product'
+WHERE url='https://new-shop.example/product/nescafe-gold';
+
+DO $test$
+BEGIN
+  IF (SELECT ean_identity_verified FROM public.product_extractions
+      WHERE url='https://new-shop.example/product/nescafe-gold') IS DISTINCT FROM false
+     OR (SELECT global_product_id FROM public.product_extractions
+         WHERE url='https://new-shop.example/product/nescafe-gold') IS NOT NULL THEN
+    RAISE EXCEPTION 'changing product name must invalidate the prior GTIN identity proof';
+  END IF;
+END;
+$test$;
+
+-- Re-verify against the new exact product name, then changing the GTIN must
+-- invalidate that proof as well.
+SET ROLE service_role;
+SELECT *
+FROM public.verify_product_gtin_identity(
+  'https://new-shop.example/product/nescafe-gold',
+  'independent_reference_match',
+  jsonb_build_object(
+    'reference_url','https://reference.example/products/nescafe-gold',
+    'reference_gtin','8445290114174',
+    'reference_name','Unrelated Replacement Product',
+    'reference_id','fixture-positive-2'
+  )
+);
+RESET ROLE;
+
 -- Changing the GTIN invalidates old proof and removes the trusted global link.
 UPDATE public.product_extractions
 SET ean='7791293051017'
