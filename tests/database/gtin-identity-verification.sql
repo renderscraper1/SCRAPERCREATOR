@@ -103,6 +103,8 @@ VALUES (
 );
 
 DO $test$
+DECLARE
+  rejected boolean := false;
 BEGIN
   IF (SELECT ean_verified FROM public.product_extractions
       WHERE url='https://zero-code.example/product/placeholder') IS DISTINCT FROM true
@@ -120,16 +122,18 @@ BEGIN
       'human_review',
       jsonb_build_object('review_id','fixture-zero','review_reason','placeholder code')
     );
-    RAISE EXCEPTION 'expected all-zero GTIN to be rejected';
   EXCEPTION WHEN raise_exception THEN
-    NULL;
+    rejected := true;
   END;
+  IF NOT rejected THEN RAISE EXCEPTION 'expected all-zero GTIN to be rejected'; END IF;
 END;
 $test$;
 
 -- An independently labelled reference with the same GTIN but a mismatching
 -- product name must be rejected.
 DO $test$
+DECLARE
+  rejected boolean := false;
 BEGIN
   BEGIN
     PERFORM *
@@ -143,15 +147,17 @@ BEGIN
         'reference_id','fixture-negative-name'
       )
     );
-    RAISE EXCEPTION 'expected product-name mismatch to be rejected';
   EXCEPTION WHEN check_violation THEN
-    NULL;
+    rejected := true;
   END;
+  IF NOT rejected THEN RAISE EXCEPTION 'expected product-name mismatch to be rejected'; END IF;
 END;
 $test$;
 
 -- A wrong reference GTIN or non-HTTP reference cannot verify identity.
 DO $test$
+DECLARE
+  rejected boolean := false;
 BEGIN
   BEGIN
     PERFORM *
@@ -164,14 +170,16 @@ BEGIN
         'reference_name','Nescafe Cafe Gold Intenso 250 G'
       )
     );
-    RAISE EXCEPTION 'expected invalid reference GTIN to be rejected';
-  EXCEPTION WHEN check_violation OR raise_exception THEN
-    NULL;
+  EXCEPTION WHEN check_violation THEN
+    rejected := true;
   END;
+  IF NOT rejected THEN RAISE EXCEPTION 'expected invalid reference GTIN to be rejected'; END IF;
 END;
 $test$;
 
 DO $test$
+DECLARE
+  rejected boolean := false;
 BEGIN
   BEGIN
     PERFORM *
@@ -184,10 +192,10 @@ BEGIN
         'reference_name','Nescafe Cafe Gold Intenso 250 G'
       )
     );
-    RAISE EXCEPTION 'expected non-HTTP reference URL to be rejected';
   EXCEPTION WHEN check_violation THEN
-    NULL;
+    rejected := true;
   END;
+  IF NOT rejected THEN RAISE EXCEPTION 'expected non-HTTP reference URL to be rejected'; END IF;
 END;
 $test$;
 
