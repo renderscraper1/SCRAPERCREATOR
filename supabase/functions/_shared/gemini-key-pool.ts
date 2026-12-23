@@ -111,6 +111,36 @@ export function parseGeminiCredentials(
   return result;
 }
 
+export interface GeminiProjectQuotaLimits {
+  rpmLimit: number;
+  tpmLimit: number;
+  rpdLimit: number;
+  dailyInputTokenBudget: number;
+  dailyOutputTokenBudget: number;
+}
+
+/** Use one conservative quota configuration for every key sharing a project. */
+export function projectGeminiQuotaLimits(
+  credentials: GeminiCredentialConfig[],
+  projectId: string,
+): GeminiProjectQuotaLimits {
+  const shared = credentials.filter((credential) => credential.projectId === projectId);
+  if (!shared.length) {
+    throw new Error("gemini_project_credentials_missing");
+  }
+  const conservativeLimit = (values: number[]): number => {
+    const positive = values.filter((value) => Number.isSafeInteger(value) && value > 0);
+    return positive.length ? Math.min(...positive) : 0;
+  };
+  return {
+    rpmLimit: conservativeLimit(shared.map((item) => item.rpmLimit)),
+    tpmLimit: conservativeLimit(shared.map((item) => item.tpmLimit)),
+    rpdLimit: conservativeLimit(shared.map((item) => item.rpdLimit)),
+    dailyInputTokenBudget: conservativeLimit(shared.map((item) => item.dailyInputTokenBudget)),
+    dailyOutputTokenBudget: conservativeLimit(shared.map((item) => item.dailyOutputTokenBudget)),
+  };
+}
+
 /** Rotate first-choice credentials across invocations; the DB reservation remains authoritative. */
 export function rotateGeminiCredentials(
   credentials: GeminiCredentialConfig[],
