@@ -175,6 +175,10 @@ function parseRetryDelaySeconds(body: string): number {
 }
 
 /** Classifies Google errors and calculates a conservative project/key cooldown. */
+export function nextGeminiDailyResetIso(now = new Date()): string {
+  return nextGeminiDailyReset(now).toISOString();
+}
+
 export function classifyGeminiFailure(
   status: number,
   body: string,
@@ -189,7 +193,7 @@ export function classifyGeminiFailure(
   if (status === 429) {
     let retryAt: Date;
     let cooldownSeconds: number;
-    if (/requests?[_\\s-]*per[_\\s-]*day|requestsperday|rpd|tokens?[_\\s-]*per[_\\s-]*day|tokensperday|tpd|daily quota/.test(lower)) {
+    if (/requests?[ _-]*per[ _-]*day|requestsperday|rpd|tokens?[ _-]*per[ _-]*day|tokensperday|tpd|daily quota/.test(lower)) {
       retryAt = nextGeminiDailyReset(now);
       cooldownSeconds = Math.max(1, Math.ceil((retryAt.getTime() - now.getTime()) / 1_000));
     } else if (/spend.?based|spend.*limit|limit.*spend|billing tier cap|monthly spend cap/.test(lower)) {
