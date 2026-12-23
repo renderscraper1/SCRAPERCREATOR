@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { normalizeDomain, selectRendezvousShard, type ClusterShardCandidate } from "../supabase/functions/_shared/cluster-routing.ts";
+import { isShardHeartbeatFresh, normalizeDomain, selectRendezvousShard, type ClusterShardCandidate } from "../supabase/functions/_shared/cluster-routing.ts";
 
 const threeShards: ClusterShardCandidate[] = [
   { shard_id: "worker_a", status: "healthy", schema_version: 1, capacity_weight: 1 },
@@ -52,4 +52,12 @@ test("adding one shard remaps only a minority of previously assigned domains", a
   }
   expect(moved).toBeGreaterThan(0);
   expect(moved / sampleSize).toBeLessThan(0.5);
+});
+
+test("shard heartbeat freshness fails closed for missing, stale and future timestamps", () => {
+  const now = Date.parse("2026-12-23T04:00:00.000Z");
+  expect(isShardHeartbeatFresh("2026-12-23T03:59:30.000Z", now)).toBe(true);
+  expect(isShardHeartbeatFresh("2026-12-23T03:57:00.000Z", now)).toBe(false);
+  expect(isShardHeartbeatFresh(null, now)).toBe(false);
+  expect(isShardHeartbeatFresh("2026-12-23T04:02:00.000Z", now)).toBe(false);
 });
