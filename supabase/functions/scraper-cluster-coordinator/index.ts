@@ -258,7 +258,8 @@ async function enqueueOutbox(req: Request, body: Dict): Promise<Response> {
   const owners = await readRows<{ status: string; schema_version: number; heartbeat_at: string | null }>(
     "scraper_cluster_shards?shard_id=eq." + encodeURIComponent(routes[0].shard_id) + "&select=status,schema_version,heartbeat_at&limit=1",
   );
-  if (!owners.length || owners[0].status !== "healthy" || owners[0].schema_version !== Number(config.schema_version) ||\n      !owners[0].heartbeat_at || Date.now() - Date.parse(owners[0].heartbeat_at) > 120_000) {
+  if (!owners.length || owners[0].status !== "healthy" || owners[0].schema_version !== Number(config.schema_version) ||
+      !isShardHeartbeatFresh(owners[0].heartbeat_at)) {
     return json({ error: "domain_owner_not_healthy" }, 503);
   }
   const inserted = await postRows<Dict>("scraper_cluster_outbox?on_conflict=idempotency_key", {
