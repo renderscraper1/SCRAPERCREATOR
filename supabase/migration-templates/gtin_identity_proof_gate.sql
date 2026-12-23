@@ -68,7 +68,10 @@ DECLARE
   v_reference_gtin text;
 BEGIN
   -- Changing the GTIN invalidates prior identity proof.
-  IF TG_OP = 'UPDATE' AND NEW.ean IS DISTINCT FROM OLD.ean THEN
+  IF TG_OP = 'UPDATE' AND (
+    NEW.ean IS DISTINCT FROM OLD.ean
+    OR NEW.name IS DISTINCT FROM OLD.name
+  ) THEN
     NEW.ean_identity_verified := false;
     NEW.ean_identity_verified_at := NULL;
     NEW.ean_identity_verification_source := NULL;
