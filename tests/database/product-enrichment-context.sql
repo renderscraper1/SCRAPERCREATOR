@@ -27,6 +27,9 @@ DECLARE
   v_brand_source text;
   v_effective_category text;
   v_category_source text;
+  v_corroborated_url text;
+  v_hint_url text;
+  v_conflict_url text;
 BEGIN
   SELECT 'https://scale-store-001.example/products/' || gp.gtin
   INTO v_target_url
@@ -41,6 +44,18 @@ BEGIN
     SELECT urls.url
     FROM (
       SELECT v_target_url AS url
+      UNION
+      SELECT 'https://scale-store-003.example/products/' || gp.gtin
+      FROM public.global_products gp
+      WHERE gp.name='enrichment-benchmark-0002'
+      UNION
+      SELECT 'https://scale-store-002.example/products/' || gp.gtin
+      FROM public.global_products gp
+      WHERE gp.name='enrichment-benchmark-0003'
+      UNION
+      SELECT 'https://scale-store-001.example/products/' || gp.gtin
+      FROM public.global_products gp
+      WHERE gp.name='enrichment-benchmark-0004'
       UNION
       SELECT pe.url
       FROM public.product_extractions pe
@@ -90,6 +105,51 @@ BEGIN
      OR v_effective_category <> 'Hogar'
      OR v_category_source <> 'gtin_multi_store_consensus' THEN
     RAISE EXCEPTION 'multi-store peer context was not preserved: brand=% source=% category=% source=%',
+      v_effective_brand, v_brand_source, v_effective_category, v_category_source;
+  END IF;
+
+  SELECT 'https://scale-store-003.example/products/' || gp.gtin
+  INTO v_corroborated_url
+  FROM public.global_products gp
+  WHERE gp.name='enrichment-benchmark-0002';
+
+  SELECT effective_brand, effective_brand_source
+  INTO v_effective_brand, v_brand_source
+  FROM public.get_product_enrichment_context(v_corroborated_url);
+  IF v_effective_brand IS DISTINCT FROM 'Acme'
+     OR v_brand_source IS DISTINCT FROM 'gtin_name_corroborated_inference' THEN
+    RAISE EXCEPTION 'name-corroborated brand inference changed: brand=% source=%',
+      v_effective_brand, v_brand_source;
+  END IF;
+
+  SELECT 'https://scale-store-002.example/products/' || gp.gtin
+  INTO v_hint_url
+  FROM public.global_products gp
+  WHERE gp.name='enrichment-benchmark-0003';
+
+  SELECT effective_category, effective_category_source
+  INTO v_effective_category, v_category_source
+  FROM public.get_product_enrichment_context(v_hint_url);
+  IF v_effective_category IS DISTINCT FROM 'Cafetería'
+     OR v_category_source IS DISTINCT FROM 'gtin_single_store_hint' THEN
+    RAISE EXCEPTION 'single-store category hint changed: category=% source=%',
+      v_effective_category, v_category_source;
+  END IF;
+
+  SELECT 'https://scale-store-001.example/products/' || gp.gtin
+  INTO v_conflict_url
+  FROM public.global_products gp
+  WHERE gp.name='enrichment-benchmark-0004';
+
+  SELECT effective_brand, effective_brand_source,
+         effective_category, effective_category_source
+  INTO v_effective_brand, v_brand_source, v_effective_category, v_category_source
+  FROM public.get_product_enrichment_context(v_conflict_url);
+  IF v_effective_brand IS NOT NULL
+     OR v_brand_source IS DISTINCT FROM 'unresolved'
+     OR v_effective_category IS NOT NULL
+     OR v_category_source IS DISTINCT FROM 'unresolved' THEN
+    RAISE EXCEPTION 'multi-store conflicts must not be inferred: brand=% source=% category=% source=%',
       v_effective_brand, v_brand_source, v_effective_category, v_category_source;
   END IF;
 
