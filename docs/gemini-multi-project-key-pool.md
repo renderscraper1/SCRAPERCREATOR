@@ -1,7 +1,5 @@
 # Gemini multi-project credential pool
 
-The extractor supports multiple Gemini API credentials through the Supabase Edge Function secret `GEMINI_API_KEYS`. The existing `GEMINI_API_KEY` secret remains supported as a backward-compatible single-key fallback. When `GEMINI_API_KEYS` is configured, the legacy key is also appended automatically if `GEMINI_PROJECT_ID` contains its real Google project ID and that key is not already listed. If `GEMINI_PROJECT_ID` is omitted while a pool is present, the legacy key is not added, because its project quota cannot be tracked accurately.
-
 The extractor supports multiple Gemini API credentials through the Supabase Edge Function secret `GEMINI_API_KEYS`. The existing `GEMINI_API_KEY` secret remains supported as a backward-compatible single-key fallback.
 
 Each entry needs only the API key and the **Project number** shown by Google AI Studio. You do not need to find a separate Google Cloud project ID, connect the Google accounts to one another, or manually enter RPM/TPM/RPD values. The numeric project number is used as the pool's unique quota bucket identifier. Separate Google accounts with different project numbers are tracked as separate projects.
