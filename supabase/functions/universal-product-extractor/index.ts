@@ -264,9 +264,9 @@ async function recordGeminiApiUsage(
   errorCode: string | null,
   cooldownSeconds = 0,
   credentialCooldownSeconds = 0,
-): Promise<void> {
+): Promise<boolean> {
   try {
-    await dbFetch("rpc/record_gemini_api_usage", {
+    const response = await dbFetch("rpc/record_gemini_api_usage", {
       method: "POST",
       body: JSON.stringify({
         p_project_id: reservation.credential.projectId,
@@ -284,9 +284,24 @@ async function recordGeminiApiUsage(
         p_credential_cooldown_seconds: Math.max(0, Math.trunc(credentialCooldownSeconds)),
       }),
     });
+    if (!response.ok) {
+      console.error("gemini_usage_telemetry_write_failed", {
+        credential_id: reservation.credential.id,
+        project_id: reservation.credential.projectId,
+        http_status: response.status,
+      });
+      return false;
+    }
+    return true;
   } catch {
-    // The provider result is still usable; a failed telemetry write is visible
-    // as a gap between reserved request counters and usage events.
+    // Never log or persist the API key. The next audit can identify missing
+    // telemetry by comparing reservations with usage events.
+    console.error("gemini_usage_telemetry_write_failed", {
+      credential_id: reservation.credential.id,
+      project_id: reservation.credential.projectId,
+      http_status: null,
+    });
+    return false;
   }
 }
 
@@ -379,12 +394,13 @@ async function geminiFallback(url: string, fields: Dict, pageExcerpt: string): P
       if (!response.ok) {
         const responseBody = await response.text().catch(() => "");
         const policy = classifyGeminiFailure(response.status, responseBody, response.headers.get("retry-after"));
-        await recordGeminiApiUsage(
+        const telemetryRecorded = await recordGeminiApiUsage(
           reservation, model, policy.outcome, response.status, 0, 0,
           policy.errorCode, policy.cooldownSeconds, policy.credentialCooldownSeconds,
         );
         lastFailure = {
           used: true,
+          telemetry_recorded: telemetryRecorded,
           error: policy.errorCode,
           model,
           retry_at: policy.retryAt,
@@ -414,7 +430,7 @@ async function geminiFallback(url: string, fields: Dict, pageExcerpt: string): P
         const usage = body?.usageMetadata || {};
         const inputTokens = Number(usage.promptTokenCount || 0);
         const outputTokens = Number(usage.candidatesTokenCount || 0);
-        await recordGeminiApiUsage(
+        const telemetryRecorded = await recordGeminiApiUsage(
           reservation, model, "success", response.status, inputTokens, outputTokens, null,
         );
 
@@ -440,13 +456,15 @@ async function geminiFallback(url: string, fields: Dict, pageExcerpt: string): P
           fields: enriched,
           credential_id: credential.id,
           project_id: credential.projectId,
+          telemetry_recorded: telemetryRecorded,
         };
       }
     } catch (error) {
       const isTimeout = error instanceof Error && error.name === "AbortError";
       const code = isTimeout ? "gemini_timeout" : "gemini_request_failed";
-      await recordGeminiApiUsage(reservation, model, "transient_error", null, 0, 0, code, 15);
+      const telemetryRecorded = await recordGeminiApiUsage(reservation, model, "transient_error", null, 0, 0, code, 15);
       lastFailure = {
+        telemetry_recorded: telemetryRecorded,
         used: true,
         error: code,
         model,
@@ -729,7 +747,7 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
     : { used: false, error: null, input_tokens: 0, output_tokens: 0 };
 
   if (ai.credential_id) {
-    evidence._gemini_usage = { credential_id: ai.credential_id, project_id: ai.project_id, model: ai.model };
+    evidence._gemini_usage = { credential_id: ai.credential_id, project_id: ai.project_id, model: ai.model, telemetry_recorded: ai.telemetry_recorded !== false };
   }
 
   if (ai.fields) {
@@ -931,7 +949,7 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
       }
 
       const evidence=record.evidence&&typeof record.evidence==="object"?{...record.evidence}:{};
-      if(ai.credential_id){evidence._gemini_usage={credential_id:ai.credential_id,project_id:ai.project_id,model:ai.model};}
+      if(ai.credential_id){evidence._gemini_usage={credential_id:ai.credential_id,project_id:ai.project_id,model:ai.model,telemetry_recorded:ai.telemetry_recorded!==false};}
       for(const [key,value] of Object.entries(ai.fields||{})){
         // AI only fills genuinely absent source fields. Peer context is not copied back.
         if(!rawFields[key as keyof typeof rawFields]&&value){
