@@ -199,6 +199,20 @@ jobs:
           fi
           cp supabase/migration-templates/distributed_shard_control_plane.sql "$migration_file"
           echo "Generated distributed shard control-plane migration through the Supabase CLI: $migration_file"
+      - name: Generate the distributed shard inbox foreign-key index migration with the Supabase CLI
+        shell: bash
+        run: |
+          migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_scraper_cluster_inbox_source_shard_index.sql' -print -quit)"
+          if [[ -z "$migration_file" ]]; then
+            supabase migration new scraper_cluster_inbox_source_shard_index
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_scraper_cluster_inbox_source_shard_index.sql' -print -quit)"
+          fi
+          if [[ -z "$migration_file" ]]; then
+            echo "Supabase CLI did not create the expected shard inbox index migration" >&2
+            exit 1
+          fi
+          cp supabase/migration-templates/scraper_cluster_inbox_source_shard_index.sql "$migration_file"
+          echo "Generated shard inbox foreign-key index migration through the Supabase CLI: $migration_file"
       - name: Install PostgreSQL client
         run: |
           sudo apt-get update

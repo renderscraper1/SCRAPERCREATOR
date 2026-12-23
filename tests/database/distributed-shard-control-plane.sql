@@ -37,6 +37,15 @@ BEGIN
        'public.claim_scraper_cluster_outbox(text,integer,integer)','EXECUTE') THEN
     RAISE EXCEPTION 'service_role must have only the backend privileges needed by the coordinator';
   END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_indexes
+    WHERE schemaname='public'
+      AND tablename='scraper_cluster_inbox'
+      AND indexname='scraper_cluster_inbox_source_shard_idx'
+  ) THEN
+    RAISE EXCEPTION 'inbox source_shard_id foreign key must have a covering index';
+  END IF;
 END;
 $test$;
 

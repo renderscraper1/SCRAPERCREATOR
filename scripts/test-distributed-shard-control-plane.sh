@@ -21,5 +21,13 @@ END;
 $roles$;
 SQL
 
+INDEX_MIGRATION_FILE="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_scraper_cluster_inbox_source_shard_index.sql' -print -quit)"
+
+if [[ -z "$INDEX_MIGRATION_FILE" ]]; then
+  echo "FAIL: distributed shard inbox foreign-key index migration was not found" >&2
+  exit 1
+fi
+
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$MIGRATION_FILE"
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$INDEX_MIGRATION_FILE"
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/distributed-shard-control-plane.sql"
