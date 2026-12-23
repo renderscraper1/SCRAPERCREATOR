@@ -287,6 +287,21 @@ jobs:
           cp supabase/migration-templates/domain_fair_claim_timeout_recovery.sql "$migration_file"
           echo "Generated bounded domain-fair claim recovery migration: $migration_file"
 
+      - name: Generate the rotating activity-ledger domain-claim migration with the Supabase CLI
+        shell: bash
+        run: |
+          migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_activity_ledger_domain_fair_claims.sql' -print -quit)"
+          if [[ -z "$migration_file" ]]; then
+            supabase migration new activity_ledger_domain_fair_claims
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_activity_ledger_domain_fair_claims.sql' -print -quit)"
+          fi
+          if [[ -z "$migration_file" ]]; then
+            echo "Supabase CLI did not create the rotating activity-ledger domain-claim migration" >&2
+            exit 1
+          fi
+          cp supabase/migration-templates/activity_ledger_domain_fair_claims.sql "$migration_file"
+          echo "Generated rotating activity-ledger domain-claim migration: $migration_file"
+
       - name: Generate the worker shard data import migration with the Supabase CLI
         shell: bash
         run: |
