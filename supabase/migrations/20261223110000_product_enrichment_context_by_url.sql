@@ -11,6 +11,12 @@ RETURNS TABLE (
   brand text,
   category text,
   subcategory text,
+  platform text,
+  evidence jsonb,
+  ai_used boolean,
+  ai_model text,
+  ai_input_tokens integer,
+  ai_output_tokens integer,
   effective_brand text,
   effective_brand_source text,
   effective_category text,
@@ -29,6 +35,12 @@ WITH product AS MATERIALIZED (
     pe.brand,
     pe.category,
     pe.subcategory,
+    pe.platform,
+    pe.evidence,
+    pe.ai_used,
+    pe.ai_model,
+    pe.ai_input_tokens,
+    pe.ai_output_tokens,
     pe.global_product_id
   FROM public.product_extractions pe
   WHERE pe.url = p_url
@@ -204,6 +216,12 @@ SELECT
   product.brand,
   product.category,
   product.subcategory,
+  product.platform,
+  product.evidence,
+  product.ai_used,
+  product.ai_model,
+  product.ai_input_tokens,
+  product.ai_output_tokens,
   COALESCE(consensus.consensus_brand, product.brand) AS effective_brand,
   CASE
     WHEN consensus.consensus_brand IS NOT NULL
