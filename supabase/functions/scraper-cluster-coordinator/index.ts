@@ -10,9 +10,22 @@ const VERSION = "1.0.0";
 const PROTOCOL_VERSION = 1;
 const MAX_BODY_BYTES = 64_000;
 const MAX_EVENT_BYTES = 40_000;
-const EVENT_TYPES = new Set([
-  "catalog.discovered", "product.extraction.completed", "product.extraction.failed",
-  "strategy.observed", "worker.metrics",
+// Coordinator -> shard work commands. Shards claim these from the coordinator outbox.
+const OUTBOUND_EVENT_TYPES = new Set([
+  "catalog.discover",
+  "catalog.process_category_page",
+  "product.extract",
+  "product.enrich",
+]);
+// Shard -> coordinator results and learning telemetry. Shards send these to the coordinator inbox.
+const INBOUND_EVENT_TYPES = new Set([
+  "catalog.discovered",
+  "catalog.category_page.completed",
+  "product.extraction.completed",
+  "product.extraction.failed",
+  "product.enrichment.completed",
+  "strategy.observed",
+  "worker.metrics",
 ]);
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -248,7 +261,7 @@ async function enqueueOutbox(req: Request, body: Dict): Promise<Response> {
     return json({ error: error instanceof Error ? error.message : "invalid_domain" }, 400);
   }
   if (!idempotencyKey || idempotencyKey.length > 240) return json({ error: "invalid_idempotency_key" }, 400);
-  if (!EVENT_TYPES.has(eventType)) return json({ error: "unsupported_event_type" }, 400);
+  if (!OUTBOUND_EVENT_TYPES.has(eventType)) return json({ error: "unsupported_outbound_event_type" }, 400);
   const payload = body.payload && typeof body.payload === "object" && !Array.isArray(body.payload) ? body.payload : {};
   if (JSON.stringify(payload).length > MAX_EVENT_BYTES) return json({ error: "event_payload_too_large" }, 413);
   const routes = await readRows<{ shard_id: string; status: string }>(
@@ -328,7 +341,7 @@ async function receiveInbox(shard: ShardRow, body: Dict): Promise<Response> {
   if (config.distributed_enabled !== true) return json({ error: "distributed_mode_disabled" }, 409);
   const eventId = uuid(body.event_id), eventType = String(body.event_type || "").trim();
   if (!eventId) return json({ error: "event_id_uuid_required" }, 400);
-  if (!EVENT_TYPES.has(eventType)) return json({ error: "unsupported_event_type" }, 400);
+  if (!INBOUND_EVENT_TYPES.has(eventType)) return json({ error: "unsupported_inbound_event_type" }, 400);
   let domain: string;
   try { domain = normalizeDomain(String(body.domain || "")); } catch (error) {
     return json({ error: error instanceof Error ? error.message : "invalid_domain" }, 400);
