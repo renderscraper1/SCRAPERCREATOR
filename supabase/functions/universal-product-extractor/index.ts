@@ -2,7 +2,7 @@ import { robotsAllowed as sharedRobotsAllowed } from "../_shared/robots-policy.t
 import { emptyResponseErrorCode, isEmptyResponseErrorCode, readLimitedResponseBody } from "../_shared/fetch-diagnostics.ts";
 import { buildEvidenceAwareEnrichmentContext, estimateGeminiInputTokenReservation, missingProductFields } from "../_shared/enrichment-planning.ts";
 import { shouldWriteExtractionRun, type ExtractionRunOrigin } from "../_shared/extraction-run-policy.ts";
-import { classifyGeminiFailure, nextGeminiDailyReset, parseGeminiCredentials, rotateGeminiCredentials, type GeminiCredentialConfig } from "../_shared/gemini-key-pool.ts";
+import { classifyGeminiFailure, nextGeminiDailyReset, parseGeminiCredentials, projectGeminiQuotaLimits, rotateGeminiCredentials, type GeminiCredentialConfig } from "../_shared/gemini-key-pool.ts";
 import {
   validateUrl, decodeEntities, cleanText, parsePriceValue, validGtin,
   deriveUrlFallbackData, firstValue, firstStructuredValue, walk, productType,
@@ -197,6 +197,7 @@ async function reserveGeminiBudget(
   const retryTimes: string[] = [];
   for (const credential of rotateGeminiCredentials(credentials)) {
     if (blockedProjects.has(credential.projectId)) continue;
+    const projectLimits = projectGeminiQuotaLimits(credentials, credential.projectId);
     let response: Response;
     try {
       response = await dbFetch("rpc/reserve_gemini_project_budget", {
@@ -209,11 +210,11 @@ async function reserveGeminiBudget(
           p_model: model,
           p_input_tokens: reservedInputTokens,
           p_output_tokens: reservedOutputTokens,
-          p_daily_input_budget: credential.dailyInputTokenBudget,
-          p_daily_output_budget: credential.dailyOutputTokenBudget,
-          p_rpm_limit: credential.rpmLimit,
-          p_tpm_limit: credential.tpmLimit,
-          p_rpd_limit: credential.rpdLimit,
+          p_daily_input_budget: projectLimits.dailyInputTokenBudget,
+          p_daily_output_budget: projectLimits.dailyOutputTokenBudget,
+          p_rpm_limit: projectLimits.rpmLimit,
+          p_tpm_limit: projectLimits.tpmLimit,
+          p_rpd_limit: projectLimits.rpdLimit,
         }),
       });
     } catch {
@@ -486,6 +487,7 @@ async function geminiFallback(url: string, fields: Dict, pageExcerpt: string): P
     const retryTimes: string[] = [];
     for (const next of candidates) {
       if (attemptedCredentialIds.has(next.id) || blockedProjects.has(next.projectId)) continue;
+      const nextProjectLimits = projectGeminiQuotaLimits(credentials, next.projectId);
       let reserveResponse: Response;
       try {
         reserveResponse = await dbFetch("rpc/reserve_gemini_project_budget", {
@@ -498,11 +500,11 @@ async function geminiFallback(url: string, fields: Dict, pageExcerpt: string): P
             p_model: model,
             p_input_tokens: Math.max(512, Math.min(4_000, estimateGeminiInputTokenReservation(prompt))),
             p_output_tokens: 180,
-            p_daily_input_budget: next.dailyInputTokenBudget,
-            p_daily_output_budget: next.dailyOutputTokenBudget,
-            p_rpm_limit: next.rpmLimit,
-            p_tpm_limit: next.tpmLimit,
-            p_rpd_limit: next.rpdLimit,
+            p_daily_input_budget: nextProjectLimits.dailyInputTokenBudget,
+            p_daily_output_budget: nextProjectLimits.dailyOutputTokenBudget,
+            p_rpm_limit: nextProjectLimits.rpmLimit,
+            p_tpm_limit: nextProjectLimits.tpmLimit,
+            p_rpd_limit: nextProjectLimits.rpdLimit,
           }),
         });
       } catch {
