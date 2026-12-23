@@ -125,15 +125,32 @@ function nextPacificMidnight(now: Date): Date {
   }).format(now);
   // Find the first instant whose Pacific calendar date differs. This handles
   // daylight-saving transitions without assuming every day has 24 hours.
-  let candidate = new Date(Math.floor(now.getTime() / 60_000) * 60_000 + 60_000);
-  for (let minute = 0; minute < 48 * 60; minute++, candidate = new Date(candidate.getTime() + 60_000)) {
+  let previous = now;
+  let candidate = new Date(now.getTime() + 60 * 60_000);
+  for (let hour = 0; hour < 48; hour++, candidate = new Date(candidate.getTime() + 60 * 60_000)) {
     const day = new Intl.DateTimeFormat("en-CA", {
       timeZone: "America/Los_Angeles",
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
     }).format(candidate);
-    if (day !== currentDay) return candidate;
+    if (day !== currentDay) {
+      let low = previous.getTime();
+      let high = candidate.getTime();
+      while (high - low > 60_000) {
+        const middle = Math.floor((low + high) / 120_000) * 60_000;
+        const middleDay = new Intl.DateTimeFormat("en-CA", {
+          timeZone: "America/Los_Angeles",
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+        }).format(new Date(middle));
+        if (middleDay === currentDay) low = middle;
+        else high = middle;
+      }
+      return new Date(high);
+    }
+    previous = candidate;
   }
   return new Date(now.getTime() + 24 * 60 * 60_000);
 }
@@ -141,15 +158,15 @@ function nextPacificMidnight(now: Date): Date {
 function parseRetryAfter(value: string | null, nowMs: number): number {
   if (!value) return 0;
   const seconds = Number(value);
-  if (Number.isFinite(seconds) && seconds > 0) return Math.min(86_400, Math.ceil(seconds));
+  if (Number.isFinite(seconds) && seconds > 0) return Math.min(90_000, Math.ceil(seconds));
   const dateMs = Date.parse(value);
-  if (Number.isFinite(dateMs) && dateMs > nowMs) return Math.min(86_400, Math.ceil((dateMs - nowMs) / 1_000));
+  if (Number.isFinite(dateMs) && dateMs > nowMs) return Math.min(90_000, Math.ceil((dateMs - nowMs) / 1_000));
   return 0;
 }
 
 function parseRetryDelaySeconds(body: string): number {
   const match = /"retryDelay"\s*:\s*"?(\d+(?:\.\d+)?)s"?/i.exec(body);
-  return match ? Math.max(1, Math.min(86_400, Math.ceil(Number(match[1])))) : 0;
+  return match ? Math.max(1, Math.min(90_000, Math.ceil(Number(match[1])))) : 0;
 }
 
 /** Classifies Google errors and calculates a conservative project/key cooldown. */
@@ -170,7 +187,7 @@ export function classifyGeminiFailure(
     if (/requests per day|requests_per_day|rpd|daily quota|per-day quota/.test(lower)) {
       retryAt = nextPacificMidnight(now);
       cooldownSeconds = Math.max(1, Math.ceil((retryAt.getTime() - now.getTime()) / 1_000));
-    } else if (/spend.?based|spend limit|billing tier cap|monthly spend cap/.test(lower)) {
+    } else if (/spend.?based|spend.*limit|limit.*spend|billing tier cap|monthly spend cap/.test(lower)) {
       cooldownSeconds = Math.max(600, providerDelay);
       retryAt = new Date(now.getTime() + cooldownSeconds * 1_000);
     } else {
@@ -179,7 +196,7 @@ export function classifyGeminiFailure(
     }
     return {
       errorCode: "gemini_rate_limited",
-      cooldownSeconds: Math.min(86_400, cooldownSeconds),
+      cooldownSeconds: Math.min(90_000, cooldownSeconds),
       credentialCooldownSeconds: 0,
       retryAt: retryAt.toISOString(),
       outcome: "rate_limited",
