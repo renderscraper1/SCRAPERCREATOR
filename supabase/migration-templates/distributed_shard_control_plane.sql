@@ -73,7 +73,10 @@ CREATE TABLE IF NOT EXISTS public.scraper_cluster_outbox (
   created_at timestamptz NOT NULL DEFAULT now(),
   delivered_at timestamptz,
   updated_at timestamptz NOT NULL DEFAULT now(),
-  CHECK ((status = 'leased') = (lease_token IS NOT NULL AND lease_until IS NOT NULL))
+  CHECK (
+    (status = 'leased' AND lease_token IS NOT NULL AND lease_until IS NOT NULL)
+    OR (status <> 'leased' AND lease_token IS NULL AND lease_until IS NULL)
+  )
 );
 
 CREATE INDEX IF NOT EXISTS scraper_cluster_outbox_claim_idx
