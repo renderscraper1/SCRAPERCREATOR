@@ -93,6 +93,40 @@ BEGIN
 END;
 $test$;
 
+-- The checksum routine can accept an all-zero sequence mathematically;
+-- such a placeholder is never eligible for product identity.
+INSERT INTO public.product_extractions(url,domain,ean,ean_verified,name,brand)
+VALUES (
+  'https://zero-code.example/product/placeholder',
+  'zero-code.example','0000000000000',true,
+  'Placeholder Product','Placeholder'
+);
+
+DO $test$
+BEGIN
+  IF (SELECT ean_verified FROM public.product_extractions
+      WHERE url='https://zero-code.example/product/placeholder') IS DISTINCT FROM true
+     OR (SELECT ean_identity_verified FROM public.product_extractions
+         WHERE url='https://zero-code.example/product/placeholder') IS DISTINCT FROM false
+     OR (SELECT global_product_id FROM public.product_extractions
+         WHERE url='https://zero-code.example/product/placeholder') IS NOT NULL THEN
+    RAISE EXCEPTION 'all-zero check-digit sequence must not create product identity';
+  END IF;
+
+  BEGIN
+    PERFORM *
+    FROM public.verify_product_gtin_identity(
+      'https://zero-code.example/product/placeholder',
+      'human_review',
+      jsonb_build_object('review_id','fixture-zero','review_reason','placeholder code')
+    );
+    RAISE EXCEPTION 'expected all-zero GTIN to be rejected';
+  EXCEPTION WHEN raise_exception THEN
+    NULL;
+  END;
+END;
+$test$;
+
 -- An independently labelled reference with the same GTIN but a mismatching
 -- product name must be rejected.
 DO $test$
