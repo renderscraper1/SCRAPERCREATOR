@@ -123,6 +123,35 @@ export function validGtin(value: unknown): string {
   return ((10 - (sum % 10)) % 10) === check ? code : "";
 }
 
+/**
+ * Read a uniquely identifiable GTIN immediately after the current product H1.
+ * The short visible window avoids footer/catalog/recommendation identifiers.
+ * Checksum is necessary but not sufficient; ambiguity keeps the field empty.
+ */
+function findUniqueVisibleProductGtinAfterHeading(
+  html: string,
+  windowChars = 900,
+): { value: string; candidateCount: number } {
+  const heading = /<h1\b[^>]*>[\s\S]*?<\/h1\s*>/i.exec(html);
+  if (!heading || heading.index == null) return { value: "", candidateCount: 0 };
+
+  const start = heading.index + heading[0].length;
+  const excerpt = visibleText(html.slice(start, start + windowChars), windowChars);
+  const matches = [...excerpt.matchAll(/(?<!\d)(\d{12}|\d{13}|\d{14})(?!\d)/g)]
+    .map((match) => validGtin(match[1]))
+    .filter(Boolean);
+  const unique = new Map<string, string>();
+  for (const value of matches) {
+    // GTIN-12/13 with leading zeroes and their GTIN-14 representation are
+    // equivalent for this identity check; retain the longest visible form.
+    const canonical = value.padStart(14, "0");
+    const prior = unique.get(canonical);
+    if (!prior || value.length > prior.length) unique.set(canonical, value);
+  }
+  if (unique.size !== 1) return { value: "", candidateCount: unique.size };
+  return { value: [...unique.values()][0], candidateCount: 1 };
+}
+
 /** Validate ISBN-10 / ISBN-13 and return its equivalent verified GTIN-13. */
 export function validIsbn(value: unknown): string {
   const isbn = String(value ?? "").toUpperCase().replace(/[\s-]/g, "");
@@ -1110,6 +1139,26 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
     : "";
 
   const productRegionText = productRegion ? visibleText(productRegion, 20_000) : "";
+
+  // Some stores place a plain GTIN directly below the product name without an
+  // EAN label or structured metadata. Only trust one unique valid GTIN in this
+  // short product-heading window; multiple values are ambiguous.
+  const nearbyVisibleGtin = findUniqueVisibleProductGtinAfterHeading(html);
+  if (nearbyVisibleGtin.value &&
+      (!fields.ean || evidence.ean?.method === "script_variable")) {
+    if (fields.ean && fields.ean !== nearbyVisibleGtin.value) {
+      rejectQuality("ean", fields.ean, "script_gtin_conflicts_with_unique_visible_heading_gtin");
+    }
+    fields.ean = nearbyVisibleGtin.value;
+    evidence.ean = { method: "visible_product_gtin_near_heading", confidence: 0.88 };
+  } else if (!nearbyVisibleGtin.value && nearbyVisibleGtin.candidateCount > 1 &&
+      evidence.ean?.method === "script_variable") {
+    // Multiple nearby valid identifiers may represent variants/SKUs. Do not
+    // allow a weak script winner to bypass visible ambiguity.
+    rejectQuality("ean", fields.ean, "multiple_visible_gtins_near_product_heading");
+    fields.ean = "";
+    delete evidence.ean;
+  }
   // WooCommerce product metadata can sit beyond the initial HTML window around H1.
   // Search a bounded product-only continuation for labelled brand links.
   const productMetadataWindow = productHeadingIndex >= 0
