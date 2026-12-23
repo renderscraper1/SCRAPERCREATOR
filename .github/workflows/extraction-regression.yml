@@ -5,6 +5,7 @@ on:
     paths:
       - "supabase/functions/universal-product-extractor/**"
       - "supabase/functions/site-catalog-discovery/**"
+      - "supabase/functions/scraper-cluster-coordinator/**"
       - "supabase/functions/_shared/**"
       - "supabase/migrations/**"
       - "supabase/migration-templates/**"
@@ -20,6 +21,7 @@ on:
       - "supabase/migrations/**"
       - "supabase/functions/universal-product-extractor/**"
       - "supabase/functions/site-catalog-discovery/**"
+      - "supabase/functions/scraper-cluster-coordinator/**"
       - "supabase/functions/_shared/**"
       - "scripts/**"
       - "tests/**"
