@@ -3,7 +3,7 @@ import { normalizeDomain, selectRendezvousShard } from "../_shared/cluster-routi
 type Dict = Record<string, unknown>;
 type ShardRow = {
   shard_id: string; project_ref: string; project_url: string; status: string;
-  schema_version: number; worker_version: string; capacity_weight: number; token_hash: string;
+  schema_version: number; worker_version: string; capacity_weight: number; token_hash: string; heartbeat_at: string | null;
 };
 
 const VERSION = "1.0.0";
@@ -100,7 +100,7 @@ async function authenticateShard(req: Request): Promise<ShardRow> {
   if (!/^[a-z][a-z0-9_-]{1,47}$/.test(shardId) || !token) throw new Error("shard_unauthorized");
   const rows = await readRows<ShardRow>(
     "scraper_cluster_shards?shard_id=eq." + encodeURIComponent(shardId) +
-    "&select=shard_id,project_ref,project_url,status,schema_version,worker_version,capacity_weight,token_hash&limit=1",
+    "&select=shard_id,project_ref,project_url,status,schema_version,worker_version,capacity_weight,token_hash,heartbeat_at&limit=1",
   );
   if (!rows.length) throw new Error("shard_unauthorized");
   const shard = rows[0];
@@ -123,10 +123,17 @@ function safeHealth(value: unknown): Dict {
   }
   return result;
 }
+function shardOperational(shard: ShardRow): Response | null {
+  const operationalError = shardOperational(shard); if (operationalError) return operationalError;
+  const heartbeatAt = Date.parse(String(shard.heartbeat_at || ""));
+  if (!Number.isFinite(heartbeatAt) || Date.now() - heartbeatAt > 120_000) return json({ error: "shard_heartbeat_stale" }, 503);
+  return null;
+}
 async function healthResponse(): Promise<Response> {
   const config = await getConfig();
   const healthy = await readRows<{ shard_id: string }>(
-    "scraper_cluster_shards?status=eq.healthy&schema_version=eq." + encodeURIComponent(String(config.schema_version)) + "&select=shard_id",
+    "scraper_cluster_shards?status=eq.healthy&schema_version=eq." + encodeURIComponent(String(config.schema_version)) +
+    "&heartbeat_at=gt." + encodeURIComponent(new Date(Date.now() - 120_000).toISOString()) + "&select=shard_id",
   );
   return json({
     service: "scraper-cluster-coordinator", version: VERSION, protocol_version: PROTOCOL_VERSION,
@@ -207,9 +214,10 @@ async function resolveRoute(req: Request, body: Dict): Promise<Response> {
   if (current.length) {
     const route = current[0];
     const owners = await readRows<{ shard_id: string; status: string; schema_version: number }>(
-      "scraper_cluster_shards?shard_id=eq." + encodeURIComponent(String(route.shard_id)) + "&select=shard_id,status,schema_version&limit=1",
+      "scraper_cluster_shards?shard_id=eq." + encodeURIComponent(String(route.shard_id)) + "&select=shard_id,status,schema_version,heartbeat_at&limit=1",
     );
-    if (!owners.length || owners[0].status !== "healthy" || owners[0].schema_version !== Number(config.schema_version) || route.status !== "active") {
+    if (!owners.length || owners[0].status !== "healthy" || owners[0].schema_version !== Number(config.schema_version) ||
+        !owners[0].heartbeat_at || Date.now() - Date.parse(owners[0].heartbeat_at) > 120_000 || route.status !== "active") {
       return json({ error: "domain_owner_unavailable", domain, owner_shard_id: route.shard_id,
         route_epoch: route.route_epoch, automatic_reassignment: false }, 503);
     }
@@ -217,6 +225,7 @@ async function resolveRoute(req: Request, body: Dict): Promise<Response> {
   }
   const candidates = await readRows<{ shard_id: string; status: string; schema_version: number; capacity_weight: number }>(
     "scraper_cluster_shards?status=eq.healthy&schema_version=eq." + encodeURIComponent(String(config.schema_version)) +
+    "&heartbeat_at=gt." + encodeURIComponent(new Date(Date.now() - 120_000).toISOString()) +
     "&select=shard_id,status,schema_version,capacity_weight",
   );
   const selected = await selectRendezvousShard(domain, candidates, Number(config.schema_version));
@@ -345,7 +354,8 @@ async function setDistributedMode(req: Request, body: Dict): Promise<Response> {
   const config = await getConfig();
   if (body.distributed_enabled) {
     const healthy = await readRows<{ shard_id: string }>(
-      "scraper_cluster_shards?status=eq.healthy&schema_version=eq." + encodeURIComponent(String(config.schema_version)) + "&select=shard_id",
+      "scraper_cluster_shards?status=eq.healthy&schema_version=eq." + encodeURIComponent(String(config.schema_version)) +
+    "&heartbeat_at=gt." + encodeURIComponent(new Date(Date.now() - 120_000).toISOString()) + "&select=shard_id",
     );
     if (!healthy.length) return json({ error: "at_least_one_healthy_schema_compatible_shard_required" }, 409);
   }
