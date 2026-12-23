@@ -2,7 +2,7 @@ import { robotsAllowed as sharedRobotsAllowed } from "../_shared/robots-policy.t
 import { emptyResponseErrorCode, isEmptyResponseErrorCode, readLimitedResponseBody } from "../_shared/fetch-diagnostics.ts";
 import { buildEvidenceAwareEnrichmentContext, estimateGeminiInputTokenReservation, missingProductFields } from "../_shared/enrichment-planning.ts";
 import { shouldWriteExtractionRun, type ExtractionRunOrigin } from "../_shared/extraction-run-policy.ts";
-import { classifyGeminiFailure, parseGeminiCredentials, rotateGeminiCredentials, type GeminiCredentialConfig } from "../_shared/gemini-key-pool.ts";
+import { classifyGeminiFailure, nextGeminiDailyReset, parseGeminiCredentials, rotateGeminiCredentials, type GeminiCredentialConfig } from "../_shared/gemini-key-pool.ts";
 import {
   validateUrl, decodeEntities, cleanText, parsePriceValue, validGtin,
   deriveUrlFallbackData, firstValue, firstStructuredValue, walk, productType,
@@ -333,7 +333,7 @@ async function geminiFallback(url: string, fields: Dict, pageExcerpt: string): P
     },
   );
   if (!credentials.length) {
-    return { used: false, error: "gemini_api_key_not_configured", input_tokens: 0, output_tokens: 0 };
+    return { used: false, error: "gemini_api_key_not_configured", retry_at: new Date(Date.now() + 60 * 60_000).toISOString(), input_tokens: 0, output_tokens: 0 };
   }
 
   const reservationResult = await reserveGeminiBudget(
@@ -529,7 +529,7 @@ async function geminiFallback(url: string, fields: Dict, pageExcerpt: string): P
     if (!reservation) {
       retryTimes.sort((a, b) => Date.parse(a) - Date.parse(b));
       if (lastFailure) {
-        return { ...lastFailure, retry_at: retryTimes[0] || lastFailure.retry_at };
+        return { used: false, error: "gemini_all_projects_temporarily_exhausted", last_provider_error: lastFailure.error, model, retry_at: retryTimes[0] || lastFailure.retry_at, input_tokens: 0, output_tokens: 0 };
       }
       return {
         used: false,
@@ -848,12 +848,6 @@ async function enqueue(urls: string[]): Promise<Dict> {
   return { queued: Array.isArray(saved) ? saved.length : normalized.length, urls: normalized };
 }
 
-function nextGeminiBudgetReset(): string {
-  const retryAt=new Date();
-  retryAt.setUTCDate(retryAt.getUTCDate()+1);
-  retryAt.setUTCHours(0,5,0,0);
-  return retryAt.toISOString();
-}
 async function enqueueProductEnrichment(url:string,domain:string,pageExcerpt:string,missingFields:string[]):Promise<boolean>{
   const missing=[...new Set(missingFields)].filter((key)=>["ean","name","brand","category","subcategory"].includes(key));
   const excerpt=String(pageExcerpt||"").slice(0,MAX_AI_CHARS);
@@ -913,7 +907,7 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
       const aiError=String(ai.error||"");
       if(aiError==="gemini_api_key_not_configured"||aiError==="gemini_all_projects_temporarily_exhausted"||
         aiError==="gemini_rate_limited"||aiError==="gemini_quota_tracking_unavailable"){
-        const retryAt=String(ai.retry_at||nextGeminiBudgetReset());
+        const retryAt=String(ai.retry_at||new Date(Date.now()+60*60_000).toISOString());
         await dbFetch("product_enrichment_queue?id=eq."+encodeURIComponent(job.id),{
           method:"PATCH",body:JSON.stringify({status:"pending",attempts:Math.max(0,Number(job.attempts||1)-1),
             locked_at:null,last_error:aiError,next_attempt_at:retryAt,updated_at:new Date().toISOString()}),
