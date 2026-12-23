@@ -228,7 +228,7 @@ async function resolveRoute(req: Request, body: Dict): Promise<Response> {
   const assigned = await readRows<Dict>(routePath);
   if (!assigned.length) return json({ error: "route_persistence_failed" }, 502);
   return json({ domain, ...assigned[0], existing_assignment: inserted.length === 0,
-    selected_shard_id: selected.shard_id, routing_algorithm: "weighted_rendezvous_v1" });
+    selected_shard_id: assigned[0].shard_id, routing_algorithm: "weighted_rendezvous_v1" });
 }
 async function enqueueOutbox(req: Request, body: Dict): Promise<Response> {
   requireAdmin(req);
