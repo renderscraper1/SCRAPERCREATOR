@@ -258,6 +258,20 @@ jobs:
           fi
           cp supabase/migration-templates/category_membership_resolver_domain_index.sql "$migration_file"
           echo "Generated indexed category membership resolver migration through Supabase CLI: $migration_file"
+      - name: Generate top-k domain-fair claim optimization migration with the Supabase CLI
+        shell: bash
+        run: |
+          migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_domain_fair_topk_claim_optimization.sql' -print -quit)"
+          if [[ -z "$migration_file" ]]; then
+            supabase migration new domain_fair_topk_claim_optimization
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_domain_fair_topk_claim_optimization.sql' -print -quit)"
+          fi
+          if [[ -z "$migration_file" ]]; then
+            echo "Supabase CLI did not create the expected top-k claim migration" >&2
+            exit 1
+          fi
+          cp supabase/migration-templates/domain_fair_topk_claim_optimization.sql "$migration_file"
+          echo "Generated top-k domain-fair claim migration through Supabase CLI: $migration_file"
       - name: Generate the worker shard data import migration with the Supabase CLI
         shell: bash
         run: |
@@ -339,6 +353,10 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
         run: bash scripts/test-domain-fair-claim-cost-reduction.sh
+      - name: Test index-backed top-k domain-fair claims on isolated PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
+        run: bash scripts/test-domain-fair-topk-claim-optimization.sh
       - name: Test indexed product-to-category resolver on isolated PostgreSQL
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
