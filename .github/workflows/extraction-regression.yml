@@ -167,10 +167,28 @@ jobs:
           fi
           cp supabase/migration-templates/product_url_fallback_name_repair.sql "$migration_file"
           echo "Generated URL fallback repair migration through Supabase CLI: $migration_file"
+      - name: Generate the Gemini multi-project key-pool migration with the Supabase CLI
+        shell: bash
+        run: |
+          migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_gemini_multi_project_key_pool.sql' -print -quit)"
+          if [[ -z "$migration_file" ]]; then
+            supabase migration new gemini_multi_project_key_pool
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_gemini_multi_project_key_pool.sql' -print -quit)"
+          fi
+          if [[ -z "$migration_file" ]]; then
+            echo "Supabase CLI did not create the expected Gemini key-pool migration" >&2
+            exit 1
+          fi
+          cp supabase/migration-templates/gemini_multi_project_key_pool.sql "$migration_file"
+          echo "Generated Gemini multi-project key-pool migration through Supabase CLI: $migration_file"
       - name: Install PostgreSQL client
         run: |
           sudo apt-get update
           sudo apt-get install --yes postgresql-client
+      - name: Test Gemini multi-project quota pool on isolated PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
+        run: bash scripts/test-gemini-multi-project-key-pool.sh
       - name: Test domain-aware category page claims on isolated PostgreSQL
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
