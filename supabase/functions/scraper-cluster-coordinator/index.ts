@@ -124,7 +124,7 @@ function safeHealth(value: unknown): Dict {
   return result;
 }
 function shardOperational(shard: ShardRow): Response | null {
-  const operationalError = shardOperational(shard); if (operationalError) return operationalError;
+  if (shard.status !== "healthy") return json({ error: "shard_not_healthy" }, 403);
   const heartbeatAt = Date.parse(String(shard.heartbeat_at || ""));
   if (!Number.isFinite(heartbeatAt) || Date.now() - heartbeatAt > 120_000) return json({ error: "shard_heartbeat_stale" }, 503);
   return null;
@@ -213,7 +213,7 @@ async function resolveRoute(req: Request, body: Dict): Promise<Response> {
   const current = await readRows<Dict>(routePath);
   if (current.length) {
     const route = current[0];
-    const owners = await readRows<{ shard_id: string; status: string; schema_version: number }>(
+    const owners = await readRows<{ shard_id: string; status: string; schema_version: number; heartbeat_at: string | null }>(
       "scraper_cluster_shards?shard_id=eq." + encodeURIComponent(String(route.shard_id)) + "&select=shard_id,status,schema_version,heartbeat_at&limit=1",
     );
     if (!owners.length || owners[0].status !== "healthy" || owners[0].schema_version !== Number(config.schema_version) ||
@@ -256,10 +256,10 @@ async function enqueueOutbox(req: Request, body: Dict): Promise<Response> {
     "scraper_cluster_domain_routes?domain=eq." + encodeURIComponent(domain) + "&select=shard_id,status&limit=1",
   );
   if (!routes.length || routes[0].status !== "active") return json({ error: "active_domain_route_required" }, 409);
-  const owners = await readRows<{ status: string; schema_version: number }>(
-    "scraper_cluster_shards?shard_id=eq." + encodeURIComponent(routes[0].shard_id) + "&select=status,schema_version&limit=1",
+  const owners = await readRows<{ status: string; schema_version: number; heartbeat_at: string | null }>(
+    "scraper_cluster_shards?shard_id=eq." + encodeURIComponent(routes[0].shard_id) + "&select=status,schema_version,heartbeat_at&limit=1",
   );
-  if (!owners.length || owners[0].status !== "healthy" || owners[0].schema_version !== Number(config.schema_version)) {
+  if (!owners.length || owners[0].status !== "healthy" || owners[0].schema_version !== Number(config.schema_version) ||\n      !owners[0].heartbeat_at || Date.now() - Date.parse(owners[0].heartbeat_at) > 120_000) {
     return json({ error: "domain_owner_not_healthy" }, 503);
   }
   const inserted = await postRows<Dict>("scraper_cluster_outbox?on_conflict=idempotency_key", {
@@ -275,6 +275,7 @@ async function enqueueOutbox(req: Request, body: Dict): Promise<Response> {
   return json({ queued: true, duplicate: true, event: existing[0] });
 }
 async function claimOutbox(shard: ShardRow, body: Dict): Promise<Response> {
+  const operationalError = shardOperational(shard); if (operationalError) return operationalError;
   const config = await getConfig();
   if (config.distributed_enabled !== true) return json({ error: "distributed_mode_disabled" }, 409);
   const limit = Math.max(1, Math.min(50, Math.trunc(Number(body.limit || 10))));
@@ -291,6 +292,7 @@ function eventFilter(shard: ShardRow, eventId: string, leaseToken: string): stri
     "&status=eq.leased&lease_token=eq." + encodeURIComponent(leaseToken);
 }
 async function ackOutbox(shard: ShardRow, body: Dict): Promise<Response> {
+  const operationalError = shardOperational(shard); if (operationalError) return operationalError;
   const eventId = uuid(body.event_id), leaseToken = uuid(body.lease_token);
   if (!eventId || !leaseToken) return json({ error: "event_id_and_lease_token_uuid_required" }, 400);
   const rows = await patchRows<Dict>("scraper_cluster_outbox?" + eventFilter(shard, eventId, leaseToken), {
@@ -301,6 +303,7 @@ async function ackOutbox(shard: ShardRow, body: Dict): Promise<Response> {
   return json({ acknowledged: true, event_id: eventId });
 }
 async function nackOutbox(shard: ShardRow, body: Dict): Promise<Response> {
+  const operationalError = shardOperational(shard); if (operationalError) return operationalError;
   const eventId = uuid(body.event_id), leaseToken = uuid(body.lease_token);
   if (!eventId || !leaseToken) return json({ error: "event_id_and_lease_token_uuid_required" }, 400);
   const filter = eventFilter(shard, eventId, leaseToken);
@@ -320,6 +323,7 @@ async function nackOutbox(shard: ShardRow, body: Dict): Promise<Response> {
   return json({ released: true, terminal: status === "dead", event_id: eventId, status });
 }
 async function receiveInbox(shard: ShardRow, body: Dict): Promise<Response> {
+  const operationalError = shardOperational(shard); if (operationalError) return operationalError;
   const config = await getConfig();
   if (config.distributed_enabled !== true) return json({ error: "distributed_mode_disabled" }, 409);
   const eventId = uuid(body.event_id), eventType = String(body.event_type || "").trim();
