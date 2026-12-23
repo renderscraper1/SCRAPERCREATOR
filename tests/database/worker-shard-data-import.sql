@@ -134,6 +134,34 @@ BEGIN
     RAISE EXCEPTION 'identity sequence key was not preserved';
   END IF;
 
+  -- A later batch may refresh the same row. The conflict update must preserve
+  -- the original GENERATED ALWAYS identity value and update only non-key data.
+  v_rows := jsonb_build_array(jsonb_build_object(
+    'id',v_sequence_id,'url','https://test.example/product-one-refreshed','domain','test.example',
+    'status','complete','platform','fixture','ai_used',false,'ai_model',null,
+    'ai_input_tokens',0,'ai_output_tokens',0,'duration_ms',25,'error_code',null,'created_at',now()
+  ));
+  v_digest := encode(extensions.digest(convert_to(v_rows::text,'UTF8'),'sha256'),'hex');
+  v_batch := '66666666-6666-4666-8666-666666666666';
+  PERFORM public.apply_shard_data_import_batch(
+    v_run,'worker-test','dqbutacrhqqdlvcaheuh','product_extraction_runs',
+    v_batch,v_rows,v_digest,1
+  );
+  IF (SELECT count(*) FROM public.product_extraction_runs WHERE id=v_sequence_id) <> 1
+     OR (SELECT url FROM public.product_extraction_runs WHERE id=v_sequence_id)
+       <> 'https://test.example/product-one-refreshed' THEN
+    RAISE EXCEPTION 'identity conflict update must preserve the id and update only mutable columns';
+  END IF;
+
+  -- Replaying the same receipt must be harmless and keep the refreshed row.
+  PERFORM public.apply_shard_data_import_batch(
+    v_run,'worker-test','dqbutacrhqqdlvcaheuh','product_extraction_runs',
+    v_batch,v_rows,v_digest,1
+  );
+  IF (SELECT count(*) FROM public.product_extraction_runs WHERE id=v_sequence_id) <> 1 THEN
+    RAISE EXCEPTION 'replayed identity batch duplicated the imported row';
+  END IF;
+
   v_result := public.finish_shard_data_import('worker-test');
   IF v_result->>'runtime_status' <> 'standby' THEN
     RAISE EXCEPTION 'worker must remain in standby after import';

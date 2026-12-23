@@ -131,6 +131,7 @@ DECLARE
   v_columns text;
   v_updates text;
   v_pk_columns text;
+  v_conflict_action text;
   v_identity_override text := '';
   v_rows_affected integer := 0;
   v_digest text;
@@ -196,7 +197,19 @@ BEGIN
   SELECT
     string_agg(format('%I', a.attname), ', ' ORDER BY a.attnum),
     string_agg(format('%1$I = EXCLUDED.%1$I', a.attname), ', ' ORDER BY a.attnum)
-      FILTER (WHERE NOT a.attisdropped AND a.attgenerated = ''),
+      FILTER (
+        WHERE NOT a.attisdropped
+          AND a.attgenerated = ''
+          AND a.attidentity = ''
+          AND NOT EXISTS (
+            SELECT 1
+            FROM pg_index pk_index
+            CROSS JOIN LATERAL unnest(pk_index.indkey) AS pk_key(attnum)
+            WHERE pk_index.indrelid = a.attrelid
+              AND pk_index.indisprimary
+              AND pk_key.attnum = a.attnum
+          )
+      ),
     (
       SELECT string_agg(format('%I', pa.attname), ', ' ORDER BY key_col.ordinality)
       FROM pg_index pi
@@ -216,6 +229,14 @@ BEGIN
     RAISE EXCEPTION 'import_table_schema_or_primary_key_missing';
   END IF;
 
+  -- Primary keys and identity columns are immutable during conflict updates.
+  -- This still preserves source IDs on INSERT (with OVERRIDING SYSTEM VALUE),
+  -- while making replays/upserts legal for GENERATED ALWAYS identity columns.
+  v_conflict_action := CASE
+    WHEN v_updates IS NULL THEN ' DO NOTHING'
+    ELSE format(' DO UPDATE SET %s', v_updates)
+  END;
+
   PERFORM set_config('app.shard_data_import','on',true);
 
   IF p_table_name = 'product_extraction_runs' THEN
@@ -225,8 +246,8 @@ BEGIN
   EXECUTE format(
     'INSERT INTO public.%1$I (%2$s)%3$s
      SELECT (jsonb_populate_recordset(NULL::public.%1$I, $1)).*
-     ON CONFLICT (%5$s) DO UPDATE SET %4$s',
-    p_table_name, v_columns, v_identity_override, v_updates, v_pk_columns
+     ON CONFLICT (%5$s)%4$s',
+    p_table_name, v_columns, v_identity_override, v_conflict_action, v_pk_columns
   )
   USING p_rows;
 
