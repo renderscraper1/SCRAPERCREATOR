@@ -33,7 +33,7 @@ permissions:
   contents: read
 concurrency:
   # Isolate bounded diagnostic retries from an older runner that may be stuck.
-  group: extraction-regression-${{ github.workflow }}-${{ github.ref }}-v3
+  group: extraction-regression-${{ github.workflow }}-${{ github.ref }}-v4
   cancel-in-progress: true
 jobs:
   extraction-regression:
@@ -388,7 +388,7 @@ jobs:
         if: always()
         run: |
           echo "=== Nested claim statements and auto_explain plans ==="
-          docker logs "${{ job.services.postgres.id }}" 2>&1 \
+          timeout 20s docker logs "${{ job.services.postgres.id }}" 2>&1 \
             | grep -E -A 30 -B 2 'duration: .* plan:|Query Text:|Buffers:' \
             | tail -n 800 || true
       - name: Test index-backed top-k domain-fair claims on isolated PostgreSQL
