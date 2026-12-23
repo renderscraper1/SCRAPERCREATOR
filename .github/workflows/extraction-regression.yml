@@ -67,6 +67,8 @@ jobs:
           deno check supabase/functions/_shared/strategy-learning.ts
           deno check supabase/functions/_shared/cluster-routing.ts
           deno check supabase/functions/scraper-cluster-coordinator/index.ts
+          deno check supabase/functions/shard-data-import/index.ts
+          deno check supabase/functions/shard-data-migration-controller/index.ts
       - run: npm install --ignore-scripts --no-package-lock --no-audit --no-fund
       - run: npx playwright install --with-deps chromium
       - run: npm test
@@ -241,6 +243,34 @@ jobs:
           fi
           cp supabase/migration-templates/worker_shard_bootstrap.sql "$migration_file"
           echo "Generated no-cron worker shard bootstrap migration through Supabase CLI: $migration_file"
+      - name: Generate the worker shard data import migration with the Supabase CLI
+        shell: bash
+        run: |
+          migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_worker_shard_data_import.sql' -print -quit)"
+          if [[ -z "$migration_file" ]]; then
+            supabase migration new worker_shard_data_import
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_worker_shard_data_import.sql' -print -quit)"
+          fi
+          if [[ -z "$migration_file" ]]; then
+            echo "Supabase CLI did not create the expected worker data import migration" >&2
+            exit 1
+          fi
+          cp supabase/migration-templates/worker_shard_data_import.sql "$migration_file"
+          echo "Generated worker data import migration through Supabase CLI: $migration_file"
+      - name: Generate the coordinator shard data migration with the Supabase CLI
+        shell: bash
+        run: |
+          migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_coordinator_shard_data_migration.sql' -print -quit)"
+          if [[ -z "$migration_file" ]]; then
+            supabase migration new coordinator_shard_data_migration
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_coordinator_shard_data_migration.sql' -print -quit)"
+          fi
+          if [[ -z "$migration_file" ]]; then
+            echo "Supabase CLI did not create the expected coordinator shard migration" >&2
+            exit 1
+          fi
+          cp supabase/migration-templates/coordinator_shard_data_migration.sql "$migration_file"
+          echo "Generated coordinator shard migration through Supabase CLI: $migration_file"
       - name: Install PostgreSQL client
         run: |
           sudo apt-get update
@@ -249,6 +279,14 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
         run: bash scripts/test-worker-shard-bootstrap.sh
+      - name: Test worker shard data import on isolated PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
+        run: bash scripts/test-worker-shard-data-import.sh
+      - name: Test coordinator shard data migration on isolated PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
+        run: bash scripts/test-coordinator-shard-data-migration.sh
       - name: Test product-to-GTIN identity proof gate on isolated PostgreSQL
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
