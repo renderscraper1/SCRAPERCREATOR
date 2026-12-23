@@ -374,10 +374,6 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
         run: bash scripts/test-gtin-identity-verification.sh
-      - name: Test targeted, source-equivalent product enrichment context on isolated PostgreSQL
-        env:
-          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
-        run: bash scripts/test-product-enrichment-context.sh
       - name: Test distributed shard control plane on isolated PostgreSQL
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
@@ -426,6 +422,10 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
         run: bash scripts/test-category-membership-resolver-performance.sh
+      - name: Test targeted, source-equivalent product enrichment context on isolated PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
+        run: bash scripts/test-product-enrichment-context.sh
       - name: Upload Playwright report
         if: always()
         uses: actions/upload-artifact@v5
