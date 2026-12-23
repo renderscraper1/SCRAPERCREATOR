@@ -6,7 +6,7 @@ DECLARE
   enriched_global_id uuid;
   enriched_status text;
   offers_count integer;
-  review_status text;
+  v_review_status text;
   new_global_id uuid;
   new_ean text;
 BEGIN
@@ -44,11 +44,11 @@ BEGIN
     RAISE EXCEPTION 'legacy checksum-only link must not appear as a trusted offer';
   END IF;
 
-  SELECT review_status INTO review_status
+  SELECT v.review_status INTO v_review_status
   FROM public.product_extraction_gtin_identity_review
   WHERE url='https://legacy-shop.example/product/dove-400';
 
-  IF review_status <> 'legacy_checksum_only_global_link' THEN
+  IF v_review_status <> 'legacy_checksum_only_global_link' THEN
     RAISE EXCEPTION 'legacy checksum-only link must appear in identity review';
   END IF;
 
