@@ -615,6 +615,67 @@ test("does not scan related-product GTINs beyond the short current-heading windo
   expect(result.evidence.ean).toBeUndefined();
 });
 
+
+test("prefers an explicit product-detail SKU GTIN over generic JSON-LD and ignores related-product identifiers", () => {
+  const html = \`<!doctype html><html><body>
+    <h1>FIDEOS AVE MARIA LUCCHETTI X 500G</h1>
+    <script type="application/ld+json">
+      { "@context":"https://schema.org", "@type":"Product",
+        "name":"Fideos Ave Maria Luchetti 500 g", "gtin13":"7790070102072" }
+    </script>
+    <p>Descripción del producto. Pasta seca de sémola de trigo.</p>
+    \${"<p>Información nutricional y preparación.</p>".repeat(18)}
+    <div class="product-meta"><strong>SKU:</strong> 7790070318374</div>
+    <section><h2>Productos relacionados</h2>
+      <article><p>SKU: 7790070318008</p></article>
+    </section>
+  </body></html>\`;
+  const result = extractData(html, new URL("https://fixture.example/product/fideos-ave-maria-500g"));
+  expect(result.fields.ean).toBe("7790070318374");
+  expect(result.evidence.ean).toMatchObject({
+    method: "visible_labelled_sku_gtin",
+    confidence: 0.90,
+  });
+  expect(result.evidence._quality?.rejected_candidates).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ field: "ean", reason: "generic_ean_conflicts_with_explicit_product_detail_identifier" }),
+    ]),
+  );
+});
+
+test("keeps an ambiguous product-detail EAN/SKU list blank instead of choosing the first code", () => {
+  const html = \`<!doctype html><html><body>
+    <h1>Shampoo Sedal Ceramidas 340 ml</h1>
+    <script type="application/ld+json">
+      { "@context":"https://schema.org", "@type":"Product",
+        "name":"Shampoo Sedal Ceramidas 340 ml", "gtin13":"7790070318374" }
+    </script>
+    <p>Detalles del producto y presentación.</p>
+    <p>EAN: 7790070318374</p>
+    <p>SKU: 7790070318008</p>
+    <section><h2>Productos relacionados</h2><p>EAN: 7790070318398</p></section>
+  </body></html>\`;
+  const result = extractData(html, new URL("https://fixture.example/product/shampoo-sedal-340ml"));
+  expect(result.fields.ean).toBe("");
+  expect(result.evidence.ean).toBeUndefined();
+  expect(result.evidence._quality?.rejected_candidates).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ field: "ean", reason: "ambiguous_multiple_labelled_gtins_in_current_product_detail" }),
+    ]),
+  );
+});
+
+test("does not treat an eight-digit generic SKU as a product GTIN in the detail scan", () => {
+  const html = \`<!doctype html><html><body>
+    <h1>Yogur Milkaut 300 gr</h1>
+    <p>Descripción del producto.</p>
+    <p>SKU: 00016100</p>
+  </body></html>\`;
+  const result = extractData(html, new URL("https://fixture.example/product/yogur-milkaut-300g"));
+  expect(result.fields.ean).toBe("");
+  expect(result.evidence.ean).toBeUndefined();
+});
+
 test("ignores a visible labelled EAN outside the bounded current-product region",()=>{
   const unrelatedPageContent = "related catalog content ".repeat(1900);
   const html=`<!doctype html><html><body>
