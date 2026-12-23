@@ -1301,7 +1301,7 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
   const trialMethods: Record<string,string[]> = {
     ean: ["json_ld_or_embedded_product","json_ld_isbn","product_meta_identifier","microdata_gtin",
       "book_isbn_metadata","script_variable","script_or_attribute_isbn","visible_labelled_isbn",
-      "visible_labelled_barcode","product_url_gtin"],
+      "visible_labelled_barcode","visible_product_gtin_near_heading","product_url_gtin"],
     name: ["json_ld_or_embedded_product","microdata_name","open_graph_title","visible_h1"],
     brand: ["json_ld_or_embedded_product","json_ld_publisher","product_meta_or_microdata",
       "microdata_publisher","visible_labelled_brand","visible_labelled_publisher"],
@@ -1455,6 +1455,9 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
   addTrialCandidate("ean","visible_labelled_isbn",shadowVisibleIsbn?.[1]);
   const shadowVisibleBarcode=/(?:EAN(?:[-\s]?(?:8|12|13|14))?|GTIN(?:[-\s]?(?:8|12|13|14))?|c[oó]digo\s+de\s+barras|barcode)\D{0,45}(\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/i.exec(productRegionText);
   addTrialCandidate("ean","visible_labelled_barcode",shadowVisibleBarcode?.[1]);
+  // The heading-adjacent visible GTIN is evaluated independently even when
+  // another parser source already filled the persisted field.
+  addTrialCandidate("ean","visible_product_gtin_near_heading",nearbyVisibleGtin.value);
   addTrialCandidate("ean","product_url_gtin",pathGtin);
 
   // Platform markup and script-derived price/currency candidates.
