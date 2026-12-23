@@ -246,7 +246,7 @@ SELECT * FROM public.product_extraction_queue WHERE false;
 -- PostgreSQL container. Roll back all fixture state after collecting plans.
 LOAD 'auto_explain';
 BEGIN;
-SET LOCAL auto_explain.log_min_duration = 0;
+SET LOCAL auto_explain.log_min_duration = '100ms';
 SET LOCAL auto_explain.log_analyze = on;
 SET LOCAL auto_explain.log_buffers = on;
 SET LOCAL auto_explain.log_nested_statements = on;
