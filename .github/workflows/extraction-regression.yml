@@ -227,10 +227,28 @@ jobs:
           fi
           cp supabase/migration-templates/gtin_identity_proof_gate.sql "$migration_file"
           echo "Generated GTIN identity proof migration through the Supabase CLI: $migration_file"
+      - name: Generate the worker shard bootstrap migration with the Supabase CLI
+        shell: bash
+        run: |
+          migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_worker_shard_bootstrap.sql' -print -quit)"
+          if [[ -z "$migration_file" ]]; then
+            supabase migration new worker_shard_bootstrap
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_worker_shard_bootstrap.sql' -print -quit)"
+          fi
+          if [[ -z "$migration_file" ]]; then
+            echo "Supabase CLI did not create the expected worker shard bootstrap migration" >&2
+            exit 1
+          fi
+          cp supabase/migration-templates/worker_shard_bootstrap.sql "$migration_file"
+          echo "Generated no-cron worker shard bootstrap migration through Supabase CLI: $migration_file"
       - name: Install PostgreSQL client
         run: |
           sudo apt-get update
           sudo apt-get install --yes postgresql-client
+      - name: Test worker shard bootstrap on isolated PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
+        run: bash scripts/test-worker-shard-bootstrap.sh
       - name: Test product-to-GTIN identity proof gate on isolated PostgreSQL
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
