@@ -2,8 +2,8 @@
 
 SET statement_timeout = '30s';
 
--- Test 1: page category context wins; unique catalog resolver remains fallback;
--- promotional candidates are never admitted.
+-- Test 1: validated source-page category wins; admission never runs the JSONB
+-- resolver; unresolved categories stay NULL; promotional candidates are excluded.
 TRUNCATE public.product_extraction_queue, public.site_crawl_candidates,
   public.site_category_pages;
 
@@ -40,7 +40,7 @@ DO $test$
 DECLARE
   admitted integer;
   source_category uuid;
-  fallback_category uuid;
+  unresolved_category uuid;
   missing_category uuid;
 BEGIN
   admitted := public.admit_site_product_candidates(3, 100);
@@ -55,11 +55,11 @@ BEGIN
     RAISE EXCEPTION 'validated listing-page category must take precedence; got %', source_category;
   END IF;
 
-  SELECT category_id INTO fallback_category
+  SELECT category_id INTO unresolved_category
   FROM public.product_extraction_queue
   WHERE url='https://shop.example/resolver-fallback/product';
-  IF fallback_category <> '22222222-2222-2222-2222-222222222222'::uuid THEN
-    RAISE EXCEPTION 'unique catalog resolver fallback was not preserved; got %', fallback_category;
+  IF unresolved_category IS NOT NULL THEN
+    RAISE EXCEPTION 'admission must leave category unresolved when the source page has no validated category; got %', unresolved_category;
   END IF;
 
   SELECT category_id INTO missing_category
