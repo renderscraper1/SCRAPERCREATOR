@@ -215,22 +215,10 @@ if [[ ! -f "$LOCK_READY" ]]; then
   exit 1
 fi
 
-START_MS="$(date +%s%3N)"
 psql "$DATABASE_URL" -X -qAt -v ON_ERROR_STOP=1 \
-  -c "SET statement_timeout='1500ms'; SELECT public.admit_site_product_candidates(5,10000)" \
-  >"$CLAIM_OUTPUT"
-ELAPSED_MS="$(( $(date +%s%3N) - START_MS ))"
+  -c "SET statement_timeout='1500ms'; DO \$test\$ DECLARE started_at timestamptz; elapsed_ms numeric; admitted integer; BEGIN started_at := clock_timestamp(); admitted := public.admit_site_product_candidates(5,10000); elapsed_ms := extract(epoch FROM (clock_timestamp()-started_at))*1000; IF admitted <> 0 THEN RAISE EXCEPTION 'a worker contending for the admission lock must return 0, got %', admitted; END IF; IF elapsed_ms > 750 THEN RAISE EXCEPTION 'server-side bounded admission-lock wait took % ms; expected <= 750 ms', elapsed_ms; END IF; RAISE NOTICE 'server-side bounded admission-lock wait completed in % ms', elapsed_ms; END; \$test\$;" \
+  >"$CLAIM_OUTPUT" 2>&1
 
 wait "$LOCKER_PID"
-
-if [[ "$(tail -n 1 "$CLAIM_OUTPUT")" != "0" ]]; then
-  echo "FAIL: a worker contending for a long-held admission lock must return 0" >&2
-  cat "$CLAIM_OUTPUT" >&2
-  exit 1
-fi
-if [[ "$ELAPSED_MS" -gt 1000 ]]; then
-  echo "FAIL: bounded admission-lock wait took $ELAPSED_MS ms; expected <= 1000 ms" >&2
-  exit 1
-fi
 
 echo "three-worker candidate admission and bounded lock wait tests passed"

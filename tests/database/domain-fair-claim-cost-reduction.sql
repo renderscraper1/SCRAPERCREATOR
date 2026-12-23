@@ -1,11 +1,16 @@
 -- Verify the ledger-backed fair claim functions against large, multi-domain queues.
 -- This script is run only on the disposable PostgreSQL service in GitHub Actions.
 
+-- Bound diagnostics so a regressed claim cannot occupy the CI runner indefinitely.
+-- The actual performance acceptance threshold remains <= 2,000 ms.
+SET statement_timeout = '60s';
+
 -- Both activity ledgers and the lock-time partial indexes must exist and be valid.
 DO $test$
 DECLARE
   category_index_valid boolean;
   product_index_valid boolean;
+  product_priority_index_valid boolean;
 BEGIN
   IF to_regclass('private.site_category_domain_claim_activity') IS NULL THEN
     RAISE EXCEPTION 'category domain activity ledger is missing';
@@ -20,12 +25,18 @@ BEGIN
   SELECT indisvalid INTO product_index_valid
   FROM pg_index
   WHERE indexrelid = to_regclass('public.product_extraction_queue_processing_lease_idx');
+  SELECT indisvalid INTO product_priority_index_valid
+  FROM pg_index
+  WHERE indexrelid = to_regclass('public.product_extraction_queue_domain_priority_ready_idx');
 
   IF coalesce(category_index_valid, false) IS NOT TRUE THEN
     RAISE EXCEPTION 'category processing lease index is missing or invalid';
   END IF;
   IF coalesce(product_index_valid, false) IS NOT TRUE THEN
     RAISE EXCEPTION 'product processing lease index is missing or invalid';
+  END IF;
+  IF coalesce(product_priority_index_valid, false) IS NOT TRUE THEN
+    RAISE EXCEPTION 'product domain/priority/ready index is missing or invalid; benchmark fixture is incomplete';
   END IF;
 END;
 $test$;
@@ -40,17 +51,17 @@ INSERT INTO public.site_category_pages(
 SELECT
   CASE
     WHEN n <= 447 THEN 'hot-store'
-    ELSE 'store-' || lpad((((n - 448) % 12700) + 1)::text, 4, '0')
+    ELSE 'store-' || lpad((((n - 448) % 12700) + 1)::text, 5, '0')
   END,
   'https://' ||
     CASE
       WHEN n <= 447 THEN 'hot-store'
-      ELSE 'store-' || lpad((((n - 448) % 12700) + 1)::text, 4, '0')
+      ELSE 'store-' || lpad((((n - 448) % 12700) + 1)::text, 5, '0')
     END || '.example/category/all',
   'https://' ||
     CASE
       WHEN n <= 447 THEN 'hot-store'
-      ELSE 'store-' || lpad((((n - 448) % 12700) + 1)::text, 4, '0')
+      ELSE 'store-' || lpad((((n - 448) % 12700) + 1)::text, 5, '0')
     END || '.example/category/page-' || n,
   'ledger-category-page-' || n,
   CASE WHEN n <= 447
@@ -62,6 +73,27 @@ SELECT
 FROM generate_series(1, 42384) n;
 
 ANALYZE public.site_category_pages;
+
+DO $category_domain_registry$
+DECLARE
+  registered_domains integer;
+BEGIN
+  SELECT count(*) INTO registered_domains
+  FROM private.site_category_domain_claim_activity
+  WHERE domain = 'hot-store'
+     OR domain LIKE 'store-%';
+  IF registered_domains < 12700 THEN
+    RAISE EXCEPTION 'category insert trigger registered only % domains; expected at least 12700',
+      registered_domains;
+  END IF;
+END;
+$category_domain_registry$;
+
+CREATE TEMP TABLE category_probe_batch AS
+SELECT domain
+FROM private.site_category_domain_claim_activity
+ORDER BY last_probed_at ASC NULLS FIRST, last_claimed_at, domain
+LIMIT 250;
 
 CREATE TEMP TABLE category_first_batch AS
 SELECT * FROM public.site_category_pages WHERE false;
@@ -80,6 +112,7 @@ BEGIN
   INSERT INTO pg_temp.category_first_batch
   SELECT * FROM public.claim_site_category_pages(4);
   elapsed_ms := extract(epoch FROM (clock_timestamp() - started_at)) * 1000;
+  RAISE NOTICE 'category first claim latency: % ms', elapsed_ms;
 
   SELECT count(*), count(DISTINCT domain),
          count(*) FILTER (WHERE domain = 'hot-store')
@@ -94,14 +127,23 @@ BEGIN
     RAISE EXCEPTION '42k category claim took % ms; limit is 2000 ms', elapsed_ms;
   END IF;
 
-  IF (SELECT count(*) FROM private.site_category_domain_claim_activity) <> 4 THEN
-    RAISE EXCEPTION 'category activity ledger should contain four claimed domains';
+  IF (SELECT count(*) FROM private.site_category_domain_claim_activity
+      WHERE last_claimed_at >= now() - interval '1 minute') <> 4 THEN
+    RAISE EXCEPTION 'category activity ledger should record exactly four recent claims';
+  END IF;
+
+  IF (SELECT count(*)
+      FROM pg_temp.category_probe_batch batch
+      JOIN private.site_category_domain_claim_activity d USING (domain)
+      WHERE d.last_probed_at IS NOT NULL) <> 4 THEN
+    RAISE EXCEPTION 'category probe cursor should advance only the four claimed domains when the batch has more ready work';
   END IF;
 
   started_at := clock_timestamp();
   INSERT INTO pg_temp.category_second_batch
   SELECT * FROM public.claim_site_category_pages(4);
   elapsed_ms := extract(epoch FROM (clock_timestamp() - started_at)) * 1000;
+  RAISE NOTICE 'category second claim latency: % ms', elapsed_ms;
 
   SELECT count(*), count(DISTINCT domain)
     INTO rows_claimed, domains_claimed
@@ -181,10 +223,61 @@ $reconcile_backlog_fixture$;
 
 ANALYZE public.product_extraction_queue;
 
+-- Print one representative per-domain lookup plan. This must use the same
+-- expression/priority/FIFO index as the lateral lookup in the claim function.
+EXPLAIN (ANALYZE, BUFFERS, VERBOSE)
+SELECT q.id, q.next_attempt_at, q.created_at, q.last_error
+FROM public.product_extraction_queue q
+WHERE public.product_extraction_queue_domain(q.url) = 'store-0001.example'
+  AND q.status = 'pending'
+  AND q.next_attempt_at <= now()
+  AND q.attempts < q.max_attempts
+ORDER BY
+  CASE WHEN q.last_error LIKE 'revalidate_gtin_%' THEN 0 ELSE 1 END,
+  q.next_attempt_at,
+  q.created_at,
+  q.id
+LIMIT 1;
+
+DO $product_domain_registry$
+DECLARE
+  registered_domains integer;
+BEGIN
+  SELECT count(*) INTO registered_domains
+  FROM private.product_extraction_domain_claim_activity
+  WHERE domain = 'hot-store.example'
+     OR domain LIKE 'store-%';
+  IF registered_domains < 720 THEN
+    RAISE EXCEPTION 'product insert trigger registered only % domains; expected at least 720',
+      registered_domains;
+  END IF;
+END;
+$product_domain_registry$;
+
+CREATE TEMP TABLE product_probe_batch AS
+SELECT domain
+FROM private.product_extraction_domain_claim_activity
+ORDER BY last_probed_at ASC NULLS FIRST, last_claimed_at, domain
+LIMIT 250;
+
 CREATE TEMP TABLE product_first_batch AS
 SELECT * FROM public.product_extraction_queue WHERE false;
 CREATE TEMP TABLE product_second_batch AS
 SELECT * FROM public.product_extraction_queue WHERE false;
+
+-- Emit nested SQL plans from inside the PL/pgSQL claim function. EXPLAINing
+-- only the function call reports a Function Scan and hides the expensive
+-- statements; auto_explain logs each nested statement into the isolated CI
+-- PostgreSQL container. Roll back all fixture state after collecting plans.
+LOAD 'auto_explain';
+BEGIN;
+SET LOCAL auto_explain.log_min_duration = '100ms';
+SET LOCAL auto_explain.log_analyze = on;
+SET LOCAL auto_explain.log_buffers = on;
+SET LOCAL auto_explain.log_nested_statements = on;
+SET LOCAL auto_explain.log_timing = off;
+SELECT * FROM public.claim_product_extraction_jobs(5);
+ROLLBACK;
 
 DO $test$
 DECLARE
@@ -198,6 +291,7 @@ BEGIN
   INSERT INTO pg_temp.product_first_batch
   SELECT * FROM public.claim_product_extraction_jobs(5);
   elapsed_ms := extract(epoch FROM (clock_timestamp() - started_at)) * 1000;
+  RAISE NOTICE 'product first claim latency: % ms', elapsed_ms;
 
   SELECT count(*),
          count(DISTINCT public.product_extraction_queue_domain(url)),
@@ -212,14 +306,23 @@ BEGIN
   IF elapsed_ms > 2000 THEN
     RAISE EXCEPTION '20k product claim took % ms; limit is 2000 ms', elapsed_ms;
   END IF;
-  IF (SELECT count(*) FROM private.product_extraction_domain_claim_activity) <> 5 THEN
-    RAISE EXCEPTION 'product activity ledger should contain five claimed domains';
+  IF (SELECT count(*) FROM private.product_extraction_domain_claim_activity
+      WHERE last_claimed_at >= now() - interval '1 minute') <> 5 THEN
+    RAISE EXCEPTION 'product activity ledger should record exactly five recent claims';
+  END IF;
+
+  IF (SELECT count(*)
+      FROM pg_temp.product_probe_batch batch
+      JOIN private.product_extraction_domain_claim_activity d USING (domain)
+      WHERE d.last_probed_at IS NOT NULL) <> 5 THEN
+    RAISE EXCEPTION 'product probe cursor should advance only the five claimed domains when the batch has more ready work';
   END IF;
 
   started_at := clock_timestamp();
   INSERT INTO pg_temp.product_second_batch
   SELECT * FROM public.claim_product_extraction_jobs(5);
   elapsed_ms := extract(epoch FROM (clock_timestamp() - started_at)) * 1000;
+  RAISE NOTICE 'product second claim latency: % ms', elapsed_ms;
 
   SELECT count(*), count(DISTINCT public.product_extraction_queue_domain(url))
     INTO rows_claimed, domains_claimed
@@ -244,17 +347,28 @@ BEGIN
 END;
 $test$;
 
--- Revalidation candidates retain priority over ordinary work.
+-- Revalidation priority applies across the rotating domain batch, not only
+-- to domains selected in the normal fair-probe slice.
 TRUNCATE public.product_extraction_queue;
 TRUNCATE private.product_extraction_domain_claim_activity;
 
 INSERT INTO public.product_extraction_queue(
   url,status,attempts,max_attempts,next_attempt_at,last_error,created_at,updated_at
-) VALUES
-  ('https://ordinary-domain.example/product/ordinary','pending',0,3,
-   now()-interval '2 hours',null,now()-interval '2 hours',now()-interval '2 hours'),
-  ('https://revalidation-domain.example/product/revalidate','pending',0,3,
-   now()-interval '1 hour','revalidate_gtin_7791293046877',now()-interval '1 hour',now()-interval '1 hour');
+)
+SELECT
+  'https://a-ordinary-' || lpad(n::text,3,'0') || '.example/product/ordinary',
+  'pending',0,3,now()-interval '2 hours',null,
+  now()-interval '2 hours' + n * interval '1 millisecond',
+  now()-interval '2 hours'
+FROM generate_series(1,300) n;
+
+INSERT INTO public.product_extraction_queue(
+  url,status,attempts,max_attempts,next_attempt_at,last_error,created_at,updated_at
+) VALUES (
+  'https://zzz-revalidation-domain.example/product/revalidate',
+  'pending',0,3,now()-interval '1 hour',
+  'revalidate_gtin_7791293046877',now()-interval '1 hour',now()-interval '1 hour'
+);
 
 CREATE TEMP TABLE revalidation_batch AS
 SELECT * FROM public.claim_product_extraction_jobs(1);
@@ -262,8 +376,8 @@ SELECT * FROM public.claim_product_extraction_jobs(1);
 DO $test$
 BEGIN
   IF (SELECT url FROM pg_temp.revalidation_batch LIMIT 1)
-      <> 'https://revalidation-domain.example/product/revalidate' THEN
-    RAISE EXCEPTION 'GTIN revalidation priority was not preserved';
+      <> 'https://zzz-revalidation-domain.example/product/revalidate' THEN
+    RAISE EXCEPTION 'GTIN revalidation priority was not preserved outside the normal domain probe batch';
   END IF;
 END;
 $test$;
