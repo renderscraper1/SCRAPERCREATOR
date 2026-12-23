@@ -21,6 +21,7 @@ This phase adds the coordinator schema, secure registration/heartbeat/routing AP
 - Browser roles have no grants on the public-schema control tables; RLS is enabled. Only backend service-role code can read or mutate them.
 - Route creation uses weighted rendezvous hashing. Existing routes are sticky: adding a shard affects only newly assigned domains. Rebalancing is an explicit operation, not an automatic side effect of a heartbeat.
 - An unavailable owner fails closed. The coordinator does not reassign its domains automatically, preventing two databases from processing the same store or fragmenting its learning history.
+- Workers must send heartbeats at least every 120 seconds to remain eligible. Stale heartbeats stop new routing and event claims; the coordinator fails closed rather than moving a domain automatically.
 - Outbox claims use `FOR UPDATE SKIP LOCKED`, bounded leases, retry limits and a fresh fencing token per claim. Delivery is at-least-once; consumers must be idempotent.
 - Inbox `event_id` is a primary-key idempotency boundary. Replaying the same event cannot overwrite its first accepted payload.
 - The design supports more than three shards; `max_shards` is configurable up to 500. Increasing the number does not combine Free-plan limits into one database or compute pool.
