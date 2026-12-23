@@ -67,10 +67,11 @@ DECLARE
   v_candidate_key text;
   v_reference_gtin text;
 BEGIN
-  -- Changing the GTIN invalidates prior identity proof.
+  -- Changing the GTIN, product name or brand invalidates prior identity proof.
   IF TG_OP = 'UPDATE' AND (
     NEW.ean IS DISTINCT FROM OLD.ean
     OR NEW.name IS DISTINCT FROM OLD.name
+    OR NEW.brand IS DISTINCT FROM OLD.brand
   ) THEN
     NEW.ean_identity_verified := false;
     NEW.ean_identity_verified_at := NULL;
