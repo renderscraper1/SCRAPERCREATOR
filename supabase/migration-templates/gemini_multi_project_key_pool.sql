@@ -158,7 +158,7 @@ BEGIN
 
   SELECT * INTO v_state
   FROM private.gemini_project_quota_state
-  WHERE quota_project_id = p_project_id
+  WHERE quota_project_id = p_project_id AND model = p_model
   FOR UPDATE;
 
   SELECT * INTO v_credential
@@ -181,7 +181,7 @@ BEGIN
           ELSE cooldown_reason
         END,
         updated_at = v_now
-    WHERE quota_project_id = p_project_id
+    WHERE quota_project_id = p_project_id AND model = p_model
     RETURNING * INTO v_state;
   END IF;
 
@@ -191,7 +191,7 @@ BEGIN
         requests_this_minute = 0,
         input_tokens_this_minute = 0,
         updated_at = v_now
-    WHERE quota_project_id = p_project_id
+    WHERE quota_project_id = p_project_id AND model = p_model
     RETURNING * INTO v_state;
   END IF;
 
@@ -249,7 +249,7 @@ BEGIN
       input_tokens_this_minute = input_tokens_this_minute + p_input_tokens,
       last_requested_at = v_now,
       updated_at = v_now
-  WHERE quota_project_id = p_project_id;
+  WHERE quota_project_id = p_project_id AND model = p_model;
 
   UPDATE private.gemini_api_credential_state
   SET requests_total = requests_total + 1,
@@ -321,7 +321,7 @@ BEGIN
         ELSE cooldown_reason
       END,
       updated_at = v_now
-  WHERE quota_project_id = p_project_id
+  WHERE quota_project_id = p_project_id AND model = p_model
     AND usage_day = v_day;
 
   UPDATE private.gemini_api_credential_state
