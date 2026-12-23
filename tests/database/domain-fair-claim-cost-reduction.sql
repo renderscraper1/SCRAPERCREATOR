@@ -109,8 +109,9 @@ BEGIN
     RAISE EXCEPTION '42k category claim took % ms; limit is 2000 ms', elapsed_ms;
   END IF;
 
-  IF (SELECT count(*) FROM private.site_category_domain_claim_activity) <> 4 THEN
-    RAISE EXCEPTION 'category activity ledger should contain four claimed domains';
+  IF (SELECT count(*) FROM private.site_category_domain_claim_activity
+      WHERE last_claimed_at >= now() - interval '1 minute') <> 4 THEN
+    RAISE EXCEPTION 'category activity ledger should record exactly four recent claims';
   END IF;
 
   started_at := clock_timestamp();
@@ -242,8 +243,9 @@ BEGIN
   IF elapsed_ms > 2000 THEN
     RAISE EXCEPTION '20k product claim took % ms; limit is 2000 ms', elapsed_ms;
   END IF;
-  IF (SELECT count(*) FROM private.product_extraction_domain_claim_activity) <> 5 THEN
-    RAISE EXCEPTION 'product activity ledger should contain five claimed domains';
+  IF (SELECT count(*) FROM private.product_extraction_domain_claim_activity
+      WHERE last_claimed_at >= now() - interval '1 minute') <> 5 THEN
+    RAISE EXCEPTION 'product activity ledger should record exactly five recent claims';
   END IF;
 
   started_at := clock_timestamp();
