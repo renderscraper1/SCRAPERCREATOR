@@ -46,3 +46,26 @@ Before the benchmark can drive an automatic selector:
 5. Run a reversible shadow/canary selector and demonstrate a broad improvement without increasing false positives or manual intervention.
 
 A per-store patch is not a substitute for passing these system-wide gates.
+
+
+## On-demand worker-only evaluation report
+
+The extractor code includes an on-demand `evaluate_strategy_learning` worker action. It is deliberately separate from `process` and is not scheduled:
+- It accepts only the verified worker token, not ordinary user authentication.
+- It reads at most 800 `complete`/`partial` product rows from a bounded 1–48 hour window, default 24 hours.
+- The query filters and orders by `fetched_at`, using the existing partial `product_extractions_price_refresh_idx`; it does not filter or sort on the unindexed `updated_at` column.
+- The report builder keeps only records whose `_strategy_shadow` marker says sampled shadow and whose `_strategy_trials.mode` is `shadow`.
+- It returns aggregate counts plus product-level domain holdout and unseen-domain platform/global holdout results. The response is advisory and previews at most 60 groups/evaluations.
+- It performs no database writes, does not touch the queue, is not called from each extraction, and never changes method precedence.
+
+Example worker request:
+
+```json
+{
+  "action": "evaluate_strategy_learning",
+  "window_hours": 24,
+  "limit": 800
+}
+```
+
+This is an on-demand diagnostic in the codebase, not an active cron or a production deployment. The last verified production Edge Function versions remain extractor v48 and discovery v29 (2026-12-23). A report result of `holdout_supported` is still advisory; independent labelled truth and an unseen-domain quality gate are required before any selector or canary.
