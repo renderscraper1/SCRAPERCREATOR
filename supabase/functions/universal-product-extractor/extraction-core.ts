@@ -137,19 +137,37 @@ function findUniqueVisibleProductGtinAfterHeading(
 
   const start = heading.index + heading[0].length;
   const excerpt = visibleText(html.slice(start, start + windowChars), windowChars);
-  const matches = [...excerpt.matchAll(/(?<!\d)(\d{12}|\d{13}|\d{14})(?!\d)/g)]
-    .map((match) => validGtin(match[1]))
-    .filter(Boolean);
-  const unique = new Map<string, string>();
-  for (const value of matches) {
-    // GTIN-12/13 with leading zeroes and their GTIN-14 representation are
-    // equivalent for this identity check; retain the longest visible form.
+  const matches = [...excerpt.matchAll(/(?<!\d)(\d{12}|\d{13}|\d{14})(?!\d)/g)];
+  const unique = new Map<string, { value: string; explicit: boolean }>();
+  for (const match of matches) {
+    const value = validGtin(match[1]);
+    if (!value || match.index == null) continue;
+
+    // Explicit ISBN values stay on the existing ISBN path. Labelled EAN/GTIN,
+    // barcode and SKU values stay on their existing parsers. This method is
+    // only for unlabelled identifiers close to the current product H1.
+    const prefix = excerpt.slice(Math.max(0, match.index - 80), match.index);
+    const labels = [...prefix.matchAll(
+      /\b(ISBN(?:[-\s]?(?:10|13))?|EAN(?:[-\s]?(?:8|12|13|14))?|GTIN(?:[-\s]?(?:8|12|13|14))?|barcode|c[oó]digo\s+de\s+barras|SKU)\s*[:#]?/gi,
+    )];
+    const label = labels.at(-1)?.[1]?.toLowerCase() || "";
+    if (/^isbn/.test(label) || label === "sku") continue;
+    const explicit = Boolean(label);
+
+    // Canonicalize GTIN-12/13 with leading zeroes to compare against GTIN-14.
     const canonical = value.padStart(14, "0");
     const prior = unique.get(canonical);
-    if (!prior || value.length > prior.length) unique.set(canonical, value);
+    if (!prior || value.length > prior.value.length) {
+      unique.set(canonical, { value, explicit: explicit || Boolean(prior?.explicit) });
+    } else if (explicit && !prior.explicit) {
+      unique.set(canonical, { value: prior.value, explicit: true });
+    }
   }
+
   if (unique.size !== 1) return { value: "", candidateCount: unique.size };
-  return { value: [...unique.values()][0], candidateCount: 1 };
+  const [candidate] = unique.values();
+  if (candidate.explicit) return { value: "", candidateCount: 1 };
+  return { value: candidate.value, candidateCount: 1 };
 }
 
 /** Validate ISBN-10 / ISBN-13 and return its equivalent verified GTIN-13. */
