@@ -5,7 +5,7 @@ CREATE SCHEMA IF NOT EXISTS private AUTHORIZATION postgres;
 GRANT USAGE ON SCHEMA private TO service_role;
 
 CREATE TABLE IF NOT EXISTS private.gemini_project_quota_state (
-  quota_project_id text PRIMARY KEY,
+  quota_project_id text NOT NULL,
   project_label text NOT NULL,
   model text NOT NULL,
   rpm_limit integer NOT NULL DEFAULT 0 CHECK (rpm_limit >= 0),
@@ -27,7 +27,8 @@ CREATE TABLE IF NOT EXISTS private.gemini_project_quota_state (
   last_error_at timestamptz,
   last_http_status integer,
   last_error_code text,
-  updated_at timestamptz NOT NULL DEFAULT now()
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (quota_project_id, model)
 );
 
 ALTER TABLE private.gemini_project_quota_state ENABLE ROW LEVEL SECURITY;
@@ -135,7 +136,7 @@ BEGIN
     p_daily_input_budget, p_daily_output_budget, v_day,
     date_trunc('minute', v_now)
   )
-  ON CONFLICT (quota_project_id) DO UPDATE SET
+  ON CONFLICT (quota_project_id, model) DO UPDATE SET
     project_label = excluded.project_label,
     model = excluded.model,
     rpm_limit = excluded.rpm_limit,
@@ -233,7 +234,7 @@ BEGIN
     SET cooldown_until = greatest(coalesce(cooldown_until, '-infinity'::timestamptz), v_retry_at),
         cooldown_reason = v_reason,
         updated_at = v_now
-    WHERE quota_project_id = p_project_id;
+    WHERE quota_project_id = p_project_id AND model = p_model;
     RETURN jsonb_build_object(
       'allowed', false, 'reason', v_reason,
       'retry_at', v_retry_at, 'project_id', p_project_id
@@ -290,7 +291,7 @@ AS $function$
 DECLARE
   v_now timestamptz := clock_timestamp();
   v_day date := (clock_timestamp() AT TIME ZONE 'America/Los_Angeles')::date;
-  v_cooldown_seconds integer := greatest(0, least(coalesce(p_cooldown_seconds, 0), 86400));
+  v_cooldown_seconds integer := greatest(0, least(coalesce(p_cooldown_seconds, 0), 90000));
   v_credential_cooldown integer := greatest(0, least(coalesce(p_credential_cooldown_seconds, 0), 604800));
 BEGIN
   IF nullif(btrim(p_project_id), '') IS NULL OR nullif(btrim(p_credential_id), '') IS NULL THEN
@@ -300,7 +301,11 @@ BEGIN
   UPDATE private.gemini_project_quota_state
   SET input_tokens_today = greatest(0, input_tokens_today - greatest(0,coalesce(p_reserved_input_tokens,0)) + greatest(0,coalesce(p_input_tokens,0))),
       output_tokens_today = greatest(0, output_tokens_today - greatest(0,coalesce(p_reserved_output_tokens,0)) + greatest(0,coalesce(p_output_tokens,0))),
-      input_tokens_this_minute = greatest(0, input_tokens_this_minute - greatest(0,coalesce(p_reserved_input_tokens,0)) + greatest(0,coalesce(p_input_tokens,0))),
+      input_tokens_this_minute = CASE
+        WHEN minute_bucket = date_trunc('minute', v_now)
+          THEN greatest(0, input_tokens_this_minute - greatest(0,coalesce(p_reserved_input_tokens,0)) + greatest(0,coalesce(p_input_tokens,0)))
+        ELSE input_tokens_this_minute
+      END,
       last_http_status = p_http_status,
       last_error_code = p_error_code,
       last_success_at = CASE WHEN p_outcome = 'success' THEN v_now ELSE last_success_at END,
