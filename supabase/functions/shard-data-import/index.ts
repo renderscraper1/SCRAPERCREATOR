@@ -54,6 +54,10 @@ async function parseBody(req: Request): Promise<Dict> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("json_object_required");
   return value as Dict;
 }
+async function sha256Hex(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
 function isUuid(value: unknown): value is string {
   return typeof value === "string" &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
@@ -119,6 +123,8 @@ Deno.serve(async (req: Request) => {
       return json({ error: "invalid_rows_or_row_count" }, 400);
     }
     if (!/^[0-9a-f]{64}$/.test(payloadSha256)) return json({ error: "invalid_payload_digest" }, 400);
+    const receivedDigest = await sha256Hex(JSON.stringify(rows));
+    if (receivedDigest !== payloadSha256) return json({ error: "import_payload_digest_mismatch" }, 400);
 
     const result = await dbRpc("apply_shard_data_import_batch", {
       p_run_id: runId,
