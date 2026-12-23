@@ -288,20 +288,29 @@ jobs:
           cp supabase/migration-templates/domain_fair_claim_timeout_recovery.sql "$migration_file"
           echo "Generated bounded domain-fair claim recovery migration: $migration_file"
 
-      - name: Generate the rotating activity-ledger domain-claim migration with the Supabase CLI
+      - name: Generate staged activity-ledger migrations with the Supabase CLI
         shell: bash
         run: |
-          migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_activity_ledger_domain_fair_claims.sql' -print -quit)"
-          if [[ -z "$migration_file" ]]; then
-            supabase migration new activity_ledger_domain_fair_claims
-            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_activity_ledger_domain_fair_claims.sql' -print -quit)"
-          fi
-          if [[ -z "$migration_file" ]]; then
-            echo "Supabase CLI did not create the rotating activity-ledger domain-claim migration" >&2
-            exit 1
-          fi
-          cp supabase/migration-templates/activity_ledger_domain_fair_claims.sql "$migration_file"
-          echo "Generated rotating activity-ledger domain-claim migration: $migration_file"
+          generate_migration() {
+            local migration_name="$1"
+            local migration_file
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name "*_${migration_name}.sql" -print -quit)"
+            if [[ -z "$migration_file" ]]; then
+              supabase migration new "$migration_name"
+              migration_file="$(find supabase/migrations -maxdepth 1 -type f -name "*_${migration_name}.sql" -print -quit)"
+            fi
+            if [[ -z "$migration_file" ]]; then
+              echo "Supabase CLI did not create migration: $migration_name" >&2
+              exit 1
+            fi
+            cp "supabase/migration-templates/${migration_name}.sql" "$migration_file"
+            echo "Generated staged activity-ledger migration: $migration_file"
+          }
+          generate_migration activity_ledger_domain_fair_claims
+          generate_migration activity_ledger_domain_profile_seed
+          generate_migration activity_ledger_domain_category_backfill
+          generate_migration activity_ledger_domain_product_backfill
+          generate_migration activity_ledger_domain_fair_claim_functions
 
       - name: Generate the worker shard data import migration with the Supabase CLI
         shell: bash
