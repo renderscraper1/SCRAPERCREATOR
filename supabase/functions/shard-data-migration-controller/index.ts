@@ -1,3 +1,4 @@
+import { digestToUuid } from "./deterministic-uuid.ts";
 // Coordinator-side bounded copy-only controller for worker shard migration.
 // The source database remains authoritative; each worker acknowledges batches idempotently.
 type Dict = Record<string, any>;
@@ -70,10 +71,6 @@ async function authorized(req: Request): Promise<boolean> {
 async function sha256Hex(input: string): Promise<string> {
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
   return [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-function digestToUuid(hex: string): string {
-  return hex.slice(0, 8) + "-" + hex.slice(8, 12) + "-" + hex.slice(12, 16) + "-" +
-    hex.slice(16, 20) + "-" + hex.slice(20, 32);
 }
 async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 60_000): Promise<Response> {
   const controller = new AbortController();
