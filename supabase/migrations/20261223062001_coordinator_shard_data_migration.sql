@@ -411,7 +411,9 @@ BEGIN
       v_domain_expr := 't.domain';
     END IF;
     IF p_table_name = 'product_extractions' THEN
-      v_row_expr := 'to_jsonb(t) || jsonb_build_object(''global_product_id'',NULL,''identity_candidate_id'',NULL,''identity_status'',''unmatched'',''identity_confidence'',0)';
+      -- Keep NUMERIC(14,4) price precision intact across JavaScript JSON serialization.
+      -- jsonb_populate_recordset on the worker casts this decimal text back to NUMERIC.
+      v_row_expr := 'to_jsonb(t) || jsonb_build_object(''price'', CASE WHEN t.price IS NULL THEN NULL ELSE to_jsonb(t.price::text) END, ''confidence'', to_jsonb(t.confidence::text), ''global_product_id'',NULL,''identity_candidate_id'',NULL,''identity_status'',''unmatched'',''identity_confidence'',0)';
     END IF;
   ELSIF p_table_name = 'product_extraction_runs' THEN
     v_pk_field := 'id';
