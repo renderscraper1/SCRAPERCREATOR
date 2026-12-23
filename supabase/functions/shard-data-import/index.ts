@@ -83,7 +83,7 @@ Deno.serve(async (req: Request) => {
       service: "shard-data-import",
       protocol_version: 1,
       mode: "copy_only",
-      actions: ["import_batch", "finalize"],
+      actions: ["import_batch", "reconcile", "finalize"],
     });
   }
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
@@ -102,6 +102,20 @@ Deno.serve(async (req: Request) => {
 
   const action = String(body.action || "import_batch");
   try {
+    if (action === "reconcile") {
+      const runId = body.run_id;
+      const sourceProjectRef = String(body.source_project_ref || "");
+      if (!isUuid(runId)) return json({ error: "run_id_uuid_required" }, 400);
+      if (!/^[a-z0-9]{20}$/.test(sourceProjectRef)) {
+        return json({ error: "invalid_source_project_ref" }, 400);
+      }
+      const manifest = await dbRpc("get_shard_data_import_reconciliation", {
+        p_run_id: runId,
+        p_shard_id: shardId,
+        p_source_project_ref: sourceProjectRef,
+      });
+      return json(manifest);
+    }
     if (action === "finalize") {
       const result = await dbRpc("finish_shard_data_import", { p_shard_id: shardId });
       return json({ finalized: true, result });
