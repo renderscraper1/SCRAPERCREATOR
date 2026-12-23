@@ -2,6 +2,10 @@
 
 The extractor supports multiple Gemini API credentials through the Supabase Edge Function secret `GEMINI_API_KEYS`. The existing `GEMINI_API_KEY` secret remains supported as a backward-compatible single-key fallback. When `GEMINI_API_KEYS` is configured, the legacy key is also appended automatically if `GEMINI_PROJECT_ID` contains its real Google project ID and that key is not already listed. If `GEMINI_PROJECT_ID` is omitted while a pool is present, the legacy key is not added, because its project quota cannot be tracked accurately.
 
+The extractor supports multiple Gemini API credentials through the Supabase Edge Function secret `GEMINI_API_KEYS`. The existing `GEMINI_API_KEY` secret remains supported as a backward-compatible single-key fallback.
+
+Each entry needs only the API key and the **Project number** shown by Google AI Studio. You do not need to find a separate Google Cloud project ID, connect the Google accounts to one another, or manually enter RPM/TPM/RPD values. The numeric project number is used as the pool's unique quota bucket identifier. Separate Google accounts with different project numbers are tracked as separate projects.
+
 ## Configure the secret
 
 Set `GEMINI_API_KEYS` as a JSON array in Supabase Edge Function secrets. Set `GEMINI_PROJECT_ID` to the actual project ID for the existing `GEMINI_API_KEY` if you want it to remain in the pool automatically. Do not commit API keys, put them in a migration, or send them in chat.
@@ -9,29 +13,23 @@ Set `GEMINI_API_KEYS` as a JSON array in Supabase Edge Function secrets. Set `GE
 ```json
 [
   {
-    "id": "gemini-account-1",
-    "label": "Gemini account 1",
-    "project_id": "google-cloud-project-id-1",
-    "api_key": "REDACTED",
-    "rpm_limit": 15,
-    "tpm_limit": 100000,
-    "rpd_limit": 1500,
-    "daily_input_token_budget": 80000,
-    "daily_output_token_budget": 10000
+    "api_key": "PEGAR_CLAVE_API_DE_LA_CUENTA_1",
+    "project_number": "NUMERO_DE_PROYECTO_DE_LA_CUENTA_1"
   },
   {
-    "id": "gemini-account-2",
-    "label": "Gemini account 2",
-    "project_id": "google-cloud-project-id-2",
-    "api_key": "REDACTED",
-    "rpm_limit": 15,
-    "tpm_limit": 100000,
-    "rpd_limit": 1500
+    "api_key": "PEGAR_CLAVE_API_DE_LA_CUENTA_2",
+    "project_number": "NUMERO_DE_PROYECTO_DE_LA_CUENTA_2"
+  },
+  {
+    "api_key": "PEGAR_CLAVE_API_DE_LA_CUENTA_3",
+    "project_number": "NUMERO_DE_PROYECTO_DE_LA_CUENTA_3"
   }
 ]
 ```
 
-The rate limits above are examples only. Enter the values shown for the relevant project and model in Google AI Studio. A zero or omitted RPM/TPM/RPD value means the application does not impose a local limit for that dimension; provider 429 responses are still detected and cooled down.
+No additional `rpm_limit`, `tpm_limit` or `rpd_limit` fields are required. Google enforces the actual project/model limits and reports exhaustion (HTTP 429); the pool records the event and applies the returned retry time when available. A local daily token safety budget remains configurable through `GEMINI_DAILY_INPUT_TOKEN_BUDGET` and `GEMINI_DAILY_OUTPUT_TOKEN_BUDGET`, with the existing defaults retained if those environment variables are not set.
+
+**The `project_number` must be the number displayed for the same API key in the same AI Studio key-details window.** It can also be supplied as a resource string such as `projects/100000000001`; the parser normalizes that to the numeric project number.
 
 **Important:** `project_id` is the Google Cloud / AI Studio project that owns the API key, not the Google account email. Keys belonging to the same project must use the same `project_id`; they share one quota bucket. Different projects use separate quota buckets. The system will not count two keys from one project as two independent quotas. When limits are accidentally inconsistent across keys in the same project, the pool enforces the most conservative positive configured limit for that project/model.
 
