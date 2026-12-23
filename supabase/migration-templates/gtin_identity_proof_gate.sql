@@ -304,8 +304,8 @@ BEGIN
   );
   v_definition := replace(
     v_definition,
-    'category_hint_evidence_confidence',
-    'category_hint_evidence_confidence,
+    'AS category_hint_evidence_confidence',
+    'AS category_hint_evidence_confidence,
     pe.ean_identity_verified,
     pe.ean_identity_verified_at,
     pe.ean_identity_verification_source,
