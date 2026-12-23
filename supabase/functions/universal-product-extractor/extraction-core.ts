@@ -825,7 +825,17 @@ export function detectPlatform(html: string, headers: Headers, profilePlatform?:
   return "A medida / Otro";
 }
 
-export function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict; platformHints: Dict } {
+export interface ExtractDataOptions {
+  /** Select a unique heading-adjacent visible GTIN; disabled by default until canary approval. */
+  selectVisibleHeadingGtin?: boolean;
+}
+
+export function extractData(
+  html: string,
+  baseUrl: URL,
+  options: ExtractDataOptions = {},
+): { fields: Dict; evidence: Dict; platformHints: Dict } {
+  const selectVisibleHeadingGtin = options.selectVisibleHeadingGtin === true;
   const { jsonLd, states, scriptText, scriptChunks } = parseScripts(html);
   const meta = extractMeta(html);
   const itemprops = extractItemprops(html);
@@ -1017,14 +1027,14 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
     });
   }
   const replaceableEanSources = new Set(["script_variable", "json_ld_or_embedded_product"]);
-  if (nearbyVisibleGtin.value &&
+  if (selectVisibleHeadingGtin && nearbyVisibleGtin.value &&
       (!fields.ean || replaceableEanSources.has(String(evidence.ean?.method || "")))) {
     if (fields.ean && fields.ean !== nearbyVisibleGtin.value) {
       rejectQuality("ean", fields.ean, "script_gtin_conflicts_with_unique_visible_heading_gtin");
     }
     fields.ean = nearbyVisibleGtin.value;
     evidence.ean = { method: "visible_product_gtin_near_heading", confidence: 0.88 };
-  } else if (nearbyVisibleGtinAmbiguous &&
+  } else if (selectVisibleHeadingGtin && nearbyVisibleGtinAmbiguous &&
       replaceableEanSources.has(String(evidence.ean?.method || ""))) {
     rejectQuality("ean", fields.ean, "multiple_visible_gtins_near_product_heading");
     fields.ean = "";
