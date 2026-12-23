@@ -1,4 +1,4 @@
-import { normalizeDomain, selectRendezvousShard } from "../_shared/cluster-routing.ts";
+import { isShardHeartbeatFresh, normalizeDomain, selectRendezvousShard } from "../_shared/cluster-routing.ts";
 
 type Dict = Record<string, unknown>;
 type ShardRow = {
@@ -125,8 +125,7 @@ function safeHealth(value: unknown): Dict {
 }
 function shardOperational(shard: ShardRow): Response | null {
   if (shard.status !== "healthy") return json({ error: "shard_not_healthy" }, 403);
-  const heartbeatAt = Date.parse(String(shard.heartbeat_at || ""));
-  if (!Number.isFinite(heartbeatAt) || Date.now() - heartbeatAt > 120_000) return json({ error: "shard_heartbeat_stale" }, 503);
+  if (!isShardHeartbeatFresh(shard.heartbeat_at)) return json({ error: "shard_heartbeat_stale" }, 503);
   return null;
 }
 async function healthResponse(): Promise<Response> {
@@ -217,7 +216,7 @@ async function resolveRoute(req: Request, body: Dict): Promise<Response> {
       "scraper_cluster_shards?shard_id=eq." + encodeURIComponent(String(route.shard_id)) + "&select=shard_id,status,schema_version,heartbeat_at&limit=1",
     );
     if (!owners.length || owners[0].status !== "healthy" || owners[0].schema_version !== Number(config.schema_version) ||
-        !owners[0].heartbeat_at || Date.now() - Date.parse(owners[0].heartbeat_at) > 120_000 || route.status !== "active") {
+        !isShardHeartbeatFresh(owners[0].heartbeat_at) || route.status !== "active") {
       return json({ error: "domain_owner_unavailable", domain, owner_shard_id: route.shard_id,
         route_epoch: route.route_epoch, automatic_reassignment: false }, 503);
     }
