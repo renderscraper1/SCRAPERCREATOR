@@ -924,9 +924,11 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
   for(const job of jobs){
     const startedAt=Date.now();
     try{
-      // The service-only enriched view supplies conservative, GTIN-verified
-      // peer resolutions. They guide enrichment but never overwrite source data.
-      const productResponse=await dbFetch("product_extractions_enriched?url=eq."+encodeURIComponent(job.url)+"&select=*&limit=1");
+      // The GTIN-scoped service RPC supplies conservative peer resolutions for
+      // this URL only. They guide enrichment but never overwrite source data.
+      const productResponse=await dbFetch("rpc/get_product_enrichment_context",{
+        method:"POST",body:JSON.stringify({p_url:String(job.url)}),
+      });
       if(!productResponse.ok)throw new Error("enrichment_product_read_"+productResponse.status);
       const products=await productResponse.json();
       if(!Array.isArray(products)||!products.length){
