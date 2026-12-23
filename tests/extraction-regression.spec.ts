@@ -501,6 +501,77 @@ test("rejects a script identifier when a descriptive product variant token diffe
   expect(result.evidence.ean).toBeUndefined();
 });
 
+
+test("extracts a unique unlabelled GTIN directly below the current product heading", () => {
+  const html = \`<!doctype html><html><body>
+    <h1>Shampoo Dove Bond Intense Repair 400 Ml</h1>
+    <p>7791293051017</p>
+    <p>$ 11.252,24</p>
+    <section>Descripción del producto</section>
+  </body></html>\`;
+  const result = extractData(html, new URL("https://fixture.example/product/shampoo-dove-bond-400ml"));
+  expect(result.fields.ean).toBe("7791293051017");
+  expect(result.evidence.ean).toMatchObject({
+    method: "visible_product_gtin_near_heading",
+    confidence: 0.88,
+  });
+});
+
+test("prefers a unique visible GTIN below the heading over a conflicting script variable", () => {
+  const html = \`<!doctype html><html><body>
+    <h1>Yogur Cremoso Natural sin Lactosa Milkaut 300 gr</h1>
+    <p>7794820903612</p>
+    <script id="product-config">
+      window.product = { name: "Yogur Cremoso Natural sin Lactosa Milkaut 300 gr", ean: "7791293030777" };
+    </script>
+  </body></html>\`;
+  const result = extractData(html, new URL("https://fixture.example/product/yogur-milkaut-300g"));
+  expect(result.fields.ean).toBe("7794820903612");
+  expect(result.evidence.ean).toMatchObject({ method: "visible_product_gtin_near_heading" });
+  expect(result.evidence._quality?.rejected_candidates).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ field: "ean", reason: "script_gtin_conflicts_with_unique_visible_heading_gtin" }),
+    ]),
+  );
+});
+
+test("keeps the EAN empty when multiple unlabelled GTINs appear near the current heading", () => {
+  const html = \`<!doctype html><html><body>
+    <h1>Shampoo Sedal Ceramidas x 340ml</h1>
+    <dl>
+      <p>7791293030777, 7791293043357, 7791293045733</p>
+    </dl>
+    <section>Descripción</section>
+  </body></html>\`;
+  const result = extractData(html, new URL("https://fixture.example/product/shampoo-sedal-340ml"));
+  expect(result.fields.ean).toBe("");
+  expect(result.evidence.ean).toBeUndefined();
+});
+
+test("does not accept a short numeric seller identifier as an unlabelled GTIN below the heading", () => {
+  const html = \`<!doctype html><html><body>
+    <h1>Shampoo Dove Bond Intense Repair 400 Ml</h1>
+    <p>00015530</p>
+    <p>$ 11.252,24</p>
+  </body></html>\`;
+  const result = extractData(html, new URL("https://fixture.example/product/shampoo-dove-bond-400ml"));
+  expect(result.fields.ean).toBe("");
+  expect(result.evidence.ean).toBeUndefined();
+});
+
+test("does not scan related-product GTINs beyond the short current-heading window", () => {
+  const relatedProduct = "7791293051017";
+  const html = \`<!doctype html><html><body>
+    <h1>Shampoo Dove Bond Intense Repair 400 Ml</h1>
+    <p>Descripción del producto.</p>
+    \${"<p>Información adicional.</p>".repeat(140)}
+    <section><h2>Productos relacionados</h2><p>\${relatedProduct}</p></section>
+  </body></html>\`;
+  const result = extractData(html, new URL("https://fixture.example/product/shampoo-dove-bond-400ml"));
+  expect(result.fields.ean).toBe("");
+  expect(result.evidence.ean).toBeUndefined();
+});
+
 test("ignores a visible labelled EAN outside the bounded current-product region",()=>{
   const unrelatedPageContent = "related catalog content ".repeat(1900);
   const html=`<!doctype html><html><body>
