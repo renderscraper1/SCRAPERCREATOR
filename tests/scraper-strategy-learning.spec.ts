@@ -81,6 +81,96 @@ function makeRecord(
   };
 }
 
+function makeVisibleGtinRecord(
+  index: number,
+  options: {
+    domain?: string;
+    candidateValid?: boolean;
+    corroborated?: boolean;
+    legacyValid?: boolean;
+    updatedAt?: string;
+  } = {},
+): StrategyLearningRecord {
+  const domain = options.domain ?? "shop-a.example";
+  const candidateValid = options.candidateValid ?? true;
+  const corroborated = options.corroborated ?? true;
+  const legacyValid = options.legacyValid ?? false;
+  const visibleGtin = "7791293051017";
+  return {
+    id: domain + "-visible-gtin-" + index,
+    url: "https://" + domain + "/producto/visible-gtin-" + index,
+    domain,
+    platform: "vtex",
+    updated_at: options.updatedAt ?? "2026-12-23T03:00:00.000Z",
+    evidence: {
+      _strategy_shadow: {
+        version: 1,
+        sampled: true,
+        sample_rate: 0.25,
+        selection_changed: false,
+      },
+      _strategy_trials: {
+        version: 1,
+        mode: "shadow",
+        selection_changed: false,
+        trials: [
+          {
+            field: "ean",
+            strategy_id: "ean:visible_product_gtin_near_heading",
+            strategy_kind: "visible_dom",
+            attempted: true,
+            candidate_found: true,
+            candidate_count: 1,
+            valid_candidate_count: candidateValid ? 1 : 0,
+            selected: false,
+            candidate_values: [{
+              value: visibleGtin,
+              valid: candidateValid,
+              selected: false,
+              corroborated,
+              reason: candidateValid ? null : "invalid_gtin",
+            }],
+          },
+          {
+            field: "ean",
+            strategy_id: "ean:json_ld_or_embedded_product",
+            strategy_kind: "structured_product_data",
+            attempted: true,
+            candidate_found: corroborated,
+            candidate_count: corroborated ? 1 : 0,
+            valid_candidate_count: corroborated ? 1 : 0,
+            selected: false,
+            candidate_values: corroborated ? [{
+              value: visibleGtin,
+              valid: true,
+              selected: false,
+              corroborated: true,
+              reason: null,
+            }] : [],
+          },
+          {
+            field: "ean",
+            strategy_id: "ean:script_variable",
+            strategy_kind: "embedded_script",
+            attempted: true,
+            candidate_found: true,
+            candidate_count: 1,
+            valid_candidate_count: legacyValid ? 1 : 0,
+            selected: true,
+            candidate_values: [{
+              value: legacyValid ? "7791293051017" : "00016100",
+              valid: legacyValid,
+              selected: true,
+              corroborated: false,
+              reason: legacyValid ? null : "wrong_product_identity",
+            }],
+          },
+        ],
+      },
+    },
+  };
+}
+
 function getStrategy(
   summary: ReturnType<typeof aggregateStrategyLearningOutcomes>,
   scope: "global" | "platform" | "domain",
@@ -279,6 +369,47 @@ test("rejects holdout settings that could produce an unrepresentative or unstabl
   expect(() => splitStrategyLearningRecords([], { holdoutRate: 0.8 })).toThrow("holdout_rate_out_of_range");
   expect(() => splitStrategyLearningRecords([], { groupBy: "random" as "product" })).toThrow("unsupported_holdout_grouping");
 });
+test("aggregates and holdout-evaluates the visible product-heading GTIN strategy", () => {
+  const training = Array.from({ length: 40 }, (_, index) =>
+    makeVisibleGtinRecord(index, { candidateValid: true, corroborated: true, legacyValid: false })
+  );
+  const holdout = Array.from({ length: 12 }, (_, index) =>
+    makeVisibleGtinRecord(index + 100, {
+      candidateValid: index < 11,
+      corroborated: index < 8,
+      legacyValid: index < 9,
+    })
+  );
+
+  const aggregate = aggregateStrategyLearningOutcomes(training);
+  const candidate = getStrategy(
+    aggregate,
+    "domain",
+    "ean:visible_product_gtin_near_heading",
+    "shop-a.example",
+  );
+  expect(candidate).toMatchObject({
+    attempts: 40,
+    candidate_found_pages: 40,
+    valid_candidate_pages: 40,
+    corroborated_valid_pages: 40,
+    recommendation: "candidate_for_holdout",
+  });
+
+  const evaluations = evaluateStrategyLearningHoldout(training, holdout, { scopes: ["domain"] });
+  const evaluation = evaluations.find((item) =>
+    item.strategy_id === "ean:visible_product_gtin_near_heading" &&
+    item.scope === "domain" &&
+    item.scope_key === "shop-a.example"
+  );
+  expect(evaluation?.training_attempts).toBe(40);
+  expect(evaluation?.holdout_attempts).toBe(12);
+  expect(evaluation?.holdout_valid_candidate_page_rate).toBeCloseTo(11 / 12, 4);
+  expect(evaluation?.holdout_corroborated_valid_page_rate).toBeCloseTo(8 / 12, 4);
+  expect(evaluation?.baseline_legacy_selected_valid_page_rate).toBeCloseTo(9 / 12, 4);
+  expect(evaluation?.recommendation).toBe("holdout_supported");
+});
+
 test("held-out evaluation requires independent quality and improvement over the legacy method", () => {
   const training = Array.from({ length: 40 }, (_, index) =>
     makeRecord(index, "shop-a.example", {

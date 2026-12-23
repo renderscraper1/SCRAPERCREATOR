@@ -615,6 +615,41 @@ test("does not scan related-product GTINs beyond the short current-heading windo
   expect(result.evidence.ean).toBeUndefined();
 });
 
+
+test("extracts a unique unlabelled GTIN immediately before the current product heading", () => {
+  const html = `<!doctype html><html><body>
+    <section><p>7790580141516</p><h1>Jugo en Polvo Anana Arcor 15 gr</h1></section>
+    <p>$ 399,00</p>
+  </body></html>`;
+  const result = extractData(html, new URL("https://fixture.example/product/jugo-arcor-anana-15g"));
+  expect(result.fields.ean).toBe("7790580141516");
+  expect(result.evidence.ean).toMatchObject({ method: "visible_product_gtin_near_heading" });
+});
+
+test("preserves explicit EAN provenance when the labelled code appears before H1", () => {
+  const html = `<!doctype html><html><body>
+    <section><p>EAN: 7790070432261</p><h1>Arroz Preparado Queso Gallo 240 gr</h1></section>
+  </body></html>`;
+  const result = extractData(html, new URL("https://fixture.example/product/arroz-gallo-240g"));
+  expect(result.fields.ean).toBe("7790070432261");
+  expect(result.evidence.ean).toMatchObject({ method: "visible_labelled_barcode" });
+});
+
+test("keeps a product unresolved when multiple unlabelled GTINs appear immediately before H1", () => {
+  const html = `<!doctype html><html><body>
+    <section><p>7791293030777, 7791293043357, 7791293045733</p>
+    <h1>Shampoo Sedal Ceramidas x 340ml</h1></section>
+  </body></html>`;
+  const result = extractData(html, new URL("https://fixture.example/product/shampoo-sedal-340ml"));
+  expect(result.fields.ean).toBe("");
+  expect(result.evidence.ean).toBeUndefined();
+  expect(result.evidence._quality?.rejected_candidates).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ field: "ean", reason: "ambiguous_multiple_gtins_near_product_heading" }),
+    ]),
+  );
+});
+
 test("ignores a visible labelled EAN outside the bounded current-product region",()=>{
   const unrelatedPageContent = "related catalog content ".repeat(1900);
   const html=`<!doctype html><html><body>

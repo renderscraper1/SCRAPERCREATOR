@@ -128,15 +128,21 @@ export function validGtin(value: unknown): string {
  * The short visible window avoids footer/catalog/recommendation identifiers.
  * Checksum is necessary but not sufficient; ambiguity keeps the field empty.
  */
-function findUniqueVisibleProductGtinAfterHeading(
+function findUniqueVisibleProductGtinNearHeading(
   html: string,
-  windowChars = 900,
+  beforeWindowChars = 450,
+  afterWindowChars = 900,
 ): { value: string; candidateCount: number } {
   const heading = /<h1\b[^>]*>[\s\S]*?<\/h1\s*>/i.exec(html);
   if (!heading || heading.index == null) return { value: "", candidateCount: 0 };
 
-  const start = heading.index + heading[0].length;
-  const excerpt = visibleText(html.slice(start, start + windowChars), windowChars);
+  // Some storefronts render the GTIN in the previous sibling immediately
+  // before H1; others place it immediately after H1. Keep both windows tight
+  // so navigation, recommendations and unrelated catalog products stay out.
+  const before = html.slice(Math.max(0, heading.index - beforeWindowChars), heading.index);
+  const afterStart = heading.index + heading[0].length;
+  const after = html.slice(afterStart, afterStart + afterWindowChars);
+  const excerpt = visibleText(before + " " + after, beforeWindowChars + afterWindowChars);
   const matches = [...excerpt.matchAll(/(?<!\d)(\d{12}|\d{13}|\d{14})(?!\d)/g)];
   const unique = new Map<string, { value: string; explicit: boolean }>();
   for (const match of matches) {
@@ -1000,7 +1006,7 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
 
   // A unique visible GTIN beside the current H1 outranks a generic script
   // variable. Multiple distinct nearby GTINs are ambiguous: do not guess.
-  const nearbyVisibleGtin = findUniqueVisibleProductGtinAfterHeading(html);
+  const nearbyVisibleGtin = findUniqueVisibleProductGtinNearHeading(html);
   const nearbyVisibleGtinAmbiguous = nearbyVisibleGtin.candidateCount > 1;
   if (nearbyVisibleGtinAmbiguous) {
     qualityRejections.push({
