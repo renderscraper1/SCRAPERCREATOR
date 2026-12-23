@@ -33,7 +33,7 @@ Set `GEMINI_API_KEYS` as a JSON array in Supabase Edge Function secrets. Do not 
 
 The rate limits above are examples only. Enter the values shown for the relevant project and model in Google AI Studio. A zero or omitted RPM/TPM/RPD value means the application does not impose a local limit for that dimension; provider 429 responses are still detected and cooled down.
 
-**Important:** `project_id` is the Google Cloud / AI Studio project that owns the API key, not the Google account email. Keys belonging to the same project must use the same `project_id`; they share one quota bucket. Different projects use separate quota buckets. The system will not count two keys from one project as two independent quotas.
+**Important:** `project_id` is the Google Cloud / AI Studio project that owns the API key, not the Google account email. Keys belonging to the same project must use the same `project_id`; they share one quota bucket. Different projects use separate quota buckets. The system will not count two keys from one project as two independent quotas. When limits are accidentally inconsistent across keys in the same project, the pool enforces the most conservative positive configured limit for that project/model.
 
 ## What the pool tracks
 
@@ -45,7 +45,7 @@ The rate limits above are examples only. Enter the values shown for the relevant
 - RPD reset at midnight America/Los_Angeles, including daylight-saving changes.
 - The provider's `Retry-After` / `retryDelay` when present.
 
-A rate-limit response for one project does not stop the other configured projects. A 401/403 cools down that credential and allows a different key to be tried. A 429 cools down the project, because changing the key does not bypass project-level quota.
+A rate-limit response for one project does not stop the other configured projects. A 401/403 cools down that credential and allows a different key to be tried. A 429 cools down the project, because changing the key does not bypass project-level quota. Separate projects may still share a Google billing account or billing-tier spend cap; this pool cannot turn a shared billing cap into independent spend capacity.
 
 ## Monitor usage in Supabase
 
