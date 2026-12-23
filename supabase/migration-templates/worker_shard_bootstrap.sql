@@ -1004,3 +1004,623 @@ WHERE NOT EXISTS (
   FROM public.product_extractions p
   WHERE p.identity_candidate_id = c.id
 );
+
+-- ===== SOURCE 20261219083000_global_product_offer_views.sql =====
+-- Read-only service-role views for global product offers, price comparison, and identity QA.
+-- Each source-store listing remains an independent offer; prices are grouped by currency.
+
+CREATE OR REPLACE VIEW public.global_product_offers
+WITH (security_invoker = true)
+AS
+SELECT
+  gp.id AS global_product_id,
+  gp.gtin,
+  pe.id AS product_extraction_id,
+  pe.domain,
+  pe.url,
+  pe.name AS store_product_name,
+  pe.brand AS store_brand,
+  pe.price,
+  upper(nullif(btrim(pe.currency), '')) AS currency,
+  pe.status AS extraction_status,
+  pe.confidence,
+  pe.fetched_at AS last_fetched_at
+FROM public.global_products gp
+JOIN public.product_extractions pe
+  ON pe.global_product_id = gp.id;
+
+CREATE OR REPLACE VIEW public.global_product_price_summary
+WITH (security_invoker = true)
+AS
+SELECT
+  global_product_id,
+  gtin,
+  currency,
+  count(*)::integer AS offer_count,
+  count(DISTINCT domain)::integer AS store_count,
+  min(price) AS min_price,
+  max(price) AS max_price,
+  avg(price) AS average_price,
+  max(last_fetched_at) AS last_updated_at
+FROM public.global_product_offers
+WHERE price IS NOT NULL
+  AND price > 0
+  AND currency IS NOT NULL
+GROUP BY global_product_id, gtin, currency;
+
+CREATE OR REPLACE VIEW public.global_product_identity_audit
+WITH (security_invoker = true)
+AS
+SELECT
+  gp.id AS global_product_id,
+  gp.gtin,
+  count(pe.id)::integer AS source_record_count,
+  count(DISTINCT pe.domain)::integer AS store_count,
+  count(DISTINCT public.normalize_product_identity(pe.brand))
+    FILTER (WHERE nullif(btrim(pe.brand), '') IS NOT NULL)::integer AS distinct_brand_count,
+  count(DISTINCT public.normalize_product_identity(pe.name))
+    FILTER (WHERE nullif(btrim(pe.name), '') IS NOT NULL)::integer AS distinct_name_count,
+  array_agg(DISTINCT pe.domain ORDER BY pe.domain) AS domains,
+  array_agg(DISTINCT pe.brand) FILTER (WHERE nullif(btrim(pe.brand), '') IS NOT NULL) AS observed_brands,
+  array_agg(DISTINCT pe.name) FILTER (WHERE nullif(btrim(pe.name), '') IS NOT NULL) AS observed_names
+FROM public.global_products gp
+JOIN public.product_extractions pe
+  ON pe.global_product_id = gp.id
+GROUP BY gp.id, gp.gtin
+HAVING count(DISTINCT public.normalize_product_identity(pe.brand))
+         FILTER (WHERE nullif(btrim(pe.brand), '') IS NOT NULL) > 1
+    OR count(DISTINCT public.normalize_product_identity(pe.name))
+         FILTER (WHERE nullif(btrim(pe.name), '') IS NOT NULL) > 2;
+
+REVOKE ALL ON TABLE public.global_product_offers FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.global_product_price_summary FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.global_product_identity_audit FROM PUBLIC, anon, authenticated;
+
+GRANT SELECT ON TABLE public.global_product_offers TO service_role;
+GRANT SELECT ON TABLE public.global_product_price_summary TO service_role;
+GRANT SELECT ON TABLE public.global_product_identity_audit TO service_role;
+
+COMMENT ON VIEW public.global_product_offers IS
+  'One row per store listing linked to a confirmed GTIN identity. Preserve per-store URLs and prices.';
+COMMENT ON VIEW public.global_product_price_summary IS
+  'Cross-store price range per confirmed GTIN and currency. Never combines different currencies.';
+COMMENT ON VIEW public.global_product_identity_audit IS
+  'Review queue for confirmed GTIN groups whose source listings disagree on brand or product names.';
+
+
+-- ===== SOURCE 20261219083100_global_product_price_spread.sql =====
+CREATE OR REPLACE VIEW public.global_product_price_summary
+WITH (security_invoker = true)
+AS
+SELECT
+  global_product_id,
+  gtin,
+  currency,
+  count(*)::integer AS offer_count,
+  count(DISTINCT domain)::integer AS store_count,
+  min(price) AS min_price,
+  max(price) AS max_price,
+  avg(price) AS average_price,
+  max(last_fetched_at) AS last_updated_at,
+  (max(price) - min(price)) AS price_spread_amount,
+  round(((max(price) - min(price)) / nullif(min(price), 0)) * 100, 2) AS price_spread_percent
+FROM public.global_product_offers
+WHERE price IS NOT NULL
+  AND price > 0
+  AND currency IS NOT NULL
+GROUP BY global_product_id, gtin, currency;
+
+COMMENT ON VIEW public.global_product_price_summary IS
+  'Price ranges and spread per confirmed GTIN and currency; never combines different currencies.';
+
+
+-- ===== SOURCE 20261219083200_priority_product_gtin_revalidation.sql =====
+-- Prioritize explicitly tagged GTIN repair jobs without changing normal FIFO order.
+CREATE OR REPLACE FUNCTION public.claim_product_extraction_jobs(p_limit integer DEFAULT 2)
+RETURNS SETOF public.product_extraction_queue
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO 'public'
+AS $function$
+BEGIN
+  UPDATE public.product_extraction_queue
+  SET status = 'pending',
+      locked_at = NULL,
+      updated_at = now(),
+      next_attempt_at = now() + interval '1 minute',
+      last_error = coalesce(last_error, 'worker_lease_expired')
+  WHERE status = 'processing'
+    AND locked_at < now() - interval '10 minutes';
+
+  RETURN QUERY
+  WITH picked AS (
+    SELECT q.id
+    FROM public.product_extraction_queue q
+    WHERE q.status = 'pending'
+      AND q.next_attempt_at <= now()
+      AND q.attempts < q.max_attempts
+    ORDER BY
+      CASE WHEN q.last_error LIKE 'revalidate_gtin_%' THEN 0 ELSE 1 END,
+      q.created_at
+    FOR UPDATE SKIP LOCKED
+    LIMIT greatest(1, least(coalesce(p_limit, 2), 5))
+  )
+  UPDATE public.product_extraction_queue q
+  SET status = 'processing',
+      attempts = q.attempts + 1,
+      locked_at = now(),
+      updated_at = now()
+  FROM picked
+  WHERE q.id = picked.id
+  RETURNING q.*;
+END;
+$function$;
+
+CREATE INDEX IF NOT EXISTS product_extraction_queue_revalidation_ready_idx
+  ON public.product_extraction_queue (created_at)
+  WHERE status = 'pending'
+    AND last_error LIKE 'revalidate_gtin_%';
+
+
+-- ===== SOURCE 20261219083400_global_product_candidate_matches.sql =====
+-- Provisional exact-name matches across stores, kept separate from confirmed GTIN identities.
+CREATE OR REPLACE VIEW public.product_identity_candidate_matches
+WITH (security_invoker = true)
+AS
+SELECT
+  c.id AS candidate_id,
+  c.normalized_brand,
+  c.normalized_name,
+  c.sample_brand,
+  c.sample_name,
+  'exact_normalized_brand_and_full_name'::text AS match_basis,
+  count(pe.id)::integer AS source_record_count,
+  count(DISTINCT pe.domain)::integer AS store_count,
+  array_agg(DISTINCT pe.domain ORDER BY pe.domain) AS stores,
+  jsonb_agg(
+    jsonb_build_object(
+      'product_extraction_id',pe.id,
+      'domain',pe.domain,
+      'url',pe.url,
+      'name',pe.name,
+      'brand',pe.brand,
+      'ean',pe.ean,
+      'ean_verified',pe.ean_verified,
+      'status',pe.status,
+      'confidence',pe.confidence
+    )
+    ORDER BY pe.domain,pe.url
+  ) AS source_records,
+  c.first_seen_at,
+  c.last_seen_at
+FROM public.product_identity_candidates c
+JOIN public.product_extractions pe
+  ON pe.identity_candidate_id = c.id
+GROUP BY c.id,c.normalized_brand,c.normalized_name,c.sample_brand,c.sample_name,c.first_seen_at,c.last_seen_at
+HAVING count(DISTINCT pe.domain)>1;
+
+REVOKE ALL ON TABLE public.product_identity_candidate_matches FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON TABLE public.product_identity_candidate_matches TO service_role;
+
+COMMENT ON VIEW public.product_identity_candidate_matches IS
+  'Exact normalized brand+full-name matches across multiple stores. Provisional only; never treated as confirmed GTIN identity.';
+
+
+-- ===== SOURCE 20261219083700_global_gtin14_canonical_key.sql =====
+-- Store a canonical GTIN-14 key while preserving every source's original EAN/GTIN.
+-- Left-padding to 14 digits makes GTIN-12/13 representations equivalent; a nonzero
+-- GTIN-14 indicator digit is preserved and therefore remains a distinct trade item.
+
+ALTER TABLE public.global_products
+  ADD COLUMN IF NOT EXISTS gtin14_key text;
+
+UPDATE public.global_products
+SET gtin14_key = lpad(gtin,14,'0')
+WHERE gtin14_key IS NULL;
+
+ALTER TABLE public.global_products
+  ALTER COLUMN gtin14_key SET NOT NULL;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid='public.global_products'::regclass
+      AND conname='global_products_gtin14_key_check'
+  ) THEN
+    ALTER TABLE public.global_products
+      ADD CONSTRAINT global_products_gtin14_key_check
+      CHECK (
+        gtin14_key ~ '^[0-9]{14}$'
+        AND public.is_valid_global_gtin(gtin14_key)
+      );
+  END IF;
+END $$;
+
+CREATE UNIQUE INDEX IF NOT EXISTS global_products_gtin14_key_uidx
+  ON public.global_products(gtin14_key);
+
+CREATE OR REPLACE FUNCTION public.sync_product_global_identity()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_gtin text;
+  v_gtin14_key text;
+  v_global_product_id uuid;
+  v_candidate_id uuid;
+  v_brand_norm text;
+  v_name_norm text;
+  v_candidate_key text;
+BEGIN
+  v_gtin := NULL;
+  IF coalesce(NEW.ean_verified, false)
+     AND public.is_valid_global_gtin(NEW.ean) THEN
+    v_gtin := NEW.ean;
+  END IF;
+
+  IF v_gtin IS NOT NULL THEN
+    v_gtin14_key := lpad(v_gtin,14,'0');
+
+    INSERT INTO public.global_products(gtin,gtin14_key,name,brand)
+    VALUES (v_gtin,v_gtin14_key,nullif(NEW.name,''),nullif(NEW.brand,''))
+    ON CONFLICT (gtin14_key) DO UPDATE
+      SET name = coalesce(nullif(public.global_products.name,''),EXCLUDED.name),
+          brand = coalesce(nullif(public.global_products.brand,''),EXCLUDED.brand),
+          last_seen_at = now(),
+          updated_at = now()
+    RETURNING id INTO v_global_product_id;
+
+    NEW.global_product_id := v_global_product_id;
+    NEW.identity_candidate_id := NULL;
+    NEW.identity_status := 'gtin_confirmed';
+    NEW.identity_confidence := 0.995;
+    RETURN NEW;
+  END IF;
+
+  v_brand_norm := public.normalize_product_identity(NEW.brand);
+  v_name_norm := public.normalize_product_identity(NEW.name);
+
+  IF length(v_brand_norm) >= 2 AND length(v_name_norm) >= 8 THEN
+    v_candidate_key := md5(v_brand_norm || chr(31) || v_name_norm);
+
+    INSERT INTO public.product_identity_candidates(
+      candidate_key,normalized_brand,normalized_name,sample_brand,sample_name
+    )
+    VALUES (
+      v_candidate_key,v_brand_norm,v_name_norm,
+      nullif(NEW.brand,''),nullif(NEW.name,'')
+    )
+    ON CONFLICT (candidate_key) DO UPDATE
+      SET sample_brand = coalesce(nullif(public.product_identity_candidates.sample_brand,''),EXCLUDED.sample_brand),
+          sample_name = coalesce(nullif(public.product_identity_candidates.sample_name,''),EXCLUDED.sample_name),
+          last_seen_at = now(),
+          updated_at = now()
+    RETURNING id INTO v_candidate_id;
+
+    NEW.global_product_id := NULL;
+    NEW.identity_candidate_id := v_candidate_id;
+    NEW.identity_status := 'brand_name_candidate';
+    NEW.identity_confidence := 0.86;
+    RETURN NEW;
+  END IF;
+
+  NEW.global_product_id := NULL;
+  NEW.identity_candidate_id := NULL;
+  NEW.identity_status := 'insufficient_data';
+  NEW.identity_confidence := 0;
+  RETURN NEW;
+END;
+$$;
+
+-- Re-evaluate existing source records through the canonical-key-aware trigger.
+UPDATE public.product_extractions
+SET ean_verified = ean_verified;
+
+CREATE OR REPLACE VIEW public.global_product_offers
+WITH (security_invoker = true)
+AS
+SELECT
+  gp.id AS global_product_id,
+  gp.gtin,
+  pe.id AS product_extraction_id,
+  pe.domain,
+  pe.url,
+  pe.name AS store_product_name,
+  pe.brand AS store_brand,
+  pe.price,
+  upper(nullif(btrim(pe.currency),'')) AS currency,
+  pe.status AS extraction_status,
+  pe.confidence,
+  pe.fetched_at AS last_fetched_at,
+  gp.gtin14_key,
+  pe.ean AS source_ean
+FROM public.global_products gp
+JOIN public.product_extractions pe
+  ON pe.global_product_id = gp.id;
+
+COMMENT ON COLUMN public.global_products.gtin14_key IS
+  'Canonical zero-padded GTIN-14 identity key; source EAN/GTIN representations remain on product_extractions.';
+
+
+-- ===== SOURCE 20261219084509_product_quality_and_price_refresh.sql =====
+-- Track the last verified positive price separately from the latest product-page fetch.
+ALTER TABLE public.product_extractions
+  ADD COLUMN IF NOT EXISTS price_observed_at timestamptz,
+  ADD COLUMN IF NOT EXISTS price_observation_status text NOT NULL DEFAULT 'unknown';
+
+UPDATE public.product_extractions
+SET price_observation_status = CASE
+      WHEN price > 0 THEN 'observed'
+      WHEN price IS NOT NULL THEN 'nonpositive'
+      ELSE 'missing'
+    END,
+    price_observed_at = CASE
+      WHEN price > 0 THEN COALESCE(price_observed_at, fetched_at)
+      ELSE NULL
+    END
+WHERE price_observation_status = 'unknown'
+   OR (price > 0 AND price_observed_at IS NULL)
+   OR (price <= 0 AND price_observed_at IS NOT NULL);
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'public.product_extractions'::regclass
+      AND conname = 'product_extractions_price_observation_status_check'
+  ) THEN
+    ALTER TABLE public.product_extractions
+      ADD CONSTRAINT product_extractions_price_observation_status_check
+      CHECK (price_observation_status IN ('unknown','observed','missing','nonpositive'));
+  END IF;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION public.maintain_product_price_observation()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path TO 'public'
+AS $function$
+DECLARE
+  requested_status text;
+BEGIN
+  IF NEW.price IS NOT NULL AND NEW.price > 0 THEN
+    requested_status := 'observed';
+  ELSIF NEW.price IS NOT NULL THEN
+    requested_status := 'nonpositive';
+  ELSE
+    requested_status := 'missing';
+  END IF;
+
+  IF NEW.price IS NOT NULL AND NEW.price > 0 THEN
+    NEW.price_observation_status := 'observed';
+    NEW.price_observed_at := COALESCE(NEW.price_observed_at, NEW.fetched_at, now());
+  ELSE
+    NEW.price_observation_status := requested_status;
+    -- Preserve a last known positive price; keep its original observation time.
+    IF TG_OP = 'UPDATE' AND OLD.price IS NOT NULL AND OLD.price > 0 THEN
+      NEW.price := OLD.price;
+      NEW.currency := OLD.currency;
+      NEW.price_observed_at := OLD.price_observed_at;
+    ELSE
+      NEW.price_observed_at := NULL;
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$function$;
+
+DROP TRIGGER IF EXISTS product_extractions_price_observation_trigger
+  ON public.product_extractions;
+
+CREATE TRIGGER product_extractions_price_observation_trigger
+BEFORE INSERT OR UPDATE OF price, currency, price_observed_at, price_observation_status
+ON public.product_extractions
+FOR EACH ROW
+EXECUTE FUNCTION public.maintain_product_price_observation();
+
+CREATE INDEX IF NOT EXISTS product_extractions_price_refresh_idx
+  ON public.product_extractions (fetched_at, url)
+  WHERE status IN ('complete','partial');
+
+CREATE OR REPLACE VIEW public.global_product_offers
+WITH (security_invoker = true)
+AS
+SELECT
+  gp.id AS global_product_id,
+  gp.gtin,
+  pe.id AS product_extraction_id,
+  pe.domain,
+  pe.url,
+  pe.name AS store_product_name,
+  pe.brand AS store_brand,
+  pe.price,
+  upper(NULLIF(btrim(pe.currency), '')) AS currency,
+  pe.status AS extraction_status,
+  pe.confidence,
+  pe.fetched_at AS last_fetched_at,
+  gp.gtin14_key,
+  pe.ean AS source_ean,
+  pe.price_observed_at,
+  pe.price_observation_status
+FROM public.global_products gp
+JOIN public.product_extractions pe
+  ON pe.global_product_id = gp.id;
+
+CREATE OR REPLACE VIEW public.global_product_price_summary
+WITH (security_invoker = true)
+AS
+SELECT
+  global_product_id,
+  gtin,
+  currency,
+  count(*)::integer AS offer_count,
+  count(DISTINCT domain)::integer AS store_count,
+  min(price) AS min_price,
+  max(price) AS max_price,
+  avg(price) AS average_price,
+  max(last_fetched_at) AS last_updated_at,
+  max(price) - min(price) AS price_spread_amount,
+  round((max(price) - min(price)) / NULLIF(min(price), 0::numeric) * 100::numeric, 2) AS price_spread_percent,
+  max(price_observed_at) AS last_price_observed_at,
+  count(*) FILTER (WHERE price_observation_status = 'observed')::integer AS recently_observed_offer_count
+FROM public.global_product_offers
+WHERE price IS NOT NULL
+  AND price > 0
+  AND currency IS NOT NULL
+GROUP BY global_product_id, gtin, currency;
+
+CREATE OR REPLACE VIEW public.global_product_quality_flags
+WITH (security_invoker = true)
+AS
+WITH flagged AS (
+  SELECT
+    pe.id AS product_extraction_id,
+    pe.global_product_id,
+    pe.identity_candidate_id,
+    pe.identity_status,
+    pe.url,
+    pe.domain,
+    pe.name,
+    pe.brand,
+    pe.ean,
+    pe.ean_verified,
+    pe.price,
+    upper(NULLIF(btrim(pe.currency), '')) AS currency,
+    pe.price_observed_at,
+    pe.price_observation_status,
+    pe.status AS extraction_status,
+    pe.confidence,
+    pe.last_error,
+    pe.fetched_at,
+    array_remove(ARRAY[
+      CASE WHEN NULLIF(btrim(pe.name), '') IS NULL THEN 'missing_product_name' END,
+      CASE WHEN NULLIF(btrim(pe.brand), '') IS NULL THEN 'missing_brand' END,
+      CASE WHEN pe.price IS NULL THEN 'missing_price' END,
+      CASE WHEN pe.price IS NOT NULL AND pe.price <= 0 THEN 'nonpositive_price' END,
+      CASE WHEN NULLIF(btrim(pe.currency), '') IS NULL THEN 'missing_currency' END,
+      CASE WHEN pe.price IS NOT NULL AND pe.price > 0
+                 AND pe.price_observation_status IN ('missing','nonpositive')
+           THEN 'price_not_confirmed_on_latest_fetch' END,
+      CASE WHEN pe.price IS NOT NULL AND pe.price > 0
+                 AND pe.price_observed_at < now() - interval '24 hours'
+           THEN 'price_observation_older_than_24h' END,
+      CASE WHEN pe.status = 'partial' THEN 'partial_extraction' END,
+      CASE WHEN pe.ean IS NOT NULL AND pe.ean_verified = false THEN 'unverified_gtin' END,
+      CASE WHEN pe.confidence < 0.65 THEN 'low_confidence' END,
+      CASE WHEN pe.last_error IS NOT NULL THEN 'extraction_or_enrichment_error' END,
+      CASE WHEN pe.fetched_at < now() - interval '7 days' THEN 'product_fetch_older_than_7d' END
+    ], NULL)::text[] AS quality_flags
+  FROM public.product_extractions pe
+)
+SELECT
+  *,
+  cardinality(quality_flags)::integer AS quality_issue_count,
+  CASE
+    WHEN 'nonpositive_price' = ANY(quality_flags)
+      OR 'unverified_gtin' = ANY(quality_flags)
+      OR 'extraction_or_enrichment_error' = ANY(quality_flags)
+      THEN 'high'
+    WHEN cardinality(quality_flags) > 0 THEN 'review'
+    ELSE 'ok'
+  END AS quality_severity
+FROM flagged
+WHERE cardinality(quality_flags) > 0;
+
+CREATE OR REPLACE VIEW public.global_product_price_anomalies
+WITH (security_invoker = true)
+AS
+SELECT
+  global_product_id,
+  gtin,
+  currency,
+  offer_count,
+  store_count,
+  min_price,
+  max_price,
+  average_price,
+  price_spread_amount,
+  price_spread_percent,
+  last_updated_at,
+  last_price_observed_at,
+  recently_observed_offer_count
+FROM public.global_product_price_summary
+WHERE store_count >= 2
+  AND offer_count >= 2
+  AND price_spread_percent >= 50;
+
+CREATE OR REPLACE FUNCTION public.refresh_stale_product_offers(
+  p_limit integer DEFAULT 50,
+  p_backlog_limit integer DEFAULT 5000,
+  p_stale_after interval DEFAULT interval '24 hours'
+)
+RETURNS integer
+LANGUAGE plpgsql
+SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_backlog integer;
+  v_requeued integer;
+BEGIN
+  SELECT count(*)::integer
+  INTO v_backlog
+  FROM public.product_extraction_queue
+  WHERE status IN ('pending','processing');
+
+  IF v_backlog >= GREATEST(1, LEAST(COALESCE(p_backlog_limit, 5000), 10000)) THEN
+    RETURN 0;
+  END IF;
+
+  WITH picked AS (
+    SELECT q.id
+    FROM public.product_extraction_queue q
+    JOIN public.product_extractions pe
+      ON pe.url = q.url
+    WHERE q.status = 'completed'
+      AND pe.status IN ('complete','partial')
+      AND pe.fetched_at <= now() - GREATEST(
+        COALESCE(p_stale_after, interval '24 hours'),
+        interval '1 hour'
+      )
+    ORDER BY
+      CASE WHEN pe.price IS NULL OR pe.price <= 0 THEN 0 ELSE 1 END,
+      pe.fetched_at ASC
+    FOR UPDATE OF q SKIP LOCKED
+    LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 50), 200))
+  )
+  UPDATE public.product_extraction_queue q
+  SET status = 'pending',
+      attempts = 0,
+      locked_at = NULL,
+      next_attempt_at = now(),
+      last_error = 'scheduled_price_refresh',
+      updated_at = now()
+  FROM picked
+  WHERE q.id = picked.id;
+
+  GET DIAGNOSTICS v_requeued = ROW_COUNT;
+  RETURN v_requeued;
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.maintain_product_price_observation() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.refresh_stale_product_offers(integer, integer, interval)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.refresh_stale_product_offers(integer, integer, interval)
+  TO service_role, postgres;
+
+REVOKE ALL ON public.global_product_quality_flags FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON public.global_product_price_anomalies FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON public.global_product_quality_flags TO service_role;
+GRANT SELECT ON public.global_product_price_anomalies TO service_role;
+
+REVOKE ALL ON public.global_product_offers FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON public.global_product_price_summary FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON public.global_product_offers TO service_role;
+GRANT SELECT ON public.global_product_price_summary TO service_role;
+
+-- Price refresh cron intentionally omitted; the coordinator owns dispatch.
