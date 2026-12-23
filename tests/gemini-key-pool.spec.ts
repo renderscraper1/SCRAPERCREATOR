@@ -45,6 +45,23 @@ test("keeps the legacy single-key secret compatible and applies daily defaults",
   expect(credentials[0].apiKey).toBe("legacy-secret");
 });
 
+test("appends the legacy key to the pool only with its real project ID and avoids duplicates", () => {
+  const pool = JSON.stringify([
+    { id: "new-key", project_id: "new-project", api_key: "new-secret" },
+  ]);
+  const withLegacy = parseGeminiCredentials(pool, "old-secret", "old-project");
+  expect(withLegacy.map((item) => item.id)).toEqual(["new-key", "gemini-legacy"]);
+  expect(withLegacy[1].projectId).toBe("old-project");
+
+  const duplicate = parseGeminiCredentials(JSON.stringify([
+    { id: "legacy-in-pool", project_id: "old-project", api_key: "old-secret" },
+  ]), "old-secret", "old-project");
+  expect(duplicate).toHaveLength(1);
+
+  const withoutKnownProject = parseGeminiCredentials(pool, "old-secret", "");
+  expect(withoutKnownProject).toHaveLength(1);
+});
+
 test("uses one conservative quota profile for all keys in a shared Google project", () => {
   const credentials = parseGeminiCredentials(JSON.stringify([
     { id: "key-a", project_id: "project-a", api_key: "a", rpm_limit: 20, rpd_limit: 500 },
@@ -67,8 +84,12 @@ test("rotates credential preference without changing the configured pool", () =>
     { id: "c", project_id: "p-c", api_key: "c" },
   ]));
 
-  expect(rotateGeminiCredentials(credentials, 1_000).map((item) => item.id)).toEqual(["b", "c", "a"]);
-  expect(rotateGeminiCredentials(credentials, 2_000).map((item) => item.id)).toEqual(["c", "a", "b"]);
+  expect(rotateGeminiCredentials(credentials, 60_000).map((item) => item.id)).toEqual(["b", "c", "a"]);
+  expect(rotateGeminiCredentials(credentials, 120_000).map((item) => item.id)).toEqual(["c", "a", "b"]);
+  expect(rotateGeminiCredentials(credentials, 180_000).map((item) => item.id)).toEqual(["a", "b", "c"]);
+  // The actual one-item/minute cron cadence must not repeatedly select the
+  // same first credential because 60 seconds is divisible by the pool size.
+  expect(rotateGeminiCredentials(credentials, 60_000 * 5).map((item) => item.id)).toEqual(["c", "a", "b"]);
 });
 
 test("applies provider Retry-After to short rate-limit cooldowns", () => {

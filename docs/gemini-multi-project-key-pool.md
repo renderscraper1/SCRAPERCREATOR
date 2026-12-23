@@ -1,10 +1,10 @@
 # Gemini multi-project credential pool
 
-The extractor supports multiple Gemini API credentials through the Supabase Edge Function secret `GEMINI_API_KEYS`. The existing `GEMINI_API_KEY` secret remains supported as a backward-compatible single-key fallback.
+The extractor supports multiple Gemini API credentials through the Supabase Edge Function secret `GEMINI_API_KEYS`. The existing `GEMINI_API_KEY` secret remains supported as a backward-compatible single-key fallback. When `GEMINI_API_KEYS` is configured, the legacy key is also appended automatically if `GEMINI_PROJECT_ID` contains its real Google project ID and that key is not already listed. If `GEMINI_PROJECT_ID` is omitted while a pool is present, the legacy key is not added, because its project quota cannot be tracked accurately.
 
 ## Configure the secret
 
-Set `GEMINI_API_KEYS` as a JSON array in Supabase Edge Function secrets. Do not commit it, put it in a migration, or send API keys in chat.
+Set `GEMINI_API_KEYS` as a JSON array in Supabase Edge Function secrets. Set `GEMINI_PROJECT_ID` to the actual project ID for the existing `GEMINI_API_KEY` if you want it to remain in the pool automatically. Do not commit API keys, put them in a migration, or send them in chat.
 
 ```json
 [
