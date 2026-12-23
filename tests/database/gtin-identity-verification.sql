@@ -1,0 +1,251 @@
+-- GTIN checksum and product identity must remain separate.
+DO $test$
+DECLARE
+  legacy_id uuid;
+  legacy_global_id uuid;
+  enriched_global_id uuid;
+  enriched_status text;
+  offers_count integer;
+  review_status text;
+  new_global_id uuid;
+  new_ean text;
+BEGIN
+  SELECT pe.id,pe.global_product_id
+  INTO legacy_id,legacy_global_id
+  FROM public.product_extractions pe
+  WHERE pe.url='https://legacy-shop.example/product/dove-400';
+
+  IF legacy_id IS NULL OR legacy_global_id IS NULL THEN
+    RAISE EXCEPTION 'fixture failed to create legacy checksum-only global identity';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM public.gtin_identity_fixture_baseline b
+    WHERE b.url='https://legacy-shop.example/product/dove-400'
+      AND b.global_product_id=legacy_global_id
+  ) THEN
+    RAISE EXCEPTION 'baseline did not capture the legacy global product link';
+  END IF;
+
+  SELECT global_product_id,identity_status
+  INTO enriched_global_id,enriched_status
+  FROM public.product_extractions_enriched
+  WHERE url='https://legacy-shop.example/product/dove-400';
+
+  IF enriched_global_id IS NOT NULL OR enriched_status <> 'legacy_gtin_checksum_only' THEN
+    RAISE EXCEPTION 'legacy checksum-only link must be hidden from trusted enriched data';
+  END IF;
+
+  SELECT count(*) INTO offers_count
+  FROM public.global_product_offers
+  WHERE url='https://legacy-shop.example/product/dove-400';
+
+  IF offers_count <> 0 THEN
+    RAISE EXCEPTION 'legacy checksum-only link must not appear as a trusted offer';
+  END IF;
+
+  SELECT review_status INTO review_status
+  FROM public.product_extraction_gtin_identity_review
+  WHERE url='https://legacy-shop.example/product/dove-400';
+
+  IF review_status <> 'legacy_checksum_only_global_link' THEN
+    RAISE EXCEPTION 'legacy checksum-only link must appear in identity review';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM public.global_product_attribute_consensus
+    WHERE global_product_id=legacy_global_id
+  ) THEN
+    RAISE EXCEPTION 'unverified legacy link must not contribute to cross-store consensus';
+  END IF;
+END;
+$test$;
+
+-- A valid check digit is not enough to create a global identity.
+INSERT INTO public.product_extractions(url,domain,ean,ean_verified,name,brand)
+VALUES (
+  'https://new-shop.example/product/nescafe-gold',
+  'new-shop.example','8445290114174',true,
+  'Nescafe Cafe Gold Intenso 250 G','Nescafe'
+);
+
+DO $test$
+DECLARE
+  checksum_valid boolean;
+  identity_verified boolean;
+  global_id uuid;
+  status_value text;
+BEGIN
+  SELECT ean_verified,ean_identity_verified,global_product_id,identity_status
+  INTO checksum_valid,identity_verified,global_id,status_value
+  FROM public.product_extractions
+  WHERE url='https://new-shop.example/product/nescafe-gold';
+
+  IF checksum_valid IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'checksum-valid EAN must retain ean_verified=true';
+  END IF;
+  IF identity_verified IS DISTINCT FROM false OR global_id IS NOT NULL THEN
+    RAISE EXCEPTION 'checksum-only EAN must not create a confirmed global identity';
+  END IF;
+  IF status_value='gtin_confirmed' THEN
+    RAISE EXCEPTION 'checksum-only row was incorrectly marked gtin_confirmed';
+  END IF;
+END;
+$test$;
+
+-- An independently labelled reference with the same GTIN but a mismatching
+-- product name must be rejected.
+DO $test$
+BEGIN
+  BEGIN
+    PERFORM *
+    FROM public.verify_product_gtin_identity(
+      'https://new-shop.example/product/nescafe-gold',
+      'independent_reference_match',
+      jsonb_build_object(
+        'reference_url','https://reference.example/products/nescafe-gold',
+        'reference_gtin','8445290114174',
+        'reference_name','Another Unrelated Product',
+        'reference_id','fixture-negative-name'
+      )
+    );
+    RAISE EXCEPTION 'expected product-name mismatch to be rejected';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+END;
+$test$;
+
+-- A wrong reference GTIN or non-HTTP reference cannot verify identity.
+DO $test$
+BEGIN
+  BEGIN
+    PERFORM *
+    FROM public.verify_product_gtin_identity(
+      'https://new-shop.example/product/nescafe-gold',
+      'independent_reference_match',
+      jsonb_build_object(
+        'reference_url','https://reference.example/products/nescafe-gold',
+        'reference_gtin','1234567890123',
+        'reference_name','Nescafe Cafe Gold Intenso 250 G'
+      )
+    );
+    RAISE EXCEPTION 'expected invalid reference GTIN to be rejected';
+  EXCEPTION WHEN check_violation OR raise_exception THEN
+    NULL;
+  END;
+END;
+$test$;
+
+DO $test$
+BEGIN
+  BEGIN
+    PERFORM *
+    FROM public.verify_product_gtin_identity(
+      'https://new-shop.example/product/nescafe-gold',
+      'independent_reference_match',
+      jsonb_build_object(
+        'reference_url','javascript:alert(1)',
+        'reference_gtin','8445290114174',
+        'reference_name','Nescafe Cafe Gold Intenso 250 G'
+      )
+    );
+    RAISE EXCEPTION 'expected non-HTTP reference URL to be rejected';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+END;
+$test$;
+
+-- Only a matching independent reference can promote the identity.
+SET ROLE service_role;
+SELECT *
+FROM public.verify_product_gtin_identity(
+  'https://new-shop.example/product/nescafe-gold',
+  'independent_reference_match',
+  jsonb_build_object(
+    'reference_url','https://reference.example/products/nescafe-gold',
+    'reference_gtin','8445290114174',
+    'reference_name','Nescafe Cafe Gold Intenso 250 G',
+    'reference_id','fixture-positive-1'
+  )
+);
+RESET ROLE;
+
+DO $test$
+DECLARE
+  checksum_valid boolean;
+  identity_verified boolean;
+  global_id uuid;
+  status_value text;
+  offers_count integer;
+BEGIN
+  SELECT ean_verified,ean_identity_verified,global_product_id,identity_status
+  INTO checksum_valid,identity_verified,global_id,status_value
+  FROM public.product_extractions
+  WHERE url='https://new-shop.example/product/nescafe-gold';
+
+  IF checksum_valid IS DISTINCT FROM true OR identity_verified IS DISTINCT FROM true
+     OR global_id IS NULL OR status_value <> 'gtin_confirmed' THEN
+    RAISE EXCEPTION 'valid independent product-to-GTIN proof did not confirm the global identity';
+  END IF;
+
+  SELECT count(*) INTO offers_count
+  FROM public.global_product_offers
+  WHERE url='https://new-shop.example/product/nescafe-gold';
+
+  IF offers_count <> 1 THEN
+    RAISE EXCEPTION 'verified identity must appear in global product offers';
+  END IF;
+END;
+$test$;
+
+-- Changing the GTIN invalidates old proof and removes the trusted global link.
+UPDATE public.product_extractions
+SET ean='7791293051017'
+WHERE url='https://new-shop.example/product/nescafe-gold';
+
+DO $test$
+DECLARE
+  checksum_valid boolean;
+  identity_verified boolean;
+  global_id uuid;
+  status_value text;
+  offers_count integer;
+BEGIN
+  SELECT ean_verified,ean_identity_verified,global_product_id,identity_status
+  INTO checksum_valid,identity_verified,global_id,status_value
+  FROM public.product_extractions
+  WHERE url='https://new-shop.example/product/nescafe-gold';
+
+  IF checksum_valid IS DISTINCT FROM true OR identity_verified IS DISTINCT FROM false
+     OR global_id IS NOT NULL OR status_value='gtin_confirmed' THEN
+    RAISE EXCEPTION 'changing the GTIN must revoke its prior identity proof and global link';
+  END IF;
+
+  SELECT count(*) INTO offers_count
+  FROM public.global_product_offers
+  WHERE url='https://new-shop.example/product/nescafe-gold';
+
+  IF offers_count <> 0 THEN
+    RAISE EXCEPTION 'changed, unverified GTIN must not remain in trusted offers';
+  END IF;
+END;
+$test$;
+
+DO $test$
+BEGIN
+  IF has_function_privilege('anon',
+       'public.verify_product_gtin_identity(text,text,jsonb)','EXECUTE')
+     OR has_function_privilege('authenticated',
+       'public.verify_product_gtin_identity(text,text,jsonb)','EXECUTE') THEN
+    RAISE EXCEPTION 'client roles must not execute GTIN identity verification';
+  END IF;
+  IF NOT has_function_privilege('service_role',
+       'public.verify_product_gtin_identity(text,text,jsonb)','EXECUTE') THEN
+    RAISE EXCEPTION 'service_role must be able to execute GTIN identity verification';
+  END IF;
+END;
+$test$;
+
+SELECT 'checksum-only and independently verified GTIN identity regressions passed' AS result;
