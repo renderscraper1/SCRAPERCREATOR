@@ -24,6 +24,11 @@ function positiveInt(value: unknown, fallback: number): number {
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
+function positiveBudget(value: unknown, fallback: number): number {
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
 function getObjectValue(object: Record<string, unknown>, keys: string[]): unknown {
   for (const key of keys) {
     const value = object[key];
@@ -81,8 +86,8 @@ export function parseGeminiCredentials(
       rpmLimit: positiveInt(getObjectValue(item, ["rpm_limit", "rpmLimit"]), 0),
       tpmLimit: positiveInt(getObjectValue(item, ["tpm_limit", "tpmLimit"]), 0),
       rpdLimit: positiveInt(getObjectValue(item, ["rpd_limit", "rpdLimit"]), 0),
-      dailyInputTokenBudget: positiveInt(getObjectValue(item, ["daily_input_token_budget", "dailyInputTokenBudget"]), defaultInputBudget),
-      dailyOutputTokenBudget: positiveInt(getObjectValue(item, ["daily_output_token_budget", "dailyOutputTokenBudget"]), defaultOutputBudget),
+      dailyInputTokenBudget: positiveBudget(getObjectValue(item, ["daily_input_token_budget", "dailyInputTokenBudget"]), defaultInputBudget),
+      dailyOutputTokenBudget: positiveBudget(getObjectValue(item, ["daily_output_token_budget", "dailyOutputTokenBudget"]), defaultOutputBudget),
     });
     seenIds.add(id);
   }
@@ -184,7 +189,7 @@ export function classifyGeminiFailure(
   if (status === 429) {
     let retryAt: Date;
     let cooldownSeconds: number;
-    if (/requests per day|requests_per_day|rpd|daily quota|per-day quota/.test(lower)) {
+    if (/requests?[_\\s-]*per[_\\s-]*day|requestsperday|rpd|tokens?[_\\s-]*per[_\\s-]*day|tokensperday|tpd|daily quota/.test(lower)) {
       retryAt = nextPacificMidnight(now);
       cooldownSeconds = Math.max(1, Math.ceil((retryAt.getTime() - now.getTime()) / 1_000));
     } else if (/spend.?based|spend.*limit|limit.*spend|billing tier cap|monthly spend cap/.test(lower)) {
