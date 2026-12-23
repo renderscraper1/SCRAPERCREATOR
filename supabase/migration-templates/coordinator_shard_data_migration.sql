@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS public.shard_data_migration_runs (
     CHECK (status IN ('prepared','copying','completed','failed','cancelled')),
   source_project_ref text NOT NULL,
   assignment_seed integer NOT NULL,
-  source_snapshot_started_at timestamptz NOT NULL DEFAULT now(),
+  copy_started_at timestamptz NOT NULL DEFAULT now(),
+  reconciliation_required boolean NOT NULL DEFAULT true,
   source_domain_count integer NOT NULL DEFAULT 0,
   unknown_queue_rows bigint NOT NULL DEFAULT 0,
   lease_token uuid,
@@ -157,6 +158,9 @@ BEGIN
   IF p_seed IS NULL OR p_seed < 1 OR p_seed > 2147483647 THEN
     RAISE EXCEPTION 'invalid_assignment_seed';
   END IF;
+  IF EXISTS (SELECT 1 FROM public.shard_data_migration_runs WHERE status='copying') THEN
+    RAISE EXCEPTION 'another_shard_data_migration_is_already_copying';
+  END IF;
   IF (SELECT count(*) FROM public.shard_data_migration_targets WHERE enabled) <> 4
      OR (SELECT count(DISTINCT bucket_index) FROM public.shard_data_migration_targets WHERE enabled) <> 4 THEN
     RAISE EXCEPTION 'exactly_four_enabled_worker_targets_with_unique_buckets_required';
@@ -169,8 +173,8 @@ BEGIN
   END IF;
 
   INSERT INTO public.shard_data_migration_runs(
-    status,source_project_ref,assignment_seed,source_snapshot_started_at
-  ) VALUES ('prepared','dqbutacrhqqdlvcaheuh',p_seed,now())
+    status,source_project_ref,assignment_seed,copy_started_at,reconciliation_required
+  ) VALUES ('prepared','dqbutacrhqqdlvcaheuh',p_seed,now(),true)
   RETURNING run_id INTO v_run_id;
 
   WITH raw_domains AS (
@@ -261,8 +265,13 @@ BEGIN
          sum(active_extraction_jobs) AS active_extraction_jobs,
          sum(active_category_pages) AS active_category_pages
   INTO v_bad_bucket
-  FROM public.shard_data_migration_domain_assignments
-  WHERE run_id=v_run_id
+  FROM (
+    SELECT DISTINCT ON (run_id,canonical_domain)
+      run_id,bucket_index,canonical_domain,active_extraction_jobs,active_category_pages
+    FROM public.shard_data_migration_domain_assignments
+    WHERE run_id=v_run_id
+    ORDER BY run_id,canonical_domain,source_domain
+  ) unique_domains
   GROUP BY bucket_index
   HAVING sum(active_extraction_jobs) > 3500
       OR sum(active_category_pages) > 10000
