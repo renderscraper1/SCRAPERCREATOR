@@ -213,10 +213,28 @@ jobs:
           fi
           cp supabase/migration-templates/scraper_cluster_inbox_source_shard_index.sql "$migration_file"
           echo "Generated shard inbox foreign-key index migration through the Supabase CLI: $migration_file"
+      - name: Generate the GTIN identity proof gate migration with the Supabase CLI
+        shell: bash
+        run: |
+          migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_gtin_identity_proof_gate.sql' -print -quit)"
+          if [[ -z "$migration_file" ]]; then
+            supabase migration new gtin_identity_proof_gate
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_gtin_identity_proof_gate.sql' -print -quit)"
+          fi
+          if [[ -z "$migration_file" ]]; then
+            echo "Supabase CLI did not create the expected GTIN identity proof migration" >&2
+            exit 1
+          fi
+          cp supabase/migration-templates/gtin_identity_proof_gate.sql "$migration_file"
+          echo "Generated GTIN identity proof migration through the Supabase CLI: $migration_file"
       - name: Install PostgreSQL client
         run: |
           sudo apt-get update
           sudo apt-get install --yes postgresql-client
+      - name: Test product-to-GTIN identity proof gate on isolated PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
+        run: bash scripts/test-gtin-identity-verification.sh
       - name: Test distributed shard control plane on isolated PostgreSQL
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
