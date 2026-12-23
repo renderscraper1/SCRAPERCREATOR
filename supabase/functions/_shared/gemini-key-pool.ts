@@ -147,7 +147,10 @@ export function rotateGeminiCredentials(
   nowMs = Date.now(),
 ): GeminiCredentialConfig[] {
   if (credentials.length < 2) return [...credentials];
-  const offset = Math.abs(Math.floor(nowMs / 1_000)) % credentials.length;
+  // The enrichment scheduler runs on minute boundaries. A seconds-based
+  // offset would repeat the same credential every run when 60 is divisible
+  // by the pool size (e.g. five configured projects).
+  const offset = Math.abs(Math.floor(nowMs / 60_000)) % credentials.length;
   return [...credentials.slice(offset), ...credentials.slice(0, offset)];
 }
 
