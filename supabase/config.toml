@@ -1,2 +1,5 @@
 [functions.universal-product-extractor]
 verify_jwt = false
+
+[functions.scraper-cluster-coordinator]
+verify_jwt = false

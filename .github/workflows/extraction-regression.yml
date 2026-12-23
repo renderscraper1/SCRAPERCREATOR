@@ -5,6 +5,7 @@ on:
     paths:
       - "supabase/functions/universal-product-extractor/**"
       - "supabase/functions/site-catalog-discovery/**"
+      - "supabase/functions/scraper-cluster-coordinator/**"
       - "supabase/functions/_shared/**"
       - "supabase/migrations/**"
       - "supabase/migration-templates/**"
@@ -20,6 +21,7 @@ on:
       - "supabase/migrations/**"
       - "supabase/functions/universal-product-extractor/**"
       - "supabase/functions/site-catalog-discovery/**"
+      - "supabase/functions/scraper-cluster-coordinator/**"
       - "supabase/functions/_shared/**"
       - "scripts/**"
       - "tests/**"
@@ -63,6 +65,8 @@ jobs:
           deno check supabase/functions/universal-product-extractor/index.ts
           deno check supabase/functions/site-catalog-discovery/index.ts
           deno check supabase/functions/_shared/strategy-learning.ts
+          deno check supabase/functions/_shared/cluster-routing.ts
+          deno check supabase/functions/scraper-cluster-coordinator/index.ts
       - run: npm install --ignore-scripts --no-package-lock --no-audit --no-fund
       - run: npx playwright install --with-deps chromium
       - run: npm test
@@ -181,10 +185,28 @@ jobs:
           fi
           cp supabase/migration-templates/gemini_multi_project_key_pool.sql "$migration_file"
           echo "Generated Gemini multi-project key-pool migration through Supabase CLI: $migration_file"
+      - name: Generate the distributed shard control-plane migration with the Supabase CLI
+        shell: bash
+        run: |
+          migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_distributed_shard_control_plane.sql' -print -quit)"
+          if [[ -z "$migration_file" ]]; then
+            supabase migration new distributed_shard_control_plane
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_distributed_shard_control_plane.sql' -print -quit)"
+          fi
+          if [[ -z "$migration_file" ]]; then
+            echo "Supabase CLI did not create the expected distributed shard control-plane migration" >&2
+            exit 1
+          fi
+          cp supabase/migration-templates/distributed_shard_control_plane.sql "$migration_file"
+          echo "Generated distributed shard control-plane migration through the Supabase CLI: $migration_file"
       - name: Install PostgreSQL client
         run: |
           sudo apt-get update
           sudo apt-get install --yes postgresql-client
+      - name: Test distributed shard control plane on isolated PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
+        run: bash scripts/test-distributed-shard-control-plane.sh
       - name: Test Gemini multi-project quota pool on isolated PostgreSQL
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
