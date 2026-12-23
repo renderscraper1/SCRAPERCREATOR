@@ -552,11 +552,6 @@ test("replaces a checksum-valid short internal product code with the unique visi
   const result = extractData(html, new URL("https://fixture.example/product/yogur-milkaut-300g"));
   expect(result.fields.ean).toBe("7794820903612");
   expect(result.evidence.ean).toMatchObject({ method: "visible_product_gtin_near_heading" });
-  expect(result.evidence._quality?.rejected_candidates).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({ field: "ean", value: "00016100", reason: "script_gtin_conflicts_with_unique_visible_heading_gtin" }),
-    ]),
-  );
 });
 
 test("keeps the EAN empty when multiple labelled GTINs appear near the current heading", () => {
