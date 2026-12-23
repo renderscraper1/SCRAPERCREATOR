@@ -980,6 +980,23 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
     }
   }
 
+  // A unique visible GTIN beside the current H1 outranks a generic script
+  // variable. Multiple distinct nearby GTINs are ambiguous: do not guess.
+  const nearbyVisibleGtin = findUniqueVisibleProductGtinAfterHeading(html);
+  const nearbyVisibleGtinAmbiguous = nearbyVisibleGtin.candidateCount > 1;
+  if (nearbyVisibleGtin.value &&
+      (!fields.ean || evidence.ean?.method === "script_variable")) {
+    if (fields.ean && fields.ean !== nearbyVisibleGtin.value) {
+      rejectQuality("ean", fields.ean, "script_gtin_conflicts_with_unique_visible_heading_gtin");
+    }
+    fields.ean = nearbyVisibleGtin.value;
+    evidence.ean = { method: "visible_product_gtin_near_heading", confidence: 0.88 };
+  } else if (nearbyVisibleGtinAmbiguous && evidence.ean?.method === "script_variable") {
+    rejectQuality("ean", fields.ean, "multiple_visible_gtins_near_product_heading");
+    fields.ean = "";
+    delete evidence.ean;
+  }
+
   if (!fields.ean) {
     const productHeadingForIsbn = html.search(/<h1\b/i);
     const isbnHtmlWindow = productHeadingForIsbn >= 0
@@ -996,9 +1013,10 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
     } else {
       // Visible identifiers must come from the bounded product region around
       // the current H1, never from recommendations, footer text or the whole page.
-      const labelled = /(?:EAN(?:[-\s]?(?:8|12|13|14))?|GTIN(?:[-\s]?(?:8|12|13|14))?|c[oó]digo\s+de\s+barras|barcode)\D{0,45}(\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/i.exec(
-        productHeadingForIsbn >= 0 ? decodeEntities(visibleIsbnRegion) : ""
-      );
+      const labelled = nearbyVisibleGtinAmbiguous ? null :
+        /(?:EAN(?:[-\s]?(?:8|12|13|14))?|GTIN(?:[-\s]?(?:8|12|13|14))?|c[oó]digo\s+de\s+barras|barcode)\D{0,45}(\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/i.exec(
+          productHeadingForIsbn >= 0 ? decodeEntities(visibleIsbnRegion) : ""
+        );
       const ean = validGtin(labelled?.[1]);
       if (ean) {
         fields.ean = ean;
@@ -1140,25 +1158,6 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
 
   const productRegionText = productRegion ? visibleText(productRegion, 20_000) : "";
 
-  // Some stores place a plain GTIN directly below the product name without an
-  // EAN label or structured metadata. Only trust one unique valid GTIN in this
-  // short product-heading window; multiple values are ambiguous.
-  const nearbyVisibleGtin = findUniqueVisibleProductGtinAfterHeading(html);
-  if (nearbyVisibleGtin.value &&
-      (!fields.ean || evidence.ean?.method === "script_variable")) {
-    if (fields.ean && fields.ean !== nearbyVisibleGtin.value) {
-      rejectQuality("ean", fields.ean, "script_gtin_conflicts_with_unique_visible_heading_gtin");
-    }
-    fields.ean = nearbyVisibleGtin.value;
-    evidence.ean = { method: "visible_product_gtin_near_heading", confidence: 0.88 };
-  } else if (!nearbyVisibleGtin.value && nearbyVisibleGtin.candidateCount > 1 &&
-      evidence.ean?.method === "script_variable") {
-    // Multiple nearby valid identifiers may represent variants/SKUs. Do not
-    // allow a weak script winner to bypass visible ambiguity.
-    rejectQuality("ean", fields.ean, "multiple_visible_gtins_near_product_heading");
-    fields.ean = "";
-    delete evidence.ean;
-  }
   // WooCommerce product metadata can sit beyond the initial HTML window around H1.
   // Search a bounded product-only continuation for labelled brand links.
   const productMetadataWindow = productHeadingIndex >= 0
@@ -1171,7 +1170,7 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
   // WooCommerce and other storefronts may expose these only in visible product metadata.
   // A SKU is accepted as a GTIN only when its GS1 check digit is valid.
   if (productRegionText) {
-    if (!fields.ean) {
+    if (!fields.ean && !nearbyVisibleGtinAmbiguous) {
       const skuOrBarcode = /(?:^|\s)(?:EAN(?:[-\s]?(?:8|12|13|14))?|GTIN(?:[-\s]?(?:8|12|13|14))?|SKU|c[oó]digo(?:\s+de\s+barras?)?)\s*[:#]\s*(\d{8}|\d{12}|\d{13}|\d{14})(?!\d)/i.exec(productRegionText);
       const verifiedSkuGtin = validGtin(skuOrBarcode?.[1]);
       if (verifiedSkuGtin) {
