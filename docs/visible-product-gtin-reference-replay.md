@@ -39,3 +39,16 @@ This is a seven-positive, manually reviewed, bounded sample. The snippets are co
 GTIN checksum validity proves only structural validity, not that a code belongs to the product on the page. The reference corpus itself has some uncertain product-name labels, so future quality reports must separate trusted identity labels from uncertain rows.
 
 Production remains on extractor v48 and discovery v29 until a separately approved canary and rollback plan are completed.
+
+
+## Rollout safety: shadow capture is the default
+
+The parser now exposes `selectVisibleHeadingGtin`, which is **false by default**. The extractor worker reads the optional Edge Function environment flag `EXTRACTOR_SELECT_VISIBLE_HEADING_GTIN`; only the exact string `true` enables selection.
+
+With the flag unset (the production-safe default):
+- the visible heading GTIN is still collected independently as `ean:visible_product_gtin_near_heading` in sampled `_strategy_trials`;
+- the current legacy EAN winner is preserved;
+- the method does not replace a script/embedded candidate and does not clear an ambiguous legacy value;
+- the existing deterministic 25% evidence sampling and `selection_changed=false` marker remain unchanged.
+
+The opt-in exists only for a separately reviewed canary. Enabling the flag globally would change extraction selection on all requests handled by that Edge Function, so it must not be enabled merely because unit tests or a small reference sample passed. Require broad labelled precision/recall, unseen-domain holdout and a rollback plan first.

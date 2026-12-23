@@ -509,7 +509,7 @@ test("extracts a unique unlabelled GTIN directly below the current product headi
     <p>$ 11.252,24</p>
     <section>Descripción del producto</section>
   </body></html>`;
-  const result = extractData(html, new URL("https://fixture.example/product/shampoo-dove-bond-400ml"));
+  const result = extractData(html, new URL("https://fixture.example/product/shampoo-dove-bond-400ml"), { selectVisibleHeadingGtin: true });
   expect(result.fields.ean).toBe("7791293051017");
   expect(result.evidence.ean).toMatchObject({
     method: "visible_product_gtin_near_heading",
@@ -528,7 +528,7 @@ test("prefers a unique visible GTIN below the heading over a conflicting script 
       };
     </script>
   </body></html>`;
-  const result = extractData(html, new URL("https://fixture.example/product/yogur-milkaut-300g"));
+  const result = extractData(html, new URL("https://fixture.example/product/yogur-milkaut-300g"), { selectVisibleHeadingGtin: true });
   expect(result.fields.ean).toBe("7794820903612");
   expect(result.evidence.ean).toMatchObject({ method: "visible_product_gtin_near_heading" });
   expect(result.evidence._quality?.rejected_candidates).toEqual(
@@ -549,7 +549,7 @@ test("replaces a checksum-valid short internal product code with the unique visi
       };
     </script>
   </body></html>`;
-  const result = extractData(html, new URL("https://fixture.example/product/yogur-milkaut-300g"));
+  const result = extractData(html, new URL("https://fixture.example/product/yogur-milkaut-300g"), { selectVisibleHeadingGtin: true });
   expect(result.fields.ean).toBe("7794820903612");
   expect(result.evidence.ean).toMatchObject({ method: "visible_product_gtin_near_heading" });
 });
@@ -581,7 +581,7 @@ test("clears a generic embedded Product GTIN when multiple visible variants are 
         "name":"Shampoo Sedal Ceramidas 340 ml", "gtin13":"7791293030777" }
     </script>
   </body></html>`;
-  const result = extractData(html, new URL("https://fixture.example/product/shampoo-sedal-340ml"));
+  const result = extractData(html, new URL("https://fixture.example/product/shampoo-sedal-340ml"), { selectVisibleHeadingGtin: true });
   expect(result.fields.ean).toBe("");
   expect(result.evidence.ean).toBeUndefined();
   expect(result.evidence._quality?.rejected_candidates).toEqual(
@@ -616,12 +616,50 @@ test("does not scan related-product GTINs beyond the short current-heading windo
 });
 
 
+test("records heading-adjacent GTIN as an unselected shadow candidate by default", () => {
+  const html = `<!doctype html><html><body>
+    <h1>Yogur Cremoso Natural sin Lactosa Milkaut 300 gr</h1>
+    <p>7794820903612</p>
+    <script id="product-config">
+      window.product = {
+        name: "Yogur Cremoso Natural sin Lactosa Milkaut 300 gr",
+        variants: [{ sku: "MILKAUT-300", ean: "7791293030777" }]
+      };
+    </script>
+  </body></html>`;
+  const result = extractData(
+    html,
+    new URL("https://fixture.example/product/shadow-visible-gtin-0"),
+  );
+  expect(result.fields.ean).toBe("7791293030777");
+  expect(result.evidence._strategy_shadow).toMatchObject({
+    sampled: true,
+    selection_changed: false,
+  });
+  expect(result.evidence._strategy_trials.selection_changed).toBe(false);
+  expect(result.evidence._strategy_trials.trials).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        strategy_id: "ean:visible_product_gtin_near_heading",
+        selected: false,
+        candidate_values: expect.arrayContaining([
+          expect.objectContaining({
+            value: "7794820903612",
+            valid: true,
+            selected: false,
+          }),
+        ]),
+      }),
+    ]),
+  );
+});
+
 test("extracts a unique unlabelled GTIN immediately before the current product heading", () => {
   const html = `<!doctype html><html><body>
     <section><p>7790580141516</p><h1>Jugo en Polvo Anana Arcor 15 gr</h1></section>
     <p>$ 399,00</p>
   </body></html>`;
-  const result = extractData(html, new URL("https://fixture.example/product/jugo-arcor-anana-15g"));
+  const result = extractData(html, new URL("https://fixture.example/product/jugo-arcor-anana-15g"), { selectVisibleHeadingGtin: true });
   expect(result.fields.ean).toBe("7790580141516");
   expect(result.evidence.ean).toMatchObject({ method: "visible_product_gtin_near_heading" });
 });
@@ -685,7 +723,7 @@ test("replays seven bounded live product HTML snippets and matches their verifie
 
   expect(samples).toHaveLength(7);
   for (const sample of samples) {
-    const result = extractData(sample.html, new URL(sample.url));
+    const result = extractData(sample.html, new URL(sample.url), { selectVisibleHeadingGtin: true });
     expect(result.fields.ean, sample.label).toBe(sample.expectedGtin);
     expect(result.evidence.ean?.method, sample.label).toBe("visible_product_gtin_near_heading");
   }

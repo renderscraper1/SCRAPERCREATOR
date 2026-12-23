@@ -738,7 +738,9 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
   const finalUrl = fetched.finalUrl;
   const host = finalUrl.hostname.toLowerCase().replace(/^www\./, "");
   const profile = await loadSiteProfile(host);
-  const extracted = extractData(fetched.html, finalUrl);
+  const selectVisibleHeadingGtin =
+    env("EXTRACTOR_SELECT_VISIBLE_HEADING_GTIN").toLowerCase() === "true";
+  const extracted = extractData(fetched.html, finalUrl, { selectVisibleHeadingGtin });
   const fields = extracted.fields;
   const platform = detectPlatform(fetched.html, new Headers(), profile?.platform);
   const evidence = extracted.evidence;
