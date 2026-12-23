@@ -170,6 +170,48 @@ function findUniqueVisibleProductGtinAfterHeading(
   return { value: candidate.value, candidateCount: 1 };
 }
 
+/**
+ * Collect explicit GTIN labels from the current product detail only.
+ * Stop before related/recommended products; never let a nearby card donate
+ * its barcode to the current product.
+ */
+function findLabelledProductGtinsInCurrentDetail(
+  html: string,
+  windowChars = 35_000,
+): { candidates: Array<{value:string;method:string;label:string}>; candidateCount:number; detailText:string } {
+  const heading = /<h1\b[^>]*>[\s\S]*?<\/h1\s*>/i.exec(html);
+  if (!heading || heading.index == null) return { candidates: [], candidateCount: 0, detailText: "" };
+
+  const start = heading.index + heading[0].length;
+  const detailText = visibleText(html.slice(start, start + windowChars), 20_000);
+  const relatedBoundary = /(?:productos?\s+relacionados|productos?\s+similares|productos?\s+recomendados|productos?\s+que\s+te\s+pueden\s+interesar|tamb[ié]n\s+te\s+puede\s+interesar|related\s+products?|related\s+items?|you\s+may\s+also\s+like|customers?\s+also\s+bought|frequently\s+bought\s+together|recently\s+viewed|vistos\s+recientemente)/i.exec(detailText);
+  const productText = relatedBoundary?.index == null ? detailText : detailText.slice(0, relatedBoundary.index);
+  const labelPattern = /\b(EAN(?:[-\s]?(?:8|12|13|14))?|GTIN(?:[-\s]?(?:8|12|13|14))?|SKU|barcode|c[oó]digo\s+de\s+barras?)\s*[:#]?\s*(\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/gi;
+  const unique = new Map<string,{value:string;method:string;label:string;priority:number}>();
+  let match: RegExpExecArray | null;
+  while ((match = labelPattern.exec(productText))) {
+    const label = match[1].toLowerCase();
+    const value = validGtin(match[2]);
+    if (!value) continue;
+
+    // Eight digits under a generic SKU label are commonly internal stock
+    // identifiers. Keep explicit EAN-8 / GTIN-8 and barcode fields supported.
+    const explicitEightDigit = /^(?:ean|gtin)[-\s]?8$/.test(label) || label === "barcode" || label.startsWith("código");
+    if (value.length === 8 && label === "sku" && !explicitEightDigit) continue;
+
+    const canonical = value.padStart(14, "0");
+    const isSku = label === "sku";
+    const method = isSku ? "visible_labelled_sku_gtin" : "visible_labelled_barcode";
+    const priority = isSku ? 1 : 2;
+    const previous = unique.get(canonical);
+    if (!previous || priority > previous.priority || value.length > previous.value.length) {
+      unique.set(canonical, {value,method,label,priority});
+    }
+  }
+  const candidates = [...unique.values()].map(({value,method,label})=>({value,method,label}));
+  return {candidates,candidateCount:candidates.length,detailText:productText};
+}
+
 /** Validate ISBN-10 / ISBN-13 and return its equivalent verified GTIN-13. */
 export function validIsbn(value: unknown): string {
   const isbn = String(value ?? "").toUpperCase().replace(/[\s-]/g, "");
@@ -1002,6 +1044,40 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
   // variable. Multiple distinct nearby GTINs are ambiguous: do not guess.
   const nearbyVisibleGtin = findUniqueVisibleProductGtinAfterHeading(html);
   const nearbyVisibleGtinAmbiguous = nearbyVisibleGtin.candidateCount > 1;
+  const labelledProductGtins = findLabelledProductGtinsInCurrentDetail(html);
+  const labelledProductGtinAmbiguous = labelledProductGtins.candidateCount > 1;
+  const replaceableEanSources = new Set([
+    "script_variable",
+    "json_ld_or_embedded_product",
+    "visible_product_gtin_near_heading",
+    "visible_labelled_barcode",
+    "visible_labelled_sku_gtin",
+  ]);
+  if (labelledProductGtinAmbiguous) {
+    qualityRejections.push({
+      field: "ean",
+      value: labelledProductGtins.candidateCount + " distinct labelled GTINs in current product detail",
+      method: "visible_labelled_product_gtin",
+      reason: "ambiguous_multiple_labelled_gtins_in_current_product_detail",
+    });
+  }
+  if (labelledProductGtins.candidateCount === 1 &&
+      (!fields.ean || replaceableEanSources.has(String(evidence.ean?.method || "")))) {
+    const candidate = labelledProductGtins.candidates[0];
+    if (fields.ean && fields.ean !== candidate.value) {
+      rejectQuality("ean", fields.ean, "generic_ean_conflicts_with_explicit_product_detail_identifier");
+    }
+    fields.ean = candidate.value;
+    evidence.ean = {
+      method: candidate.method,
+      confidence: candidate.method === "visible_labelled_sku_gtin" ? 0.90 : 0.92,
+    };
+  } else if (labelledProductGtinAmbiguous &&
+      replaceableEanSources.has(String(evidence.ean?.method || ""))) {
+    rejectQuality("ean", fields.ean, "ambiguous_multiple_labelled_gtins_in_current_product_detail");
+    fields.ean = "";
+    delete evidence.ean;
+  }
   if (nearbyVisibleGtinAmbiguous) {
     qualityRejections.push({
       field: "ean",
@@ -1010,7 +1086,6 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
       reason: "ambiguous_multiple_gtins_near_product_heading",
     });
   }
-  const replaceableEanSources = new Set(["script_variable", "json_ld_or_embedded_product"]);
   if (nearbyVisibleGtin.value &&
       (!fields.ean || replaceableEanSources.has(String(evidence.ean?.method || "")))) {
     if (fields.ean && fields.ean !== nearbyVisibleGtin.value) {
@@ -1041,7 +1116,7 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
     } else {
       // Visible identifiers must come from the bounded product region around
       // the current H1, never from recommendations, footer text or the whole page.
-      const labelled = nearbyVisibleGtinAmbiguous ? null :
+      const labelled = nearbyVisibleGtinAmbiguous || labelledProductGtinAmbiguous ? null :
         /(?:EAN(?:[-\s]?(?:8|12|13|14))?|GTIN(?:[-\s]?(?:8|12|13|14))?|c[oó]digo\s+de\s+barras|barcode)\D{0,45}(\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/i.exec(
           productHeadingForIsbn >= 0 ? decodeEntities(visibleIsbnRegion) : ""
         );
@@ -1198,14 +1273,6 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
   // WooCommerce and other storefronts may expose these only in visible product metadata.
   // A SKU is accepted as a GTIN only when its GS1 check digit is valid.
   if (productRegionText) {
-    if (!fields.ean && !nearbyVisibleGtinAmbiguous) {
-      const skuOrBarcode = /(?:^|\s)(?:EAN(?:[-\s]?(?:8|12|13|14))?|GTIN(?:[-\s]?(?:8|12|13|14))?|SKU|c[oó]digo(?:\s+de\s+barras?)?)\s*[:#]\s*(\d{8}|\d{12}|\d{13}|\d{14})(?!\d)/i.exec(productRegionText);
-      const verifiedSkuGtin = validGtin(skuOrBarcode?.[1]);
-      if (verifiedSkuGtin) {
-        fields.ean = verifiedSkuGtin;
-        evidence.ean = { method: "visible_labelled_sku_gtin", confidence: 0.90 };
-      }
-    }
     if (!fields.brand) {
       // Stop at the next labelled product attribute, including Shopify marketplace
       // metadata such as "Condición del ítem" and shipping-package dimensions.
@@ -1329,7 +1396,8 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
   const trialMethods: Record<string,string[]> = {
     ean: ["json_ld_or_embedded_product","json_ld_isbn","product_meta_identifier","microdata_gtin",
       "book_isbn_metadata","script_variable","script_or_attribute_isbn","visible_labelled_isbn",
-      "visible_labelled_barcode","visible_product_gtin_near_heading","product_url_gtin"],
+      "visible_labelled_barcode","visible_labelled_sku_gtin",
+      "visible_product_gtin_near_heading","product_url_gtin"],
     name: ["json_ld_or_embedded_product","microdata_name","open_graph_title","visible_h1"],
     brand: ["json_ld_or_embedded_product","json_ld_publisher","product_meta_or_microdata",
       "microdata_publisher","visible_labelled_brand","visible_labelled_publisher"],
@@ -1481,8 +1549,9 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
     shadowScriptIdentifier?.value);
   const shadowVisibleIsbn=/\bISBN(?:[-\s]?(?:10|13))?\s*[:#]?\s*([0-9Xx][0-9Xx\s-]{8,16}[0-9Xx])/i.exec(productMetadataText||productRegionText);
   addTrialCandidate("ean","visible_labelled_isbn",shadowVisibleIsbn?.[1]);
-  const shadowVisibleBarcode=/(?:EAN(?:[-\s]?(?:8|12|13|14))?|GTIN(?:[-\s]?(?:8|12|13|14))?|c[oó]digo\s+de\s+barras|barcode)\D{0,45}(\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/i.exec(productRegionText);
-  addTrialCandidate("ean","visible_labelled_barcode",shadowVisibleBarcode?.[1]);
+  for (const candidate of labelledProductGtins.candidates) {
+    addTrialCandidate("ean",candidate.method,candidate.value);
+  }
   // The heading-adjacent visible GTIN is evaluated independently even when
   // another parser source already filled the persisted field.
   addTrialCandidate("ean","visible_product_gtin_near_heading",nearbyVisibleGtin.value);
