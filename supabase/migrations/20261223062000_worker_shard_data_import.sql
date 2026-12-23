@@ -148,10 +148,10 @@ BEGIN
     RAISE EXCEPTION 'invalid_import_batch_metadata';
   END IF;
 
-  v_digest := encode(extensions.digest(convert_to(p_rows::text,'UTF8'),'sha256'),'hex');
-  IF v_digest <> p_payload_sha256 THEN
-    RAISE EXCEPTION 'import_payload_digest_mismatch';
-  END IF;
+  -- The import Edge Function verifies SHA-256 over the exact JSON transport bytes
+  -- before calling this service-role-only RPC. Do not hash jsonb::text here:
+  -- JSON serialization may normalize numeric scale between PostgreSQL and JS.
+  v_digest := p_payload_sha256;
 
   SELECT shard_id INTO v_current_shard
   FROM private.scraper_worker_runtime
