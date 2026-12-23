@@ -1018,7 +1018,8 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
     }
     fields.ean = nearbyVisibleGtin.value;
     evidence.ean = { method: "visible_product_gtin_near_heading", confidence: 0.88 };
-  } else if (nearbyVisibleGtinAmbiguous && evidence.ean?.method === "script_variable") {
+  } else if (nearbyVisibleGtinAmbiguous &&
+      replaceableEanSources.has(String(evidence.ean?.method || ""))) {
     rejectQuality("ean", fields.ean, "multiple_visible_gtins_near_product_heading");
     fields.ean = "";
     delete evidence.ean;
