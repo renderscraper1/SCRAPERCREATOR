@@ -92,13 +92,40 @@ export function parseGeminiCredentials(
     seenIds.add(id);
   }
 
-  // Backward compatibility: the existing single secret continues to work.
-  if (result.length === 0 && legacyApiKey.trim()) {
+  // Preserve the existing single-key deployment during migration to a pool.
+  // When a real project ID is supplied, append the legacy key unless its API
+  // key is already present in the new list. Never invent a quota project ID.
+  const normalizedLegacyKey = legacyApiKey.trim();
+  const normalizedLegacyProject = legacyProjectId.trim();
+  const legacyAlreadyConfigured = normalizedLegacyKey
+    ? result.some((credential) => credential.apiKey === normalizedLegacyKey)
+    : false;
+  if (normalizedLegacyKey && normalizedLegacyProject && !legacyAlreadyConfigured &&
+      !seenIds.has("gemini-legacy")) {
     result.push({
       id: "gemini-legacy",
       label: "Gemini legacy key",
-      projectId: legacyProjectId.trim() || "legacy-default-project",
-      apiKey: legacyApiKey.trim(),
+      projectId: normalizedLegacyProject,
+      apiKey: normalizedLegacyKey,
+      enabled: true,
+      rpmLimit: 0,
+      tpmLimit: 0,
+      rpdLimit: 0,
+      dailyInputTokenBudget: defaultInputBudget,
+      dailyOutputTokenBudget: defaultOutputBudget,
+    });
+    seenIds.add("gemini-legacy");
+  }
+
+  // Backward compatibility for deployments that have not yet provided a
+  // project ID. This placeholder is only used while the pool itself is empty;
+  // it must be replaced with GEMINI_PROJECT_ID for accurate project tracking.
+  if (result.length === 0 && normalizedLegacyKey) {
+    result.push({
+      id: "gemini-legacy",
+      label: "Gemini legacy key",
+      projectId: normalizedLegacyProject || "legacy-default-project",
+      apiKey: normalizedLegacyKey,
       enabled: true,
       rpmLimit: 0,
       tpmLimit: 0,
@@ -147,7 +174,10 @@ export function rotateGeminiCredentials(
   nowMs = Date.now(),
 ): GeminiCredentialConfig[] {
   if (credentials.length < 2) return [...credentials];
-  const offset = Math.abs(Math.floor(nowMs / 1_000)) % credentials.length;
+  // The enrichment scheduler runs on minute boundaries. A seconds-based
+  // offset would repeat the same credential every run when 60 is divisible
+  // by the pool size (e.g. five configured projects).
+  const offset = Math.abs(Math.floor(nowMs / 60_000)) % credentials.length;
   return [...credentials.slice(offset), ...credentials.slice(0, offset)];
 }
 
