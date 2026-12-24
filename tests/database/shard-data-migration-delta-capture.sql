@@ -141,6 +141,25 @@ BEGIN
   IF (SELECT delta_capture_enabled FROM public.shard_data_migration_runs WHERE run_id=v_run) IS DISTINCT FROM true THEN
     RAISE EXCEPTION 'delta capture must remain active during copying';
   END IF;
+
+  -- The supported prepare helper creates assignments and enables capture
+  -- before returning, without requiring a second operator/API call.
+  UPDATE public.shard_data_migration_runs
+  SET status='cancelled',delta_capture_enabled=false,lease_token=NULL,lease_until=NULL
+  WHERE run_id=v_run;
+
+  v_result := public.prepare_shard_data_migration_with_delta_capture(131);
+  IF v_result->'delta_capture'->>'enabled' IS DISTINCT FROM 'true' THEN
+    RAISE EXCEPTION 'atomic prepare helper did not enable delta capture: %',v_result;
+  END IF;
+  IF (SELECT count(*) FROM public.shard_data_migration_progress
+      WHERE run_id=(v_result->>'run_id')::uuid) <> 40 THEN
+    RAISE EXCEPTION 'atomic prepare helper must create 40 progress tasks';
+  END IF;
+  IF (SELECT delta_capture_enabled FROM public.shard_data_migration_runs
+      WHERE run_id=(v_result->>'run_id')::uuid) IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'atomic prepare helper returned before delta capture was active';
+  END IF;
 END;
 $delta_capture$;
 ROLLBACK;
