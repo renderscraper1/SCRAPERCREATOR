@@ -1066,19 +1066,35 @@ type WorkerResultOutboxConfig = {
   coordinator_token?: string | null;
 };
 
+function isCoordinatorProject(): boolean {
+  try {
+    const projectRef = new URL(env("SUPABASE_URL")).hostname.split(".")[0];
+    return projectRef === "dqbutacrhqqdlvcaheuh";
+  } catch {
+    return false;
+  }
+}
+
 async function loadWorkerResultOutboxConfig(): Promise<WorkerResultOutboxConfig | null> {
   const response = await dbFetch("rpc/get_scraper_cluster_result_publisher_config", {
     method: "POST",
     body: JSON.stringify({}),
   });
-  // The coordinator project and older worker versions do not have the
-  // worker-only RPC. They deliberately retain the legacy local queue path.
-  if (response.status === 404) return null;
+  // The central coordinator intentionally keeps its own direct extraction
+  // queue path. Worker projects, however, must have the outbox migration
+  // before this code can process anything; never silently fall back there.
+  if (response.status === 404) {
+    if (isCoordinatorProject()) return null;
+    throw new Error("worker_result_outbox_schema_not_installed");
+  }
   if (!response.ok) throw new Error("worker_result_outbox_config_failed_" + response.status);
   const value = await response.json() as WorkerResultOutboxConfig;
-  // If the worker runtime is not provisioned, keep the outbox path fail-closed
-  // rather than silently falling back to a local-only queue completion.
-  return value && typeof value === "object" ? value : null;
+  // A missing runtime identity is not a reason to fall back to non-durable
+  // worker queue completion.
+  if (!value || typeof value !== "object" || value.available !== true) {
+    throw new Error("worker_result_outbox_runtime_unavailable");
+  }
+  return value;
 }
 
 async function recordWorkerExtractionResult(
