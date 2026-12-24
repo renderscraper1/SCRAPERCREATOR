@@ -1,4 +1,5 @@
 import { isShardHeartbeatFresh, normalizeDomain, normalizeFunctionPath, selectRendezvousShard } from "../_shared/cluster-routing.ts";
+import { isClusterDomainEnabled } from "../_shared/cluster-gates.ts";
 
 type Dict = Record<string, unknown>;
 type ShardRow = {
@@ -115,15 +116,6 @@ async function getConfig(): Promise<Dict> {
   if (!rows.length) throw new Error("cluster_config_missing_apply_migration_first");
   return rows[0];
 }
-function isDomainRoutedByConfig(config: Dict, domain: string): boolean {
-  if (config.distributed_enabled === true) return true;
-  if (config.canary_enabled !== true || !Array.isArray(config.canary_domains)) return false;
-  const normalized = normalizeDomain(domain);
-  return config.canary_domains.some((value) => {
-    try { return normalizeDomain(String(value)) === normalized; }
-    catch { return false; }
-  });
-}
 async function authenticateShard(req: Request): Promise<ShardRow> {
   const shardId = (req.headers.get("x-shard-id") || "").trim();
   const token = req.headers.get("x-shard-token") || "";
@@ -239,7 +231,7 @@ async function resolveRoute(req: Request, body: Dict): Promise<Response> {
   try { domain = normalizeDomain(String(body.domain || "")); } catch (error) {
     return json({ error: error instanceof Error ? error.message : "invalid_domain" }, 400);
   }
-  if (!isDomainRoutedByConfig(config, domain)) {
+  if (!isClusterDomainEnabled(config, domain)) {
     return json({ error: "distributed_mode_disabled_for_domain", domain }, 409);
   }
   const routePath = "scraper_cluster_domain_routes?domain=eq." + encodeURIComponent(domain) +
@@ -281,7 +273,7 @@ async function enqueueOutbox(req: Request, body: Dict): Promise<Response> {
   try { domain = normalizeDomain(String(body.domain || "")); } catch (error) {
     return json({ error: error instanceof Error ? error.message : "invalid_domain" }, 400);
   }
-  if (!isDomainRoutedByConfig(config, domain)) {
+  if (!isClusterDomainEnabled(config, domain)) {
     return json({ error: "distributed_mode_disabled_for_domain", domain }, 409);
   }
   if (!idempotencyKey || idempotencyKey.length > 240) return json({ error: "invalid_idempotency_key" }, 400);
@@ -376,7 +368,7 @@ async function receiveInbox(shard: ShardRow, body: Dict): Promise<Response> {
   const routes = await readRows<{ shard_id: string; status: string }>(
     "scraper_cluster_domain_routes?domain=eq." + encodeURIComponent(domain) + "&select=shard_id,status&limit=1",
   );
-  if (!isDomainRoutedByConfig(config, domain) ||
+  if (!isClusterDomainEnabled(config, domain) ||
       !routes.length || routes[0].shard_id !== shard.shard_id || routes[0].status !== "active") {
     return json({ error: "shard_does_not_own_domain" }, 409);
   }
