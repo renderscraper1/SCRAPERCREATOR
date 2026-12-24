@@ -13,7 +13,6 @@ DECLARE
   v_run jsonb;
   v_progress jsonb;
   v_targets jsonb;
-  v_delta jsonb;
 BEGIN
   SELECT jsonb_build_object(
     'run_id', r.run_id,
@@ -70,18 +69,13 @@ BEGIN
   FROM public.shard_data_migration_targets t
   WHERE t.enabled = true;
 
-  -- All four counters are calculated in one pass. In particular, avoid
-  -- separate PostgREST count=exact requests for total and pending events.
-  SELECT jsonb_build_object(
-    'events_total', count(*)::bigint,
-    'events_pending', count(*) FILTER (WHERE d.processed_at IS NULL)::bigint,
-    'events_unassigned', count(*) FILTER (
-      WHERE d.processed_at IS NULL AND d.shard_id IS NULL
-    )::bigint
-  )
-  INTO v_delta
-  FROM public.shard_data_migration_deltas d
-  WHERE d.run_id = p_run_id;
+  -- Do not scan the growing delta ledger from the status endpoint.
+  -- On the constrained coordinator, even exact count-only scans can exceed
+  -- PostgREST's request budget. Null metrics mean unknown, never zero.
+  v_delta := jsonb_build_object(
+    'available', false,
+    'reason', 'delta_counts_omitted_to_keep_status_read_bounded_under_database_load'
+  );
 
   RETURN jsonb_build_object(
     'run', v_run,
