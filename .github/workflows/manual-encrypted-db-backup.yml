@@ -48,6 +48,10 @@ jobs:
             echo "::error::SUPABASE_DB_URL must be a PostgreSQL Session Pooler connection URI."
             exit 1
           fi
+          if [[ "$SUPABASE_DB_URL" != *".pooler.supabase.com"* ]]; then
+            echo "::error::Use the Session Pooler URI from the Supabase Connect panel; direct database hostnames are IPv6-only on this runner."
+            exit 1
+          fi
           if [[ -z "$BACKUP_ENCRYPTION_PASSPHRASE" || ${#BACKUP_ENCRYPTION_PASSPHRASE} -lt 32 ]]; then
             echo "::error::BACKUP_ENCRYPTION_PASSPHRASE must contain at least 32 characters."
             exit 1
@@ -90,7 +94,12 @@ jobs:
           )
           for table in "${required_tables[@]}"; do
             grep -Fq "CREATE TABLE $table " "$tmpdir/schema.sql" || { echo "::error::Missing required table schema: $table"; exit 1; }
-            grep -Fq "COPY $table " "$tmpdir/data.sql" || { echo "::error::Missing required table data section: $table"; exit 1; }
+            awk -v marker="COPY $table " '
+              index($0, marker) == 1 { found = 1; in_copy = 1; next }
+              in_copy && $0 == "\\." { if (rows > 0) valid = 1; in_copy = 0; next }
+              in_copy { rows++ }
+              END { exit !(found && valid) }
+            ' "$tmpdir/data.sql" || { echo "::error::Missing or empty required table data section: $table"; exit 1; }
           done
           cat > "$tmpdir/manifest.txt" <<EOF
 format=supabase-cli-logical-backup
