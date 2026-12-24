@@ -1,0 +1,127 @@
+name: Manual encrypted Supabase backup
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_public_encrypted_artifact:
+        description: "Confirm that the encrypted artifact is publicly downloadable because this repository is public."
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scrapercreator-manual-db-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    if: ${{ inputs.confirm_public_encrypted_artifact == true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+      BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          persist-credentials: false
+
+      - name: Set up pinned Supabase CLI
+        uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13
+        with:
+          version: "3.8.0"
+
+      - name: Validate backup configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$SUPABASE_DB_URL" ]]; then
+            echo "::error::Missing repository secret SUPABASE_DB_URL."
+            exit 1
+          fi
+          if [[ "$SUPABASE_DB_URL" != postgresql://* && "$SUPABASE_DB_URL" != postgres://* ]]; then
+            echo "::error::SUPABASE_DB_URL must be a PostgreSQL Session Pooler connection URI."
+            exit 1
+          fi
+          if [[ -z "$BACKUP_ENCRYPTION_PASSPHRASE" || ${#BACKUP_ENCRYPTION_PASSPHRASE} -lt 32 ]]; then
+            echo "::error::BACKUP_ENCRYPTION_PASSPHRASE must contain at least 32 characters."
+            exit 1
+          fi
+          command -v gpg >/dev/null
+          supabase --version
+
+      - name: Dump, validate, encrypt, and verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          tmpdir="$(mktemp -d "$RUNNER_TEMP/scrapercreator-backup.XXXXXX")"
+          artifact_dir="$RUNNER_TEMP/scrapercreator-backup-artifact"
+          rm -rf "$artifact_dir"
+          mkdir -p "$artifact_dir"
+          trap 'rm -rf "$tmpdir"' EXIT
+          printf '%s' "$BACKUP_ENCRYPTION_PASSPHRASE" > "$tmpdir/passphrase"
+          chmod 600 "$tmpdir/passphrase"
+          supabase db dump --remote="$SUPABASE_DB_URL" -f "$tmpdir/roles.sql" --role-only
+          supabase db dump --remote="$SUPABASE_DB_URL" -f "$tmpdir/schema.sql"
+          supabase db dump --remote="$SUPABASE_DB_URL" -f "$tmpdir/data.sql" --data-only --use-copy -x "storage.buckets_vectors" -x "storage.vector_indexes"
+          for file in roles.sql schema.sql data.sql; do
+            test -s "$tmpdir/$file" || { echo "::error::Missing or empty dump file: $file"; exit 1; }
+          done
+          required_tables=(
+            "private.project_memory"
+            "private.project_work_log"
+            "public.site_profiles"
+            "public.site_catalog_profiles"
+            "public.site_categories"
+            "public.global_products"
+            "public.product_identity_candidates"
+            "public.product_extractions"
+            "public.product_extraction_runs"
+            "public.site_crawl_candidates"
+            "public.site_category_pages"
+            "public.product_extraction_queue"
+            "public.product_enrichment_queue"
+          )
+          for table in "${required_tables[@]}"; do
+            grep -Fq "CREATE TABLE $table " "$tmpdir/schema.sql" || { echo "::error::Missing required table schema: $table"; exit 1; }
+            grep -Fq "COPY $table " "$tmpdir/data.sql" || { echo "::error::Missing required table data section: $table"; exit 1; }
+          done
+          cat > "$tmpdir/manifest.txt" <<EOF
+format=supabase-cli-logical-backup
+project_ref=dqbutacrhqqdlvcaheuh
+created_at_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+cli_version=$(supabase --version)
+required_table_markers=verified
+encryption=GPG symmetric AES256
+EOF
+          (cd "$tmpdir" && sha256sum roles.sql schema.sql data.sql > SHA256SUMS)
+          backup_name="scrapercreator-db-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          tar -C "$tmpdir" -czf "$tmpdir/$backup_name.tar.gz" roles.sql schema.sql data.sql manifest.txt SHA256SUMS
+          encrypted_file="$artifact_dir/$backup_name.tar.gz.gpg"
+          gpg --batch --yes --pinentry-mode loopback --passphrase-file "$tmpdir/passphrase" --symmetric --cipher-algo AES256 --output "$encrypted_file" "$tmpdir/$backup_name.tar.gz"
+          gpg --batch --yes --pinentry-mode loopback --passphrase-file "$tmpdir/passphrase" --decrypt "$encrypted_file" > "$tmpdir/roundtrip.tar.gz"
+          tar -tzf "$tmpdir/roundtrip.tar.gz" >/dev/null
+          (cd "$artifact_dir" && sha256sum "$(basename "$encrypted_file")" > "$(basename "$encrypted_file").sha256")
+          test -s "$encrypted_file"
+          echo "Encrypted logical backup created and round-trip verified."
+          echo "Encrypted artifact size: $(du -h "$encrypted_file" | cut -f1)"
+
+      - name: Upload encrypted artifact only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: scrapercreator-encrypted-backup-${{ github.run_id }}
+          path: ${{ runner.temp }}/scrapercreator-backup-artifact/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Remove temporary encrypted files from runner
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/scrapercreator-backup-artifact"
