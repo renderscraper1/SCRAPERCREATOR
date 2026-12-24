@@ -68,17 +68,25 @@ BEGIN
     RAISE EXCEPTION 'enabled result publisher missing authenticated identity';
   END IF;
 
-  v_request_id := public.send_scraper_cluster_worker_heartbeat();
-  SELECT body->'capabilities' INTO v_runtime_capabilities
-  FROM net.requests WHERE request_id=v_request_id;
-  IF v_runtime_capabilities->>'autonomous_processing' IS DISTINCT FROM 'true' THEN
-    RAISE EXCEPTION 'worker did not advertise autonomous processing after both runtime gates opened';
-  END IF;
-
   SELECT jobid INTO v_job_id FROM cron.job WHERE jobname='scraper-cluster-worker-runtime';
   IF v_job_id IS NULL OR
      (SELECT active FROM cron.job WHERE jobid=v_job_id) IS DISTINCT FROM false THEN
     RAISE EXCEPTION 'worker runtime cron must be created inactive';
+  END IF;
+
+  v_request_id := public.send_scraper_cluster_worker_heartbeat();
+  SELECT body->'capabilities' INTO v_runtime_capabilities
+  FROM net.requests WHERE request_id=v_request_id;
+  IF v_runtime_capabilities->>'autonomous_processing' IS DISTINCT FROM 'false' THEN
+    RAISE EXCEPTION 'worker advertised autonomy while its consumer cron was still inactive';
+  END IF;
+
+  UPDATE cron.job SET active=true WHERE jobid=v_job_id;
+  v_request_id := public.send_scraper_cluster_worker_heartbeat();
+  SELECT body->'capabilities' INTO v_runtime_capabilities
+  FROM net.requests WHERE request_id=v_request_id;
+  IF v_runtime_capabilities->>'autonomous_processing' IS DISTINCT FROM 'true' THEN
+    RAISE EXCEPTION 'worker did not advertise autonomy after both feature flags and consumer cron were active';
   END IF;
 
   SELECT pg_get_functiondef('public.get_scraper_cluster_command_consumer_config()'::regprocedure)
