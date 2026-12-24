@@ -71,6 +71,7 @@ jobs:
           deno check supabase/functions/shard-data-import/index.ts
           deno check supabase/functions/shard-data-migration-controller/index.ts
           deno test supabase/functions/shard-data-migration-controller/deterministic-uuid.test.ts
+          deno test supabase/functions/_shared/cluster-gates.test.ts
       - run: npm install --ignore-scripts --no-package-lock --no-audit --no-fund
       - run: npx playwright install --with-deps chromium
       - run: npm test
@@ -376,6 +377,10 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
         run: bash scripts/test-worker-shard-bootstrap.sh
+      - name: Test worker cluster command consumer on isolated PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
+        run: bash scripts/test-worker-cluster-command-consumer.sh
       - name: Test worker shard data import on isolated PostgreSQL
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
