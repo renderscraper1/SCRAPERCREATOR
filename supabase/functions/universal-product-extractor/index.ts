@@ -1671,7 +1671,16 @@ Deno.serve(async (req: Request) => {
       }
       const consumed = await consumeCoordinatorProductCommands(Number(body.command_batch_size || 2));
       const processed = await processQueue(Number(body.batch_size || 2), 0, false);
-      return json({ enabled: true, consumed, processed });
+      const runtimeSuccess = await dbFetch("rpc/record_scraper_cluster_worker_runtime_success", {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      if (!runtimeSuccess.ok) {
+        throw new Error("worker_runtime_success_record_failed_" + runtimeSuccess.status);
+      }
+      const runtimeSuccessAt = await runtimeSuccess.json();
+      if (!runtimeSuccessAt) throw new Error("worker_runtime_success_timestamp_missing");
+      return json({ enabled: true, consumed, processed, runtime_success_at: runtimeSuccessAt });
     }
     if (action === "consume_cluster_commands") {
       if (actor !== "worker") return json({ error: "worker_only" }, 403);
