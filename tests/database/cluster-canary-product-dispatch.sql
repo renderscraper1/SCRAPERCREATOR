@@ -8,6 +8,7 @@ DECLARE
   v_dispatched integer;
   v_claimed integer;
   v_local_claimed integer;
+  v_local_outside integer;
 BEGIN
   UPDATE public.scraper_cluster_config
   SET distributed_enabled=false,
@@ -112,18 +113,16 @@ BEGIN
     RAISE EXCEPTION 'non-canary event escaped domain gate during outbox claim';
   END IF;
 
-  SELECT count(*) INTO v_local_claimed
-  FROM public.claim_product_extraction_jobs(5) q
-  WHERE public.product_extraction_queue_domain(q.url)='canary-store.example';
+  SELECT
+    count(*) FILTER (WHERE public.product_extraction_queue_domain(q.url)='canary-store.example'),
+    count(*) FILTER (WHERE public.product_extraction_queue_domain(q.url)='outside-store.example')
+  INTO v_local_claimed,v_local_outside
+  FROM public.claim_product_extraction_jobs(5) q;
   IF v_local_claimed <> 0 THEN
     RAISE EXCEPTION 'central local worker claimed a domain routed to a shard';
   END IF;
-  IF NOT EXISTS (
-    SELECT 1 FROM public.product_extraction_queue
-    WHERE public.product_extraction_queue_domain(url)='outside-store.example'
-      AND status='pending'
-  ) THEN
-    RAISE EXCEPTION 'non-canary work must remain available to central workers';
+  IF v_local_outside <> 1 THEN
+    RAISE EXCEPTION 'non-canary work should remain eligible to the central worker, claimed %',v_local_outside;
   END IF;
 
   UPDATE public.scraper_cluster_config
