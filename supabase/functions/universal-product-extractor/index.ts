@@ -265,7 +265,7 @@ function normalizeClusterDiscoverySource(value: unknown, expectedDomain: string)
   if (workerResultDomain(parsed.toString()) !== expectedDomain) {
     throw new Error("cluster_product_discovery_source_domain_mismatch");
   }
-  return parsed.toString();
+  return raw.slice(0, 2048);
 }
 
 function sameClusterCategoryContext(
