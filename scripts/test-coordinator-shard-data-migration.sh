@@ -67,3 +67,9 @@ psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
   -f "$ROOT_DIR/supabase/migrations/20261224015000_cluster_result_terminal_failures.sql"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
   -f "$ROOT_DIR/tests/database/cluster-result-inbox-materializer.sql"
+
+# Verify the bounded status-only snapshot RPC and its privilege boundary.
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+  -f "$ROOT_DIR/supabase/migrations/20261224020000_shard_data_migration_status_snapshot.sql"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+  -f "$ROOT_DIR/tests/database/shard-data-migration-status-snapshot.sql"
