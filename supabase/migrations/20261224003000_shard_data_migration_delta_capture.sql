@@ -649,6 +649,7 @@ DECLARE
   v_normalized_expr text;
   v_sql text;
   v_unassigned_rows bigint;
+  v_unknown_queue_rows bigint;
   v_table_name text;
   v_worker_count integer;
   v_worker_unique integer;
@@ -676,6 +677,19 @@ BEGIN
     WHERE run_id=p_run_id AND processed_at IS NULL
   ) THEN
     RETURN jsonb_build_object('verified',false,'reason','migration_delta_events_pending');
+  END IF;
+
+  SELECT count(*)::bigint
+  INTO v_unknown_queue_rows
+  FROM public.product_extraction_queue q
+  WHERE public.product_extraction_queue_domain(q.url) = 'unknown';
+
+  IF v_unknown_queue_rows IS DISTINCT FROM v_run.unknown_queue_rows THEN
+    RETURN jsonb_build_object(
+      'verified',false,'reason','unknown_queue_rows_changed',
+      'prepared_unknown_queue_rows',v_run.unknown_queue_rows,
+      'current_unknown_queue_rows',v_unknown_queue_rows
+    );
   END IF;
 
   IF jsonb_typeof(p_worker_manifests) IS DISTINCT FROM 'array' THEN
