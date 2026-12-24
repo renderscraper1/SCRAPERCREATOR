@@ -33,6 +33,91 @@ REVOKE ALL ON FUNCTION public.is_scraper_cluster_domain_enabled(text)
 GRANT EXECUTE ON FUNCTION public.is_scraper_cluster_domain_enabled(text)
   TO service_role;
 
+-- Canary mode is enforced inside the durable claim RPC as well as at
+-- enqueue/receive endpoints, so pre-existing outbox rows for other domains
+-- cannot leak into a restricted canary.
+CREATE OR REPLACE FUNCTION public.claim_scraper_cluster_outbox(
+  p_target_shard_id text,
+  p_limit integer DEFAULT 10,
+  p_lease_seconds integer DEFAULT 90
+)
+RETURNS SETOF public.scraper_cluster_outbox
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+SET lock_timeout TO '1500ms'
+SET statement_timeout TO '10s'
+AS $function$
+DECLARE
+  v_distributed boolean;
+  v_canary boolean;
+  v_domains text[];
+BEGIN
+  IF p_target_shard_id IS NULL OR length(p_target_shard_id) = 0 THEN
+    RAISE EXCEPTION 'target shard is required';
+  END IF;
+
+  SELECT distributed_enabled, canary_enabled, canary_domains
+  INTO v_distributed, v_canary, v_domains
+  FROM public.scraper_cluster_config
+  WHERE singleton;
+
+  IF coalesce(v_distributed,false) IS NOT TRUE
+     AND coalesce(v_canary,false) IS NOT TRUE THEN
+    RETURN;
+  END IF;
+
+  UPDATE public.scraper_cluster_outbox
+  SET status = CASE WHEN attempt_count >= max_attempts THEN 'dead' ELSE 'pending' END,
+      lease_token = NULL,
+      lease_until = NULL,
+      last_error = coalesce(last_error, 'delivery_lease_expired'),
+      updated_at = clock_timestamp()
+  WHERE target_shard_id = p_target_shard_id
+    AND status = 'leased'
+    AND lease_until < clock_timestamp()
+    AND (
+      v_distributed
+      OR domain = ANY(coalesce(v_domains,'{}'::text[]))
+    );
+
+  RETURN QUERY
+  WITH picked AS MATERIALIZED (
+    SELECT event_id
+    FROM public.scraper_cluster_outbox
+    WHERE target_shard_id = p_target_shard_id
+      AND status = 'pending'
+      AND available_at <= clock_timestamp()
+      AND attempt_count < max_attempts
+      AND (
+        v_distributed
+        OR domain = ANY(coalesce(v_domains,'{}'::text[]))
+      )
+    ORDER BY available_at, created_at, event_id
+    FOR UPDATE SKIP LOCKED
+    LIMIT greatest(1, least(coalesce(p_limit, 10), 50))
+  ),
+  claimed AS (
+    UPDATE public.scraper_cluster_outbox event
+    SET status = 'leased',
+        attempt_count = event.attempt_count + 1,
+        lease_token = gen_random_uuid(),
+        lease_until = clock_timestamp() +
+          make_interval(secs => greatest(15, least(coalesce(p_lease_seconds, 90), 900))),
+        updated_at = clock_timestamp()
+    FROM picked
+    WHERE event.event_id = picked.event_id
+    RETURNING event.*
+  )
+  SELECT claimed.* FROM claimed;
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.claim_scraper_cluster_outbox(text, integer, integer)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.claim_scraper_cluster_outbox(text, integer, integer)
+  TO service_role;
+
 -- Assign only domains that currently have central product work. Assignment is
 -- sticky after first creation; adding workers does not silently rebalance.
 CREATE OR REPLACE FUNCTION public.assign_scraper_cluster_product_routes(p_limit integer DEFAULT 100)
@@ -164,6 +249,7 @@ BEGIN
       q.url,
       q.category_id,
       q.attempts,
+      q.max_attempts,
       public.product_extraction_queue_domain(q.url) AS domain,
       r.shard_id,
       'product-extraction-command:' || q.id::text || ':' || (q.attempts + 1)::text AS command_key
@@ -197,20 +283,34 @@ BEGIN
         'task_id', c.id,
         'url', c.url,
         'starting_attempts', c.attempts,
-        'max_attempts', 5
+        'max_attempts', c.max_attempts
       )
     FROM candidates c
     ON CONFLICT (idempotency_key) DO NOTHING
     RETURNING idempotency_key
+  ),
+  persisted AS MATERIALIZED (
+    SELECT c.id
+    FROM candidates c
+    JOIN public.scraper_cluster_outbox o
+      ON o.idempotency_key = c.command_key
+     AND o.target_shard_id = c.shard_id
+     AND o.event_type = 'product.extract'
+     AND o.domain = c.domain
+     AND o.payload = jsonb_build_object(
+       'task_id', c.id,
+       'url', c.url,
+       'starting_attempts', c.attempts,
+       'max_attempts', c.max_attempts
+     )
   ),
   marked AS (
     UPDATE public.product_extraction_queue q
     SET status = 'processing',
         locked_at = now(),
         updated_at = now()
-    FROM candidates c
-    JOIN enqueued e ON e.idempotency_key = c.command_key
-    WHERE q.id = c.id
+    FROM persisted p
+    WHERE q.id = p.id
     RETURNING q.id
   )
   SELECT count(*)::integer INTO v_dispatched FROM marked;
