@@ -29,9 +29,9 @@ BEGIN
   INSERT INTO public.site_profiles(domain,platform,verified_urls,hints,ean_locations)
   VALUES ('source.example','fixture',1,'{}'::jsonb,'[]'::jsonb);
 
-  SELECT (prepared.value->>'run_id')::uuid
+  SELECT prepared.run_id
   INTO v_run_id
-  FROM jsonb_to_record(public.prepare_shard_data_migration(991)) AS prepared(value jsonb);
+  FROM jsonb_to_record(public.prepare_shard_data_migration(991)) AS prepared(run_id uuid);
 
   IF v_run_id IS NULL THEN
     RAISE EXCEPTION 'synthetic reconciliation run was not created';
