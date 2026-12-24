@@ -237,6 +237,7 @@ AS $function$
 DECLARE
   v_enabled boolean;
   v_dispatched integer := 0;
+  v_recovered integer := 0;
 BEGIN
   -- One dispatcher at a time preserves the one-in-flight-task-per-domain rule
   -- across different queue rows as well as across cron overlap.
@@ -257,6 +258,36 @@ BEGIN
   END IF;
 
   PERFORM public.assign_scraper_cluster_product_routes(least(p_limit * 4, 400));
+
+  -- Recover expired command leases even if the owning worker is offline. If
+  -- delivery exhausted its retries, release the matching central task so the
+  -- same task UUID/attempt can be re-enqueued; worker persistence is idempotent.
+  UPDATE public.scraper_cluster_outbox
+  SET status=CASE WHEN attempt_count >= max_attempts THEN 'dead' ELSE 'pending' END,
+      lease_token=NULL,
+      lease_until=NULL,
+      last_error=coalesce(last_error,'product_command_lease_expired'),
+      updated_at=now()
+  WHERE event_type='product.extract'
+    AND status='leased'
+    AND lease_until < now();
+
+  UPDATE public.product_extraction_queue q
+  SET status='pending',
+      locked_at=NULL,
+      last_error=coalesce(q.last_error,'cluster_command_delivery_exhausted'),
+      next_attempt_at=now(),
+      updated_at=now()
+  FROM public.scraper_cluster_outbox o
+  WHERE q.status='processing'
+    AND q.locked_at < now() - interval '10 minutes'
+    AND o.idempotency_key='product-extraction-command:'||q.id::text||':'||(q.attempts+1)::text
+    AND o.event_type='product.extract'
+    AND o.domain=public.product_extraction_queue_domain(q.url)
+    AND o.payload->>'task_id'=q.id::text
+    AND o.payload->>'url'=q.url
+    AND o.status='dead';
+  GET DIAGNOSTICS v_recovered = ROW_COUNT;
 
   WITH active_domains AS MATERIALIZED (
     SELECT DISTINCT public.product_extraction_queue_domain(q.url) AS domain
