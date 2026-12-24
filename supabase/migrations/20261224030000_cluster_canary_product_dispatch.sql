@@ -19,7 +19,7 @@ AS $function$
     c.distributed_enabled
     OR (
       c.canary_enabled
-      AND lower(regexp_replace(btrim(coalesce(p_domain,'')), '^www[.]', '', 'i'))
+      AND public.product_extraction_queue_domain(p_domain)
           = ANY(c.canary_domains)
     ),
     false
