@@ -474,17 +474,31 @@ BEGIN
       RAISE EXCEPTION 'product_extractions_required_mapping_missing:%',v_missing_required;
     END IF;
 
-    SELECT string_agg(format('%I',a.attname),', ' ORDER BY a.attnum),
-           string_agg(format('r.%I',a.attname),', ' ORDER BY a.attnum),
-           string_agg(format('%1$I=EXCLUDED.%1$I',a.attname),', ' ORDER BY a.attnum)
+    -- Include url/domain in the INSERT so required columns are populated,
+    -- but keep them immutable on conflict. Coordinator identity fields and the
+    -- generated id/created_at remain centrally owned as well.
+    SELECT
+      string_agg(format('%I',a.attname),', ' ORDER BY a.attnum)
+        FILTER (WHERE a.attname NOT IN (
+          'id','created_at','ean_verified',
+          'global_product_id','identity_candidate_id','identity_status','identity_confidence'
+        )),
+      string_agg(format('r.%I',a.attname),', ' ORDER BY a.attnum)
+        FILTER (WHERE a.attname NOT IN (
+          'id','created_at','ean_verified',
+          'global_product_id','identity_candidate_id','identity_status','identity_confidence'
+        )),
+      string_agg(format('%1$I=EXCLUDED.%1$I',a.attname),', ' ORDER BY a.attnum)
+        FILTER (WHERE a.attname NOT IN (
+          'id','url','domain','created_at','ean_verified',
+          'global_product_id','identity_candidate_id','identity_status','identity_confidence'
+        ))
     INTO v_columns,v_select_columns,v_update_columns
     FROM pg_attribute a
     WHERE a.attrelid='public.product_extractions'::regclass
       AND a.attnum>0 AND NOT a.attisdropped
       AND a.attgenerated=''
-      AND v_product_row ? a.attname
-      AND a.attname NOT IN ('id','url','domain','created_at','ean_verified',
-        'global_product_id','identity_candidate_id','identity_status','identity_confidence');
+      AND v_product_row ? a.attname;
 
     IF v_columns IS NULL OR v_update_columns IS NULL THEN
       RAISE EXCEPTION 'product_extractions_materialization_mapping_empty';
