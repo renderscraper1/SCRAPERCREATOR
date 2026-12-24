@@ -16,6 +16,7 @@ BEGIN
       status='standby',
       command_consuming_enabled=false,
       result_publishing_enabled=false,
+      last_runtime_success_at=NULL,
       updated_at=now()
   WHERE singleton;
   IF NOT FOUND THEN RAISE EXCEPTION 'worker_runtime_singleton_missing'; END IF;
