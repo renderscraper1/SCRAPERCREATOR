@@ -79,3 +79,9 @@ psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
   -f "$ROOT_DIR/supabase/migrations/20261224021000_shard_data_migration_export_transport.sql"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
   -f "$ROOT_DIR/tests/database/shard-data-migration-export-transport.sql"
+
+# Require exact physical worker primary-key parity in the final reconciliation barrier.
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+  -f "$ROOT_DIR/supabase/migrations/20261224022100_shard_data_migration_worker_keyset_barrier.sql"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+  -f "$ROOT_DIR/tests/database/shard-data-migration-worker-keyset-barrier.sql"
