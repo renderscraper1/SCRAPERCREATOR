@@ -354,6 +354,20 @@ jobs:
           fi
           cp supabase/migration-templates/coordinator_shard_data_migration.sql "$migration_file"
           echo "Generated coordinator shard migration through Supabase CLI: $migration_file"
+      - name: Generate the durable worker cluster result outbox migration with the Supabase CLI
+        shell: bash
+        run: |
+          migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_worker_cluster_result_outbox.sql' -print -quit)"
+          if [[ -z "$migration_file" ]]; then
+            supabase migration new worker_cluster_result_outbox
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_worker_cluster_result_outbox.sql' -print -quit)"
+          fi
+          if [[ -z "$migration_file" ]]; then
+            echo "Supabase CLI did not create the expected worker result outbox migration" >&2
+            exit 1
+          fi
+          cp supabase/migration-templates/worker_cluster_result_outbox.sql "$migration_file"
+          echo "Generated durable worker result outbox migration through the Supabase CLI: $migration_file"
       - name: Install PostgreSQL client
         run: |
           sudo apt-get update
