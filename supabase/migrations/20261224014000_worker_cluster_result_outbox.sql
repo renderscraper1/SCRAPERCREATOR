@@ -146,6 +146,7 @@ BEGIN
   IF p_event_type='product.extraction.completed' THEN
     IF p_payload->'extraction' IS NULL
        OR jsonb_typeof(p_payload->'extraction') <> 'object'
+       OR nullif(p_payload->'extraction'->>'status','') IS NULL
        OR p_payload->'extraction'->>'status' NOT IN ('complete','partial')
        OR nullif(p_payload->'extraction'->>'confidence','') IS NULL
        OR (p_payload->'extraction'->>'confidence')::numeric < 0
