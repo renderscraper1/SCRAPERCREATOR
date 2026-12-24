@@ -111,9 +111,18 @@ function requireAdmin(req: Request): void {
   if (!expected || !constantTimeEqual(expected, supplied)) throw new Error("admin_unauthorized");
 }
 async function getConfig(): Promise<Dict> {
-  const rows = await readRows<Dict>("scraper_cluster_config?singleton=eq.true&select=distributed_enabled,protocol_version,schema_version,max_shards&limit=1");
+  const rows = await readRows<Dict>("scraper_cluster_config?singleton=eq.true&select=distributed_enabled,canary_enabled,canary_domains,protocol_version,schema_version,max_shards&limit=1");
   if (!rows.length) throw new Error("cluster_config_missing_apply_migration_first");
   return rows[0];
+}
+function isDomainRoutedByConfig(config: Dict, domain: string): boolean {
+  if (config.distributed_enabled === true) return true;
+  if (config.canary_enabled !== true || !Array.isArray(config.canary_domains)) return false;
+  const normalized = normalizeDomain(domain);
+  return config.canary_domains.some((value) => {
+    try { return normalizeDomain(String(value)) === normalized; }
+    catch { return false; }
+  });
 }
 async function authenticateShard(req: Request): Promise<ShardRow> {
   const shardId = (req.headers.get("x-shard-id") || "").trim();
@@ -157,7 +166,10 @@ async function healthResponse(): Promise<Response> {
   );
   return json({
     service: "scraper-cluster-coordinator", version: VERSION, protocol_version: PROTOCOL_VERSION,
-    schema_version: config.schema_version, distributed_enabled: config.distributed_enabled === true,
+    schema_version: config.schema_version,
+    distributed_enabled: config.distributed_enabled === true,
+    canary_enabled: config.canary_enabled === true,
+    canary_domain_count: Array.isArray(config.canary_domains) ? config.canary_domains.length : 0,
     healthy_shards: healthy.length, max_shards: config.max_shards,
   });
 }
@@ -223,10 +235,12 @@ async function heartbeat(req: Request, body: Dict): Promise<Response> {
 async function resolveRoute(req: Request, body: Dict): Promise<Response> {
   requireAdmin(req);
   const config = await getConfig();
-  if (config.distributed_enabled !== true) return json({ error: "distributed_mode_disabled" }, 409);
   let domain: string;
   try { domain = normalizeDomain(String(body.domain || "")); } catch (error) {
     return json({ error: error instanceof Error ? error.message : "invalid_domain" }, 400);
+  }
+  if (!isDomainRoutedByConfig(config, domain)) {
+    return json({ error: "distributed_mode_disabled_for_domain", domain }, 409);
   }
   const routePath = "scraper_cluster_domain_routes?domain=eq." + encodeURIComponent(domain) +
     "&select=domain,shard_id,route_epoch,status,routing_algorithm&limit=1";
@@ -262,11 +276,13 @@ async function resolveRoute(req: Request, body: Dict): Promise<Response> {
 async function enqueueOutbox(req: Request, body: Dict): Promise<Response> {
   requireAdmin(req);
   const config = await getConfig();
-  if (config.distributed_enabled !== true) return json({ error: "distributed_mode_disabled" }, 409);
   const idempotencyKey = String(body.idempotency_key || "").trim(), eventType = String(body.event_type || "").trim();
   let domain: string;
   try { domain = normalizeDomain(String(body.domain || "")); } catch (error) {
     return json({ error: error instanceof Error ? error.message : "invalid_domain" }, 400);
+  }
+  if (!isDomainRoutedByConfig(config, domain)) {
+    return json({ error: "distributed_mode_disabled_for_domain", domain }, 409);
   }
   if (!idempotencyKey || idempotencyKey.length > 240) return json({ error: "invalid_idempotency_key" }, 400);
   if (!OUTBOUND_EVENT_TYPES.has(eventType)) return json({ error: "unsupported_outbound_event_type" }, 400);
@@ -298,7 +314,9 @@ async function enqueueOutbox(req: Request, body: Dict): Promise<Response> {
 async function claimOutbox(shard: ShardRow, body: Dict): Promise<Response> {
   const operationalError = shardOperational(shard); if (operationalError) return operationalError;
   const config = await getConfig();
-  if (config.distributed_enabled !== true) return json({ error: "distributed_mode_disabled" }, 409);
+  if (config.distributed_enabled !== true && config.canary_enabled !== true) {
+    return json({ error: "distributed_mode_disabled" }, 409);
+  }
   const limit = Math.max(1, Math.min(50, Math.trunc(Number(body.limit || 10))));
   const leaseSeconds = Math.max(15, Math.min(900, Math.trunc(Number(body.lease_seconds || 90))));
   const response = await dbFetch("rpc/claim_scraper_cluster_outbox", {
@@ -346,7 +364,6 @@ async function nackOutbox(shard: ShardRow, body: Dict): Promise<Response> {
 async function receiveInbox(shard: ShardRow, body: Dict): Promise<Response> {
   const operationalError = shardOperational(shard); if (operationalError) return operationalError;
   const config = await getConfig();
-  if (config.distributed_enabled !== true) return json({ error: "distributed_mode_disabled" }, 409);
   const eventId = uuid(body.event_id), eventType = String(body.event_type || "").trim();
   if (!eventId) return json({ error: "event_id_uuid_required" }, 400);
   if (!INBOUND_EVENT_TYPES.has(eventType)) return json({ error: "unsupported_inbound_event_type" }, 400);
@@ -359,7 +376,8 @@ async function receiveInbox(shard: ShardRow, body: Dict): Promise<Response> {
   const routes = await readRows<{ shard_id: string; status: string }>(
     "scraper_cluster_domain_routes?domain=eq." + encodeURIComponent(domain) + "&select=shard_id,status&limit=1",
   );
-  if (!routes.length || routes[0].shard_id !== shard.shard_id || routes[0].status !== "active") {
+  if (!isDomainRoutedByConfig(config, domain) ||
+      !routes.length || routes[0].shard_id !== shard.shard_id || routes[0].status !== "active") {
     return json({ error: "shard_does_not_own_domain" }, 409);
   }
   // Route every inbound result through the materializer's acceptance RPC.
