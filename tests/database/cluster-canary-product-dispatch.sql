@@ -152,7 +152,7 @@ BEGIN
   SET status='dead',attempt_count=max_attempts,lease_token=NULL,lease_until=NULL
   WHERE idempotency_key=v_second_command_key;
   UPDATE public.product_extraction_queue
-  SET status='pending',locked_at=NULL,next_attempt_at=now()
+  SET status='processing',locked_at=now()-interval '11 minutes',next_attempt_at=now()
   WHERE id=v_second_task_id;
 
   v_dispatched := public.dispatch_scraper_cluster_product_jobs(10);
