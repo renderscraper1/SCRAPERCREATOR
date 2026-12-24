@@ -45,6 +45,73 @@ export function boundedInteger(value, name, fallback, min, max) {
   return parsed;
 }
 
+export function parseJsonPreservingUnsafeIntegers(rawJson) {
+  if (typeof rawJson !== "string") {
+    throw new Error("migration_export_rows_json_text_required");
+  }
+  try {
+    return JSON.parse(rawJson, (key, value, context) => {
+      if (typeof value === "number" && Number.isInteger(value) && !Number.isSafeInteger(value)) {
+        const source = context?.source;
+        if (typeof source !== "string" || !/^-?\\d+$/.test(source)) {
+          throw new Error("unsafe_integer_source_token_unavailable");
+        }
+        return source;
+      }
+      return value;
+    });
+  } catch {
+    throw new Error("migration_export_rows_json_invalid_or_unsafe");
+  }
+}
+
+export function normalizeMigrationTransportRows(tableName, rows) {
+  if (!Array.isArray(rows)) throw new Error("migration_export_rows_array_required");
+  const numericTextFields = {
+    site_catalog_profiles: ["confidence"],
+    site_categories: ["confidence"],
+    site_crawl_candidates: ["score"],
+    product_extractions: ["price", "confidence", "identity_confidence"],
+  };
+  return rows.map((sourceRow) => {
+    if (!sourceRow || typeof sourceRow !== "object" || Array.isArray(sourceRow)) {
+      throw new Error("migration_export_row_object_required");
+    }
+    const row = { ...sourceRow };
+    for (const field of numericTextFields[tableName] || []) {
+      if (row[field] !== null && row[field] !== undefined && typeof row[field] === "number") {
+        row[field] = String(row[field]);
+      }
+    }
+    // PostgreSQL bigint IDs must remain exact through JSON.parse/JSON.stringify.
+    // Strings are cast back to bigint by jsonb_populate_recordset on the worker.
+    if (tableName === "product_extraction_runs" && row.id !== null && row.id !== undefined) {
+      row.id = String(row.id);
+    }
+    return row;
+  });
+}
+
+export function parseAndVerifySourceExport(exported, tableName) {
+  if (!exported || typeof exported !== "object" ||
+      typeof exported.rows_json_text !== "string" ||
+      !SHA_RE.test(String(exported.payload_sha256 || ""))) {
+    throw new Error("migration_source_export_envelope_invalid");
+  }
+  const actualSourceDigest = sha256Hex(exported.rows_json_text);
+  if (actualSourceDigest !== exported.payload_sha256) {
+    throw new Error("migration_source_payload_digest_mismatch");
+  }
+  const parsedRows = parseJsonPreservingUnsafeIntegers(exported.rows_json_text);
+  if (!Array.isArray(parsedRows)) throw new Error("migration_export_rows_array_required");
+  const expectedCount = Number(exported.row_count);
+  if (!Number.isSafeInteger(expectedCount) || expectedCount < 0 ||
+      expectedCount !== parsedRows.length) {
+    throw new Error("migration_export_row_count_mismatch");
+  }
+  return normalizeMigrationTransportRows(tableName, parsedRows);
+}
+
 export function buildStatusReport(snapshot) {
   if (!snapshot || typeof snapshot !== "object") {
     throw new Error("migration_status_snapshot_invalid");
@@ -377,16 +444,18 @@ function firstTaskPerWorker(progress) {
 async function exportBaselineWithinLimit(config, args, requestedLimit) {
   let limit = requestedLimit;
   while (limit >= 1) {
-    const exported = await dbRpc(config, "export_shard_data_migration_batch", {
+    const exported = await dbRpc(config, "export_shard_data_migration_batch_transport", {
       ...args, p_limit: limit,
     });
-    if (!exported || !Array.isArray(exported.rows)) throw new Error("migration_export_invalid_response");
+    const rows = parseAndVerifySourceExport(exported, args.p_table_name);
     const count = Number(exported.row_count || 0);
-    if (!Number.isSafeInteger(count) || count < 0 || count !== exported.rows.length) {
+    if (!Number.isSafeInteger(count) || count < 0 || count !== rows.length) {
       throw new Error("migration_export_row_count_mismatch");
     }
-    if (Buffer.byteLength(JSON.stringify(exported.rows), "utf8") <= MAX_BODY_BYTES - 16_384) {
-      return exported;
+    const { rows_json_text, ...metadata } = exported;
+    const transportRows = JSON.stringify(rows);
+    if (Buffer.byteLength(transportRows, "utf8") <= MAX_BODY_BYTES - 16_384) {
+      return { ...metadata, rows };
     }
     if (limit === 1) throw new Error("single_source_row_exceeds_worker_import_limit");
     limit = Math.max(1, Math.floor(limit / 2));
