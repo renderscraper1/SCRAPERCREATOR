@@ -148,7 +148,7 @@ BEGIN
   IF v_runtime.shard_id IS NOT NULL AND v_runtime.shard_id <> p_shard_id THEN
     RAISE EXCEPTION 'worker_project_already_bound_to_another_shard';
   END IF;
-  IF v_runtime.status NOT IN ('standby','disabled') THEN
+  IF v_runtime.status <> 'standby' THEN
     RAISE EXCEPTION 'worker_must_be_standby_before_identity_provisioning';
   END IF;
 
