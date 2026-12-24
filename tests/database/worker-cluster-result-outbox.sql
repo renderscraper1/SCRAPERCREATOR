@@ -131,10 +131,24 @@ BEGIN
   VALUES ('scraper_cluster_worker_token','scw_test_only_token_1234567890123456789012345678901234567890','test only')
   ON CONFLICT (name) DO UPDATE SET secret=EXCLUDED.secret;
 
+  -- An accidentally enabled flag is still blocked when the runtime is draining/disabled.
   UPDATE private.scraper_worker_runtime
-  SET result_publishing_enabled=true
+  SET result_publishing_enabled=true,status='disabled'
   WHERE singleton;
+  SELECT public.get_scraper_cluster_result_publisher_config() INTO v_config;
+  IF v_config->>'publishing_enabled' IS DISTINCT FROM 'false'
+     OR v_config->'coordinator_token' <> 'null'::jsonb THEN
+    RAISE EXCEPTION 'disabled_runtime_exposed_publisher_token';
+  END IF;
+  SELECT count(*) INTO v_outbox_count
+  FROM public.claim_scraper_cluster_result_outbox(10,60);
+  IF v_outbox_count <> 0 THEN
+    RAISE EXCEPTION 'disabled_runtime_claimed_result_events';
+  END IF;
 
+  UPDATE private.scraper_worker_runtime
+  SET status='standby'
+  WHERE singleton;
   SELECT public.get_scraper_cluster_result_publisher_config() INTO v_config;
   v_token := v_config->>'coordinator_token';
   IF v_config->>'publishing_enabled' IS DISTINCT FROM 'true'
