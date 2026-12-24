@@ -92,3 +92,27 @@ export function isShardHeartbeatFresh(
   const ageMs = nowMs - timestamp;
   return ageMs >= -30_000 && ageMs <= maxAgeMs;
 }
+
+/**
+ * Supabase Edge Function gateways may expose the function slug as part of
+ * Request.url.pathname. Normalize both gateway-prefixed and already-stripped
+ * paths so internal route matching behaves consistently in production/tests.
+ */
+export function normalizeFunctionPath(pathname: string, functionSlug: string): string {
+  let path = String(pathname || "").replace(/\\/$/, "") || "/";
+  const slug = String(functionSlug || "").trim().replace(/^\\/+|\\/+$/g, "");
+  if (!slug) return path;
+
+  const prefixes = [
+    "/functions/v1/" + slug,
+    "/" + slug,
+  ];
+  for (const prefix of prefixes) {
+    if (path === prefix) return "/";
+    if (path.startsWith(prefix + "/")) {
+      path = path.slice(prefix.length) || "/";
+      break;
+    }
+  }
+  return path;
+}
