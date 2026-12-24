@@ -35,7 +35,7 @@ BEGIN
   IF p_run_id IS NULL OR p_batch_id IS NULL OR p_shard_id IS NULL
      OR p_source_project_ref !~ '^[a-z0-9]{20}$'
      OR p_payload_sha256 !~ '^[0-9a-f]{64}$'
-     OR p_event_count IS NULL OR p_event_count < 1
+     OR p_event_count IS NULL OR p_event_count < 1 OR p_event_count > 250
      OR jsonb_typeof(p_rows) <> 'array'
      OR jsonb_typeof(p_delete_keys) <> 'array'
      OR jsonb_array_length(p_rows) + jsonb_array_length(p_delete_keys) <> p_event_count
