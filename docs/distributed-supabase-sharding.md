@@ -12,7 +12,46 @@ The coordinator is the only authority for:
 
 Each worker shard owns its local catalog-discovery and extraction queues, products, extraction runs and store profiles for its assigned domains. Keep one whole domain on one shard so domain fairness and per-store learning are not split across projects.
 
-This phase adds the coordinator schema, secure registration/heartbeat/routing APIs, and an idempotent event transport. It deliberately does **not** migrate existing product or queue rows, change cron schedules, deploy functions, or switch workers to distributed claiming. The coordinator config stays `distributed_enabled=false` until the next integration phase has made discovery, candidate admission and extraction workers obey the route map.
+The base control plane provides secure registration/heartbeat/routing APIs and an idempotent event transport. The product-extraction integration adds a second, deliberately gated layer: central product queue dispatch, worker-side command consumption, and result materialization back on the coordinator. A domain canary is supported while `distributed_enabled=false`; the global flag remains off until all four workers pass an end-to-end canary. Category discovery is still a separate, not-yet-distributed workstream: do not enqueue `catalog.*` commands until its candidate/page result synchronization is implemented and tested.
+
+## Product extraction command path
+
+The product path is intentionally coordinator-owned and domain-sharded:
+
+1. The coordinator keeps the authoritative `product_extraction_queue`, global `product_extractions`, identity catalog, and project memory/work log.
+2. `dispatch_scraper_cluster_product_jobs()` assigns each eligible domain once with weighted rendezvous hashing, then writes a durable `product.extract` event to the coordinator outbox. It preserves the central task UUID, URL, starting attempt count, and max attempts. The central attempt counter is not incremented at dispatch.
+3. The worker command consumer claims only events for its shard, validates the URL/domain pair, persists the same task UUID into the local queue, verifies that the durable row has the same URL, and only then acknowledges the coordinator command.
+4. The worker's existing extraction engine claims that local row, extracts it, and writes a durable local result-outbox event. It does not admit arbitrary local catalog candidates while processing coordinator commands.
+5. The worker result publisher sends the event to `/v1/inbox/receive`. The coordinator validates current domain ownership, UUID, URL, attempt number, and idempotency key before materializing the product/queue result and writing a receipt.
+
+A delivery retry must reuse the same task UUID and attempt. A subsequent extraction attempt reuses the task UUID with the next attempt number. Local and central queues must never independently claim the same routed domain. The coordinator's local claim RPC therefore skips domains with an active distributed route while that domain is enabled for canary/global routing.
+
+### Canary and activation gates
+
+The coordinator config has `canary_enabled` and `canary_domains`. While global distribution is disabled, only normalized domains in that allowlist may receive or return commands. This restriction is enforced in the coordinator Edge Function and inside the SQL outbox-claim RPC; it is not only a UI/API check.
+
+The coordinator migration creates two cron jobs inactive:
+- `scraper-cluster-product-dispatcher`
+- `scraper-cluster-inbox-materializer`
+
+The worker migration creates `scraper-cluster-worker-runtime` inactive. Each worker has two independent feature flags:
+- `command_consuming_enabled`
+- `result_publishing_enabled`
+
+The heartbeat reports `autonomous_processing=true` only when both flags are enabled, the worker is in `standby` or `healthy`, and the worker runtime cron is active. This capability signal is evidence of the configured consumer loop, not proof of a successful product extraction; the coordinator inbox and result receipts still have to be checked.
+
+Activation order:
+1. Apply the coordinator canary-dispatch migration and the worker command-consumer migration to the intended projects. Deploy the matching coordinator and extractor Edge Function code.
+2. Keep `distributed_enabled=false`. Set a small explicit canary allowlist and create one sticky domain route for each worker being tested. Use a real central queue task; do not seed made-up product results.
+3. Enable both worker flags and activate the worker runtime cron. Confirm each worker heartbeat advertises autonomous processing.
+4. Activate the coordinator dispatcher and inbox-materializer crons. Confirm every canary task is claimed by exactly one worker, the local result outbox is delivered, the central inbox is materialized, and one result receipt is written. Replays must not produce duplicate central products or increment an attempt twice.
+5. Only after all four workers pass, remove the canary restriction, enable `distributed_enabled=true`, and keep the dispatcher/materializer and worker runtime crons active.
+
+If any canary fails, disable the canary and worker runtime flags/jobs. Do not turn on global distribution to “see whether it works.”
+
+### Deliberate scope boundary
+
+This first command consumer processes `product.extract` only. It does not yet process `catalog.discover` or `catalog.process_category_page`. Product results travel through the result inbox; catalog discovery requires its own versioned result envelope and reconciliation path before it can be moved off the coordinator. The worker's historical catalog imports are metadata, not evidence that catalog jobs are running.
 
 ## Safety properties
 
@@ -76,14 +115,17 @@ Work flows from coordinator outbox to shard claim/ack. Results and learning evid
 
 ## Rollout sequence
 
-1. Land schema, unit/integration tests and coordinator endpoint in GitHub.
-2. Apply coordinator migration and deploy coordinator function, while mode remains disabled.
-3. Connect the three worker Supabase accounts/projects; verify each project is active, compatible and within its own Free limits.
-4. Register worker shards and confirm heartbeats, schema versions, secret setup, DB capacity and health.
-5. In a separate phase, adapt catalog admission and worker claim functions to route domains and deliver work through the outbox. Add canary and reconciliation tests before enabling traffic.
-6. Migrate a small, explicitly selected domain set with idempotent import/checksums; do not bulk-move live queues until duplicate ownership and recovery tests pass.
-7. Increase shard count only after per-shard queue drain, storage, IO, egress, latency and cost are measured.
+1. Keep GitHub as the source of truth for migration/function changes and CI; keep Supabase project memory and work log on the coordinator as the operational source of truth.
+2. Verify all four worker projects, their shared schema version, worker identity secrets, and heartbeat freshness.
+3. Complete the product-extraction canary sequence above before enabling full distribution.
+4. Only after product routing is proven, design and test the separate catalog-discovery event/result contract.
+5. Migrate a small, explicitly selected set of domain-owned metadata with idempotent import/checksums. Do not copy the entire live queue to every worker.
+6. Increase throughput only after per-shard queue drain, storage, IO, egress, latency, and error rates are measured.
 
-## Not done by this phase
+## Observed infrastructure state (2026-12-24)
 
-No worker shard has been provisioned or connected in this session. No Edge Function was deployed, no production migration applied, no cron or worker count changed, and no existing queue or product data was moved. The three worker projects are not visible in the current Supabase connection list yet.
+The four worker Supabase projects are already registered in the coordinator and their heartbeats report `healthy`. That is connectivity/schema health only. Their runtime rows remain `standby`, worker command consumption and result publishing remain disabled, and only the heartbeat cron is active. The cluster's global `distributed_enabled` flag remains false.
+
+Worker 8991 contains a partial import of catalog metadata; workers 9991, 7991, and 6991 have no imported business rows yet. The previous shard-data migration runs were cancelled. There are no verified active domain routes or completed distributed product results. Do not report the cluster as operational until the end-to-end canary has produced coordinator result receipts from all four workers.
+
+No production migration, Edge Function deployment, worker cron activation, or global-mode change is part of the code-only implementation branch until CI passes and the rollout steps are explicitly executed.
