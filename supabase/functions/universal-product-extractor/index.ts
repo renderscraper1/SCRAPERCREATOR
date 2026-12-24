@@ -210,6 +210,77 @@ async function loadCatalogCategoryContext(categoryId: string | null | undefined)
   } catch { return null; }
 }
 
+/**
+ * Coordinator category IDs belong to the central catalog and are not valid
+ * foreign keys in worker-local site_categories. Keep the bounded catalog
+ * snapshot as JSON metadata on the worker queue row instead.
+ */
+function normalizeClusterCategoryContext(value: unknown, expectedDomain: string): Dict | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = value as Dict;
+  const categoryName = cleanText(raw.category_name).slice(0, 180);
+  const categoryId = String(raw.category_id || "").trim().toLowerCase();
+  const safeCategoryId = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(categoryId)
+    ? categoryId
+    : "";
+  let categoryUrl = "";
+  const rawCategoryUrl = String(raw.category_url || "").trim();
+  if (rawCategoryUrl) {
+    try {
+      const parsed = validateUrl(rawCategoryUrl);
+      if (workerResultDomain(parsed.toString()) === expectedDomain) {
+        categoryUrl = parsed.toString().slice(0, 2048);
+      }
+    } catch { /* An invalid optional category URL does not block product work. */ }
+  }
+  const breadcrumbPath = Array.isArray(raw.breadcrumb_path)
+    ? raw.breadcrumb_path
+      .map((value: unknown) => cleanText(value).slice(0, 160))
+      .filter(Boolean)
+      .slice(-6)
+    : [];
+  const allowedSources = new Set([
+    "html_breadcrumbs",
+    "category_url_path",
+    "validated_catalog_listing",
+    "schema_breadcrumbs",
+  ]);
+  const source = String(raw.breadcrumb_source || "");
+  const breadcrumbSource = allowedSources.has(source) ? source : "validated_catalog_listing";
+  if (!categoryName && breadcrumbPath.length === 0) return null;
+  return {
+    category_id: safeCategoryId,
+    category_name: categoryName,
+    category_url: categoryUrl,
+    breadcrumb_path: breadcrumbPath,
+    breadcrumb_source: breadcrumbSource,
+  };
+}
+
+function normalizeClusterDiscoverySource(value: unknown, expectedDomain: string): string | null {
+  const raw = String(value || "").trim();
+  if (!raw) return null;
+  if (raw.length > 2048) throw new Error("cluster_product_discovery_source_invalid");
+  const parsed = validateUrl(raw);
+  if (workerResultDomain(parsed.toString()) !== expectedDomain) {
+    throw new Error("cluster_product_discovery_source_domain_mismatch");
+  }
+  return parsed.toString();
+}
+
+function sameClusterCategoryContext(actualValue: unknown, expected: Dict | null): boolean {
+  const actual = normalizeClusterCategoryContext(actualValue, "");
+  if (expected === null) return actual === null;
+  if (actual === null) return false;
+  const actualPath = Array.isArray(actual.breadcrumb_path) ? actual.breadcrumb_path : [];
+  const expectedPath = Array.isArray(expected.breadcrumb_path) ? expected.breadcrumb_path : [];
+  return String(actual.category_id || "") === String(expected.category_id || "") &&
+    String(actual.category_name || "") === String(expected.category_name || "") &&
+    String(actual.category_url || "") === String(expected.category_url || "") &&
+    String(actual.breadcrumb_source || "") === String(expected.breadcrumb_source || "") &&
+    JSON.stringify(actualPath) === JSON.stringify(expectedPath);
+}
+
 
 type GeminiReservation = {
   credential: GeminiCredentialConfig;
@@ -1207,6 +1278,8 @@ async function consumeCoordinatorProductCommands(requestedLimit = 2): Promise<Di
       const taskId = String(payload.task_id || "").toLowerCase();
       const taskUrl = String(payload.url || "");
       const expectedDomain = String(event.domain || "").toLowerCase().replace(/^www\./, "");
+      const discoveredFrom = normalizeClusterDiscoverySource(payload.discovered_from, expectedDomain);
+      const categoryContext = normalizeClusterCategoryContext(payload.category_context, expectedDomain);
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(taskId)) {
         throw new Error("cluster_product_task_id_invalid");
       }
@@ -1225,6 +1298,8 @@ async function consumeCoordinatorProductCommands(requestedLimit = 2): Promise<Di
         body: JSON.stringify([{
           id: taskId,
           url: taskUrl,
+          discovered_from: discoveredFrom,
+          cluster_category_context: categoryContext,
           status: "pending",
           attempts: startingAttempts,
           max_attempts: maxAttempts,
@@ -1242,13 +1317,16 @@ async function consumeCoordinatorProductCommands(requestedLimit = 2): Promise<Di
       // URL are already durable on this worker. A UUID/URL collision is fatal.
       const verifyResponse = await dbFetch(
         "product_extraction_queue?id=eq." + encodeURIComponent(taskId) +
-        "&select=id,url,status,attempts&limit=1",
+        "&select=id,url,status,attempts,discovered_from,cluster_category_context&limit=1",
       );
       if (!verifyResponse.ok) {
         throw new Error("cluster_product_task_verify_http_" + verifyResponse.status);
       }
       const rows = await verifyResponse.json();
-      if (!Array.isArray(rows) || !rows.length || String(rows[0].url || "") !== taskUrl) {
+      if (!Array.isArray(rows) || !rows.length ||
+          String(rows[0].url || "") !== taskUrl ||
+          String(rows[0].discovered_from || "") !== String(discoveredFrom || "") ||
+          !sameClusterCategoryContext(rows[0].cluster_category_context, categoryContext)) {
         throw new Error("cluster_product_task_idempotency_conflict");
       }
 
@@ -1505,7 +1583,12 @@ async function processQueue(
     let data: Dict | null = null;
     let extractionError: unknown = null;
     try {
-      const catalogContext = await loadCatalogCategoryContext(job.category_id ? String(job.category_id) : null);
+      const localCatalogContext = await loadCatalogCategoryContext(job.category_id ? String(job.category_id) : null);
+      const distributedCatalogContext = normalizeClusterCategoryContext(
+        job.cluster_category_context,
+        workerResultDomain(String(job.url)),
+      );
+      const catalogContext = distributedCatalogContext || localCatalogContext;
       data = await extractOne(String(job.url), false, true, catalogContext);
       if (data.persisted !== true) throw new Error("product_extraction_not_persisted");
     } catch (error) {
