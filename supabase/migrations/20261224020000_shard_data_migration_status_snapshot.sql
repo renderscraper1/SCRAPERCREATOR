@@ -1,6 +1,6 @@
--- Consolidate the read-only migration status snapshot into one RPC and one
--- aggregate scan of the delta ledger. This avoids three parallel exact-count
--- requests through PostgREST while the coordinator database is under load.
+-- Add a bounded, read-only migration status snapshot RPC without scanning
+-- the delta ledger, whose exact counts exceed the PostgREST request budget
+-- under current coordinator load.
 CREATE OR REPLACE FUNCTION public.get_shard_data_migration_status_snapshot(
   p_run_id uuid
 )
@@ -13,6 +13,7 @@ DECLARE
   v_run jsonb;
   v_progress jsonb;
   v_targets jsonb;
+  v_delta jsonb;
 BEGIN
   SELECT jsonb_build_object(
     'run_id', r.run_id,
