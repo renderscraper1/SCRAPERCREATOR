@@ -130,6 +130,24 @@ BEGIN
   IF position('timeout_milliseconds := 30000' in v_function_definition)=0 THEN
     RAISE EXCEPTION 'worker heartbeat must allow 30 seconds for pg_net DNS/network latency';
   END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema='public'
+      AND table_name='product_extraction_queue'
+      AND column_name='cluster_category_context'
+      AND data_type='jsonb'
+  ) THEN
+    RAISE EXCEPTION 'worker queue must store coordinator category context as JSONB metadata';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid='public.product_extraction_queue'::regclass
+      AND conname ILIKE '%cluster_category_context%'
+  ) THEN
+    RAISE EXCEPTION 'cluster category context must not be modeled as a worker-local foreign key';
+  END IF;
 END;
 $command_consumer_test$;
 

@@ -77,6 +77,7 @@ create table if not exists public.product_extraction_queue (
   next_attempt_at timestamptz not null default now(),
   locked_at timestamptz,
   last_error text,
+  cluster_category_context jsonb,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
