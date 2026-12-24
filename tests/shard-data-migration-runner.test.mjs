@@ -176,6 +176,68 @@ test("status snapshot rejects malformed delta counters or target configuration",
 });
 
 
+test("source export digest is checked against exact PostgreSQL JSONB text", () => {
+  const rawRows = '[{"id":9223372036854775806,"price":"9999999999.9999","confidence":0.9876}]';
+  const rows = parseAndVerifySourceExport({
+    rows_json_text: rawRows,
+    payload_sha256: sha256Hex(rawRows),
+    row_count: 1,
+  }, "product_extractions");
+
+  assert.equal(rows[0].id, "9223372036854775806");
+  assert.equal(rows[0].price, "9999999999.9999");
+  assert.equal(rows[0].confidence, "0.9876");
+  assert.equal(JSON.parse(JSON.stringify(rows))[0].id, "9223372036854775806");
+  assert.throws(
+    () => parseAndVerifySourceExport({
+      rows_json_text: rawRows,
+      payload_sha256: "0".repeat(64),
+      row_count: 1,
+    }, "product_extractions"),
+    /migration_source_payload_digest_mismatch/,
+  );
+});
+
+test("source export parser rejects row-count mismatch and malformed JSON", () => {
+  const rawRows = '[{"id":1}]';
+  assert.throws(
+    () => parseAndVerifySourceExport({
+      rows_json_text: rawRows,
+      payload_sha256: sha256Hex(rawRows),
+      row_count: 2,
+    }, "site_profiles"),
+    /migration_export_row_count_mismatch/,
+  );
+  const malformed = "{not-json}";
+  assert.throws(
+    () => parseAndVerifySourceExport({
+      rows_json_text: malformed,
+      payload_sha256: sha256Hex(malformed),
+      row_count: 1,
+    }, "site_profiles"),
+    /migration_export_rows_json_invalid_or_unsafe/,
+  );
+});
+
+test("numeric columns are sent as exact decimal strings and bigint IDs stay strings", () => {
+  assert.deepEqual(
+    normalizeMigrationTransportRows("site_catalog_profiles", [{ confidence: 0.1234 }]),
+    [{ confidence: "0.1234" }],
+  );
+  assert.deepEqual(
+    normalizeMigrationTransportRows("site_categories", [{ confidence: 0.9876 }]),
+    [{ confidence: "0.9876" }],
+  );
+  assert.deepEqual(
+    normalizeMigrationTransportRows("site_crawl_candidates", [{ score: 0.0123 }]),
+    [{ score: "0.0123" }],
+  );
+  assert.deepEqual(
+    normalizeMigrationTransportRows("product_extraction_runs", [{ id: 9007199254740991 }]),
+    [{ id: "9007199254740991" }],
+  );
+});
+
 test("status snapshot marks omitted delta counts as unknown, not zero", () => {
   const report = buildStatusReport({
     run: {
