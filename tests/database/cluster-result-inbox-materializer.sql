@@ -34,7 +34,7 @@ BEGIN
   INSERT INTO public.scraper_cluster_domain_routes(
     domain,shard_id,route_epoch,routing_algorithm,assignment_reason,status,assigned_at,updated_at
   ) VALUES (
-    v_domain,v_shard,1,'test','materializer regression fixture','active',now(),now()
+    v_domain,v_shard,1,'test','first_assignment','active',now(),now()
   )
   ON CONFLICT (domain) DO UPDATE SET
     shard_id=EXCLUDED.shard_id,route_epoch=EXCLUDED.route_epoch,status='active',updated_at=now();
