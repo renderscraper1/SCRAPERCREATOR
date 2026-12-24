@@ -56,8 +56,9 @@ BEGIN
   IF v_request_id IS NULL THEN RAISE EXCEPTION 'worker heartbeat did not enqueue'; END IF;
   SELECT body->'capabilities' INTO v_runtime_capabilities
   FROM net.requests WHERE request_id=v_request_id;
-  IF v_runtime_capabilities->>'autonomous_processing' IS DISTINCT FROM 'false' THEN
-    RAISE EXCEPTION 'worker claimed autonomous processing before result publishing was enabled';
+  IF v_runtime_capabilities->>'autonomous_processing' IS DISTINCT FROM 'false'
+     OR v_runtime_capabilities->>'runtime_ready' IS DISTINCT FROM 'false' THEN
+    RAISE EXCEPTION 'worker advertised readiness before result publishing and runtime cron were enabled';
   END IF;
 
   UPDATE private.scraper_worker_runtime
@@ -78,24 +79,27 @@ BEGIN
   v_request_id := public.send_scraper_cluster_worker_heartbeat();
   SELECT body->'capabilities' INTO v_runtime_capabilities
   FROM net.requests WHERE request_id=v_request_id;
-  IF v_runtime_capabilities->>'autonomous_processing' IS DISTINCT FROM 'false' THEN
-    RAISE EXCEPTION 'worker advertised autonomy while its consumer cron was still inactive';
+  IF v_runtime_capabilities->>'autonomous_processing' IS DISTINCT FROM 'false'
+     OR v_runtime_capabilities->>'runtime_ready' IS DISTINCT FROM 'false' THEN
+    RAISE EXCEPTION 'worker advertised runtime readiness while its consumer cron was inactive';
   END IF;
 
   UPDATE cron.job SET active=true WHERE jobid=v_job_id;
   v_request_id := public.send_scraper_cluster_worker_heartbeat();
   SELECT body->'capabilities' INTO v_runtime_capabilities
   FROM net.requests WHERE request_id=v_request_id;
-  IF v_runtime_capabilities->>'autonomous_processing' IS DISTINCT FROM 'false' THEN
-    RAISE EXCEPTION 'worker advertised autonomy before the runtime loop had succeeded';
+  IF v_runtime_capabilities->>'autonomous_processing' IS DISTINCT FROM 'false'
+     OR v_runtime_capabilities->>'runtime_ready' IS DISTINCT FROM 'true' THEN
+    RAISE EXCEPTION 'worker must advertise canary runtime readiness but not autonomy before the first successful tick';
   END IF;
 
   PERFORM public.record_scraper_cluster_worker_runtime_success();
   v_request_id := public.send_scraper_cluster_worker_heartbeat();
   SELECT body->'capabilities' INTO v_runtime_capabilities
   FROM net.requests WHERE request_id=v_request_id;
-  IF v_runtime_capabilities->>'autonomous_processing' IS DISTINCT FROM 'true' THEN
-    RAISE EXCEPTION 'worker did not advertise autonomy after a successful runtime tick';
+  IF v_runtime_capabilities->>'autonomous_processing' IS DISTINCT FROM 'true'
+     OR v_runtime_capabilities->>'runtime_ready' IS DISTINCT FROM 'true' THEN
+    RAISE EXCEPTION 'worker did not advertise autonomous and runtime-ready capabilities after a successful tick';
   END IF;
 
   UPDATE private.scraper_worker_runtime
@@ -104,8 +108,9 @@ BEGIN
   v_request_id := public.send_scraper_cluster_worker_heartbeat();
   SELECT body->'capabilities' INTO v_runtime_capabilities
   FROM net.requests WHERE request_id=v_request_id;
-  IF v_runtime_capabilities->>'autonomous_processing' IS DISTINCT FROM 'false' THEN
-    RAISE EXCEPTION 'worker advertised autonomy from a stale runtime success';
+  IF v_runtime_capabilities->>'autonomous_processing' IS DISTINCT FROM 'false'
+     OR v_runtime_capabilities->>'runtime_ready' IS DISTINCT FROM 'true' THEN
+    RAISE EXCEPTION 'stale runtime success must clear autonomy but preserve canary runtime readiness';
   END IF;
 
   SELECT pg_get_functiondef('public.get_scraper_cluster_command_consumer_config()'::regprocedure)
