@@ -176,6 +176,7 @@ BEGIN
     WHERE s.status = 'healthy'
       AND s.schema_version = c.schema_version
       AND s.heartbeat_at > now() - interval '120 seconds'
+      AND s.capabilities->>'autonomous_processing' = 'true'
       AND s.capacity_weight > 0
   ),
   scored AS MATERIALIZED (
@@ -307,6 +308,7 @@ BEGIN
      AND s.status = 'healthy'
      AND s.schema_version = (SELECT schema_version FROM public.scraper_cluster_config WHERE singleton)
      AND s.heartbeat_at > now() - interval '120 seconds'
+     AND s.capabilities->>'autonomous_processing' = 'true'
     WHERE q.status = 'pending'
       AND q.next_attempt_at <= now()
       AND q.attempts < q.max_attempts
