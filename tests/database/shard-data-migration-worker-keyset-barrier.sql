@@ -130,6 +130,7 @@ BEGIN
       END LOOP;
 
       v_manifests := v_manifests || jsonb_build_array(jsonb_build_object(
+        'run_id',v_run_id,
         'shard_id',v_target.shard_id,
         'project_ref',v_target.project_ref,
         'source_project_ref','dqbutacrhqqdlvcaheuh',
