@@ -90,6 +90,14 @@ async function patchRows<T>(path: string, body: unknown): Promise<T[]> {
   if (!response.ok) throw new Error("coordinator_update_failed_" + response.status);
   const rows = await response.json().catch(() => []); return Array.isArray(rows) ? rows as T[] : [];
 }
+async function dbRpc(name: string, args: unknown): Promise<unknown> {
+  const response = await dbFetch("rpc/" + encodeURIComponent(name), {
+    method: "POST",
+    body: JSON.stringify(args),
+  });
+  if (!response.ok) throw new Error("coordinator_rpc_failed_" + response.status);
+  return await response.json();
+}
 async function parseBody(req: Request): Promise<Dict> {
   const raw = await req.text();
   if (raw.length > MAX_BODY_BYTES) throw new Error("request_too_large");
@@ -354,16 +362,32 @@ async function receiveInbox(shard: ShardRow, body: Dict): Promise<Response> {
   if (!routes.length || routes[0].shard_id !== shard.shard_id || routes[0].status !== "active") {
     return json({ error: "shard_does_not_own_domain" }, 409);
   }
-  const inserted = await postRows<Dict>("scraper_cluster_inbox?on_conflict=event_id", {
-    event_id: eventId, source_shard_id: shard.shard_id, event_type: eventType, domain, payload,
-  }, "resolution=ignore-duplicates,return=representation");
-  if (inserted.length) return json({ accepted: true, duplicate: false, event_id: eventId }, 202);
-  const existing = await readRows<Dict>(
-    "scraper_cluster_inbox?event_id=eq." + encodeURIComponent(eventId) + "&select=event_id,source_shard_id,event_type,domain&limit=1",
-  );
-  if (!existing.length || existing[0].source_shard_id !== shard.shard_id || existing[0].event_type !== eventType ||
-      existing[0].domain !== domain) return json({ error: "event_id_conflict" }, 409);
-  return json({ accepted: true, duplicate: true, event_id: eventId });
+  // Route every inbound result through the materializer's acceptance RPC.
+  // This computes the stable idempotency key and payload digest atomically,
+  // and rejects conflicting retries before they enter the durable inbox.
+  const accepted = await dbRpc("accept_scraper_cluster_inbox_event", {
+    p_event_id: eventId,
+    p_source_shard_id: shard.shard_id,
+    p_event_type: eventType,
+    p_domain: domain,
+    p_payload: payload,
+  }) as Dict;
+  if (accepted.accepted !== true) {
+    if (accepted.status === "idempotency_conflict") {
+      return json({
+        error: "inbox_idempotency_conflict",
+        event_id: accepted.event_id || eventId,
+      }, 409);
+    }
+    return json({ error: "inbox_acceptance_failed" }, 502);
+  }
+  const duplicate = accepted.status === "duplicate";
+  return json({
+    accepted: true,
+    duplicate,
+    event_id: accepted.event_id || eventId,
+    idempotency_key: accepted.idempotency_key,
+  }, duplicate ? 200 : 202);
 }
 async function setDistributedMode(req: Request, body: Dict): Promise<Response> {
   requireAdmin(req);
