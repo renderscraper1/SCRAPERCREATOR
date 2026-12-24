@@ -196,7 +196,7 @@ BEGIN
         'active_category_pages',0
       )
     ),
-    timeout_milliseconds := 15000
+    timeout_milliseconds := 30000
   );
 
   INSERT INTO private.scraper_cluster_worker_scheduler_state(

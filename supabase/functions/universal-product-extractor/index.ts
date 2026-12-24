@@ -1118,6 +1118,39 @@ async function loadWorkerCommandConsumerConfig(): Promise<WorkerCommandConsumerC
   return value;
 }
 
+async function fetchCoordinatorWithRetry(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 30_000,
+  maxAttempts = 2,
+): Promise<Response> {
+  let lastError: Error = new Error("coordinator_request_failed");
+  const retryableStatuses = new Set([408, 425, 429, 500, 502, 503, 504]);
+  const attempts = Math.max(1, Math.min(2, Math.trunc(maxAttempts)));
+
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      const response = await fetch(url, {
+        ...init,
+        signal: AbortSignal.timeout(Math.max(1_000, Math.min(timeoutMs, 45_000))),
+      });
+      if (retryableStatuses.has(response.status) && attempt < attempts) {
+        try { await response.body?.cancel(); } catch { /* response is already closed */ }
+        await new Promise((resolve) => setTimeout(resolve, 500 * attempt));
+        continue;
+      }
+      return response;
+    } catch (error) {
+      lastError = error instanceof Error ? error : new Error("coordinator_request_failed");
+      if (attempt < attempts) {
+        await new Promise((resolve) => setTimeout(resolve, 500 * attempt));
+      }
+    }
+  }
+
+  throw new Error("coordinator_request_failed_after_" + attempts + "_attempts: " + lastError.message.slice(0, 240));
+}
+
 async function consumeCoordinatorProductCommands(requestedLimit = 2): Promise<Dict> {
   const config = await loadWorkerCommandConsumerConfig();
   if (config.enabled !== true) {
@@ -1140,6 +1173,8 @@ async function consumeCoordinatorProductCommands(requestedLimit = 2): Promise<Di
     "x-shard-id": shardId,
     "x-shard-token": coordinatorToken,
   };
+  // Claim mutates leases, so keep it single-attempt and use a longer
+  // bounded deadline rather than risking a second batch after a lost response.
   const claimResponse = await fetch(coordinatorBase + "/outbox/claim", {
     method: "POST",
     headers: authHeaders,
@@ -1147,7 +1182,7 @@ async function consumeCoordinatorProductCommands(requestedLimit = 2): Promise<Di
       limit: Math.max(1, Math.min(20, Math.trunc(requestedLimit || 2))),
       lease_seconds: 90,
     }),
-    signal: AbortSignal.timeout(15_000),
+    signal: AbortSignal.timeout(30_000),
   });
   if (!claimResponse.ok) {
     throw new Error("coordinator_command_claim_http_" + claimResponse.status);
@@ -1221,7 +1256,7 @@ async function consumeCoordinatorProductCommands(requestedLimit = 2): Promise<Di
         method: "POST",
         headers: authHeaders,
         body: JSON.stringify({ event_id: eventId, lease_token: leaseToken }),
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(20_000),
       });
       const ackBody = await ackResponse.json().catch(() => ({})) as Dict;
       if (!ackResponse.ok || ackBody.acknowledged !== true) {
@@ -1241,7 +1276,7 @@ async function consumeCoordinatorProductCommands(requestedLimit = 2): Promise<Di
               error: message,
               retry_after_seconds: Math.min(3600, 30 * Math.pow(2, Math.min(7, attempts - 1))),
             }),
-            signal: AbortSignal.timeout(10_000),
+            signal: AbortSignal.timeout(20_000),
           });
         } catch { /* lease expiry remains the recovery path */ }
       }
@@ -1391,7 +1426,7 @@ async function publishWorkerResultOutbox(
       continue;
     }
     try {
-      const response = await fetch(endpoint, {
+      const response = await fetchCoordinatorWithRetry(endpoint, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -1404,8 +1439,7 @@ async function publishWorkerResultOutbox(
           domain: event.domain,
           payload: event.payload,
         }),
-        signal: AbortSignal.timeout(15_000),
-      });
+      }, 30_000, 2);
       let responseBody: Dict = {};
       try { responseBody = await response.json() as Dict; } catch { /* status is enough to retry */ }
       if (!response.ok || responseBody.accepted !== true) {
