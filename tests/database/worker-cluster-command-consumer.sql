@@ -85,8 +85,26 @@ BEGIN
   v_request_id := public.send_scraper_cluster_worker_heartbeat();
   SELECT body->'capabilities' INTO v_runtime_capabilities
   FROM net.requests WHERE request_id=v_request_id;
+  IF v_runtime_capabilities->>'autonomous_processing' IS DISTINCT FROM 'false' THEN
+    RAISE EXCEPTION 'worker advertised autonomy before the runtime loop had succeeded';
+  END IF;
+
+  PERFORM public.record_scraper_cluster_worker_runtime_success();
+  v_request_id := public.send_scraper_cluster_worker_heartbeat();
+  SELECT body->'capabilities' INTO v_runtime_capabilities
+  FROM net.requests WHERE request_id=v_request_id;
   IF v_runtime_capabilities->>'autonomous_processing' IS DISTINCT FROM 'true' THEN
-    RAISE EXCEPTION 'worker did not advertise autonomy after both feature flags and consumer cron were active';
+    RAISE EXCEPTION 'worker did not advertise autonomy after a successful runtime tick';
+  END IF;
+
+  UPDATE private.scraper_worker_runtime
+  SET last_runtime_success_at=now()-interval '3 minutes'
+  WHERE singleton;
+  v_request_id := public.send_scraper_cluster_worker_heartbeat();
+  SELECT body->'capabilities' INTO v_runtime_capabilities
+  FROM net.requests WHERE request_id=v_request_id;
+  IF v_runtime_capabilities->>'autonomous_processing' IS DISTINCT FROM 'false' THEN
+    RAISE EXCEPTION 'worker advertised autonomy from a stale runtime success';
   END IF;
 
   SELECT pg_get_functiondef('public.get_scraper_cluster_command_consumer_config()'::regprocedure)
