@@ -92,7 +92,7 @@ DECLARE
   v_idempotency_key text;
   v_payload_sha256 text;
   v_existing public.scraper_cluster_inbox%ROWTYPE;
-  v_inserted boolean := false;
+  v_inserted integer := 0;
 BEGIN
   IF p_event_id IS NULL OR p_source_shard_id IS NULL OR p_event_type IS NULL
      OR p_payload IS NULL OR jsonb_typeof(p_payload) <> 'object' THEN
@@ -172,7 +172,7 @@ BEGIN
 
   RETURN jsonb_build_object(
     'accepted',true,
-    'status',CASE WHEN v_inserted THEN 'accepted' ELSE 'duplicate' END,
+    'status',CASE WHEN v_inserted > 0 THEN 'accepted' ELSE 'duplicate' END,
     'event_id',v_existing.event_id,
     'idempotency_key',v_existing.idempotency_key,
     'payload_sha256',v_existing.payload_sha256
