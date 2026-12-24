@@ -155,7 +155,10 @@ BEGIN
       WHERE jobname='scraper-cluster-worker-runtime'
         AND active
     )
-    AND v_runtime.last_runtime_success_at > now() - interval '150 seconds'
+    AND coalesce(
+      v_runtime.last_runtime_success_at > now() - interval '150 seconds',
+      false
+    )
   );
 
   v_url := 'https://' || v_runtime.coordinator_project_ref ||
