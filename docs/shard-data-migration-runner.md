@@ -80,3 +80,19 @@ that lease to expire before starting another catch-up run.
 
 Errors are sanitized. The runner does not print row payloads, database
 response bodies, API keys, service-role keys, or worker tokens.
+
+
+## Status snapshot RPC
+
+The read-only `status` action uses the coordinator RPC
+`get_shard_data_migration_status_snapshot`. It returns the run, all baseline
+progress rows, the four enabled worker targets, and total/pending/unassigned
+delta counters in one response. The delta counters are aggregated in one
+database scan rather than three parallel PostgREST exact-count requests. This
+reduces connection pressure and repeated ledger scans on the coordinator.
+The RPC is service-role-only and does not claim leases, import rows, modify
+progress, acknowledge deltas, or enable workers.
+
+If the status action reports PostgreSQL SQLSTATE 57014, keep
+`confirm_production_copy=false`; do not switch to `process` or `catchup`
+until a later status-only run returns a complete, current snapshot.
