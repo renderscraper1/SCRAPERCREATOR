@@ -509,26 +509,31 @@ DO $schedule$
 DECLARE
   v_job_id bigint;
 BEGIN
-  FOR v_job_id IN
-    SELECT jobid FROM cron.job
-    WHERE jobname IN ('scraper-cluster-product-dispatcher','scraper-cluster-inbox-materializer')
-  LOOP
-    PERFORM cron.unschedule(v_job_id);
-  END LOOP;
+  -- Some isolated PostgreSQL CI databases do not install pg_cron. Production
+  -- Supabase projects already have it enabled; when present, install dormant
+  -- schedules so the operator must explicitly activate them after canary.
+  IF to_regclass('cron.job') IS NOT NULL THEN
+    FOR v_job_id IN
+      SELECT jobid FROM cron.job
+      WHERE jobname IN ('scraper-cluster-product-dispatcher','scraper-cluster-inbox-materializer')
+    LOOP
+      PERFORM cron.unschedule(v_job_id);
+    END LOOP;
 
-  v_job_id := cron.schedule(
-    'scraper-cluster-product-dispatcher',
-    '*/2 * * * *',
-    'select public.dispatch_scraper_cluster_product_jobs(10);'
-  );
-  PERFORM cron.alter_job(v_job_id, active := false);
+    v_job_id := cron.schedule(
+      'scraper-cluster-product-dispatcher',
+      '*/2 * * * *',
+      'select public.dispatch_scraper_cluster_product_jobs(10);'
+    );
+    PERFORM cron.alter_job(v_job_id, active := false);
 
-  v_job_id := cron.schedule(
-    'scraper-cluster-inbox-materializer',
-    '1-59/2 * * * *',
-    'select public.process_scraper_cluster_inbox_batch(10);'
-  );
-  PERFORM cron.alter_job(v_job_id, active := false);
+    v_job_id := cron.schedule(
+      'scraper-cluster-inbox-materializer',
+      '1-59/2 * * * *',
+      'select public.process_scraper_cluster_inbox_batch(10);'
+    );
+    PERFORM cron.alter_job(v_job_id, active := false);
+  END IF;
 END
 $schedule$;
 
