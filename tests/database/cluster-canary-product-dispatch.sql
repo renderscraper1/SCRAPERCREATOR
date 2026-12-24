@@ -32,13 +32,33 @@ BEGIN
     status='healthy',schema_version=1,heartbeat_at=now(),capacity_weight=1,
     capabilities=EXCLUDED.capabilities;
 
+  INSERT INTO public.site_categories(
+    id,domain,canonical_url,name,signals
+  ) VALUES (
+    '00000000-0000-4000-8000-000000000001',
+    'canary-store.example',
+    'https://canary-store.example/categories/validated',
+    'Validated Test Category',
+    jsonb_build_object(
+      'breadcrumb_path',jsonb_build_array('Root Category','Validated Test Category'),
+      'breadcrumb_source','html_breadcrumbs'
+    )
+  )
+  ON CONFLICT (id) DO UPDATE SET
+    domain=EXCLUDED.domain,
+    canonical_url=EXCLUDED.canonical_url,
+    name=EXCLUDED.name,
+    signals=EXCLUDED.signals;
+
   INSERT INTO public.product_extraction_queue(
-    url,status,attempts,max_attempts,next_attempt_at,locked_at,last_error
+    url,category_id,discovered_from,status,attempts,max_attempts,next_attempt_at,locked_at,last_error
   ) VALUES
-    ('https://canary-store.example/products/one','pending',0,4,now(),NULL,NULL),
-    ('https://canary-store.example/products/two','pending',0,7,now(),NULL,NULL),
-    ('https://second-canary-store.example/products/one','pending',0,5,now(),NULL,NULL),
-    ('https://outside-store.example/products/one','pending',0,5,now(),NULL,NULL)
+    ('https://canary-store.example/products/one','00000000-0000-4000-8000-000000000001',
+      'https://canary-store.example/categories/validated','pending',0,4,now(),NULL,NULL),
+    ('https://canary-store.example/products/two','00000000-0000-4000-8000-000000000001',
+      'https://canary-store.example/categories/validated','pending',0,7,now(),NULL,NULL),
+    ('https://second-canary-store.example/products/one',NULL,NULL,'pending',0,5,now(),NULL,NULL),
+    ('https://outside-store.example/products/one',NULL,NULL,'pending',0,5,now(),NULL,NULL)
   ON CONFLICT (url) DO UPDATE SET
     status='pending',attempts=0,max_attempts=EXCLUDED.max_attempts,
     next_attempt_at=now(),locked_at=NULL,last_error=NULL;
@@ -90,6 +110,32 @@ BEGIN
   v_dispatched := public.dispatch_scraper_cluster_product_jobs(10);
   IF v_dispatched <> 2 THEN
     RAISE EXCEPTION 'expected one task per canary domain, got %',v_dispatched;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM public.scraper_cluster_outbox o
+    WHERE o.event_type='product.extract'
+      AND o.domain='canary-store.example'
+      AND o.payload->>'discovered_from'='https://canary-store.example/categories/validated'
+      AND o.payload->'category_context'->>'category_id'='00000000-0000-4000-8000-000000000001'
+      AND o.payload->'category_context'->>'category_name'='Validated Test Category'
+      AND o.payload->'category_context'->>'category_url'='https://canary-store.example/categories/validated'
+      AND o.payload->'category_context'->'breadcrumb_path'=
+        jsonb_build_array('Root Category','Validated Test Category')
+      AND o.payload->'category_context'->>'breadcrumb_source'='html_breadcrumbs'
+  ) THEN
+    RAISE EXCEPTION 'distributed product command did not carry the central category snapshot and discovery source';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM public.scraper_cluster_outbox o
+    WHERE o.event_type='product.extract'
+      AND o.domain='second-canary-store.example'
+      AND coalesce(o.payload->'category_context','null'::jsonb)<>'null'::jsonb
+  ) THEN
+    RAISE EXCEPTION 'task without a central category must not receive a fabricated category context';
   END IF;
   IF (SELECT count(*) FROM public.scraper_cluster_outbox
       WHERE event_type='product.extract'
