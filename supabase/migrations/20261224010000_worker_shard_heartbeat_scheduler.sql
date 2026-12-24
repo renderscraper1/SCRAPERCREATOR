@@ -12,7 +12,7 @@ BEGIN
     EXECUTE 'CREATE EXTENSION IF NOT EXISTS pg_cron';
   END IF;
   IF to_regprocedure('net.http_post(text,jsonb,jsonb,jsonb,integer)') IS NULL THEN
-    EXECUTE 'CREATE EXTENSION IF NOT EXISTS pg_net';
+    EXECUTE 'CREATE EXTENSION IF NOT EXISTS pg_net WITH SCHEMA extensions';
   END IF;
 END;
 $extensions$;
@@ -203,7 +203,7 @@ BEGIN
 
   v_job_id := cron.schedule(
     'scraper-cluster-heartbeat',
-    '1 minute',
+    '* * * * *',
     'SELECT public.send_scraper_cluster_worker_heartbeat();'
   );
 
@@ -217,7 +217,7 @@ BEGIN
     'token_returned',false,
     'runtime_status','standby',
     'heartbeat_cron_job_id',v_job_id,
-    'heartbeat_schedule','1 minute',
+    'heartbeat_schedule','* * * * *',
     'processing_enabled',false
   );
 END;
