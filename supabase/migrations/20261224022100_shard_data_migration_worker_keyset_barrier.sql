@@ -13,6 +13,7 @@ RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = 'pg_catalog, public, extensions'
+SET statement_timeout = '60s'
 AS $function$
 DECLARE
   v_run public.shard_data_migration_runs%ROWTYPE;
