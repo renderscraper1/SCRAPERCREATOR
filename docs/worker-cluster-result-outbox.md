@@ -51,8 +51,12 @@ outbox lease and posts the event to the coordinator's authenticated
 
 For coordinator-owned product tasks, the separate command consumer claims
 `product.extract` events from the coordinator's `/v1/outbox/claim` endpoint,
-persists the original central task UUID and URL locally, verifies that row,
-and acknowledges the command only after durable local persistence. It then
+persists the original central task UUID and URL locally, plus the
+`discovered_from` URL and a bounded JSON snapshot of any central category
+name/breadcrumb context. The coordinator's category UUID is kept inside that
+JSON metadata, never inserted into the worker-local `category_id` foreign key.
+The worker verifies the task URL, discovery source, and category snapshot before
+acknowledging the command only after durable local persistence. It then
 runs the existing extraction engine without admitting unrelated local catalog
 candidates. In the same runtime tick, it claims and publishes a bounded batch
 from the worker result outbox to the coordinator's `/v1/inbox/receive` endpoint;
