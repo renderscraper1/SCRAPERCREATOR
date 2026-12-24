@@ -112,6 +112,11 @@ BEGIN
     v_runtime.command_consuming_enabled
     AND v_runtime.result_publishing_enabled
     AND v_runtime.status IN ('standby','healthy')
+    AND EXISTS (
+      SELECT 1 FROM cron.job
+      WHERE jobname='scraper-cluster-worker-runtime'
+        AND active
+    )
   );
 
   v_url := 'https://' || v_runtime.coordinator_project_ref ||
