@@ -5,6 +5,8 @@ import {
   buildRunConfig,
   buildStatusReport,
   digestToUuid,
+  normalizeMigrationTransportRows,
+  parseAndVerifySourceExport,
   sha256Hex,
 } from "../scripts/shard-data-migration-runner.mjs";
 
