@@ -85,7 +85,11 @@ BEGIN
      AND s.status = 'healthy'
      AND s.schema_version = (SELECT schema_version FROM public.scraper_cluster_config WHERE singleton)
      AND s.heartbeat_at > now() - interval '120 seconds'
-     AND s.capabilities->>'autonomous_processing' = 'true'
+     AND public.is_scraper_cluster_worker_dispatch_ready(
+       s.capabilities,
+       (SELECT distributed_enabled FROM public.scraper_cluster_config WHERE singleton),
+       (SELECT canary_enabled FROM public.scraper_cluster_config WHERE singleton)
+     )
     WHERE q.status = 'pending'
       AND q.next_attempt_at <= now()
       AND q.attempts < q.max_attempts
