@@ -1097,6 +1097,161 @@ async function loadWorkerResultOutboxConfig(): Promise<WorkerResultOutboxConfig 
   return value;
 }
 
+type WorkerCommandConsumerConfig = {
+  available?: boolean;
+  enabled?: boolean;
+  shard_id?: string;
+  coordinator_project_ref?: string;
+  coordinator_token?: string | null;
+};
+
+async function loadWorkerCommandConsumerConfig(): Promise<WorkerCommandConsumerConfig> {
+  const response = await dbFetch("rpc/get_scraper_cluster_command_consumer_config", {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+  if (!response.ok) throw new Error("worker_command_consumer_config_failed_" + response.status);
+  const value = await response.json() as WorkerCommandConsumerConfig;
+  if (!value || typeof value !== "object" || value.available !== true) {
+    throw new Error("worker_command_consumer_runtime_unavailable");
+  }
+  return value;
+}
+
+async function consumeCoordinatorProductCommands(requestedLimit = 2): Promise<Dict> {
+  const config = await loadWorkerCommandConsumerConfig();
+  if (config.enabled !== true) {
+    return { enabled: false, claimed: 0, acknowledged: 0, retried: 0 };
+  }
+
+  const shardId = String(config.shard_id || "");
+  const coordinatorRef = String(config.coordinator_project_ref || "");
+  const coordinatorToken = String(config.coordinator_token || "");
+  if (!/^[a-z][a-z0-9_-]{1,47}$/.test(shardId) ||
+      !/^[a-z0-9]{20}$/.test(coordinatorRef) ||
+      coordinatorToken.length < 40) {
+    throw new Error("worker_command_consumer_identity_invalid");
+  }
+
+  const coordinatorBase = "https://" + coordinatorRef +
+    ".supabase.co/functions/v1/scraper-cluster-coordinator/v1";
+  const authHeaders = {
+    "Content-Type": "application/json",
+    "x-shard-id": shardId,
+    "x-shard-token": coordinatorToken,
+  };
+  const claimResponse = await fetch(coordinatorBase + "/outbox/claim", {
+    method: "POST",
+    headers: authHeaders,
+    body: JSON.stringify({
+      limit: Math.max(1, Math.min(20, Math.trunc(requestedLimit || 2))),
+      lease_seconds: 90,
+    }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!claimResponse.ok) {
+    throw new Error("coordinator_command_claim_http_" + claimResponse.status);
+  }
+  const claimBody = await claimResponse.json() as Dict;
+  const events = Array.isArray(claimBody.events) ? claimBody.events as Dict[] : [];
+  let acknowledged = 0;
+  let retried = 0;
+
+  for (const event of events) {
+    const eventId = String(event.event_id || "");
+    const leaseToken = String(event.lease_token || "");
+    const attempts = Math.max(1, Number(event.attempt_count || 1));
+    try {
+      if (!eventId || !leaseToken) throw new Error("coordinator_command_lease_missing");
+      if (event.event_type !== "product.extract") {
+        throw new Error("unsupported_cluster_command_" + String(event.event_type || "unknown"));
+      }
+
+      const payload = event.payload && typeof event.payload === "object" && !Array.isArray(event.payload)
+        ? event.payload as Dict : {};
+      const taskId = String(payload.task_id || "").toLowerCase();
+      const taskUrl = String(payload.url || "");
+      const expectedDomain = String(event.domain || "").toLowerCase().replace(/^www\./, "");
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(taskId)) {
+        throw new Error("cluster_product_task_id_invalid");
+      }
+      if (!taskUrl || taskUrl.length > 2048) throw new Error("cluster_product_task_url_invalid");
+
+      const validatedUrl = validateUrl(taskUrl);
+      if (workerResultDomain(validatedUrl.toString()) !== expectedDomain) {
+        throw new Error("cluster_product_task_domain_mismatch");
+      }
+
+      const startingAttempts = Math.max(0, Math.min(9, Math.trunc(Number(payload.starting_attempts || 0))));
+      const maxAttempts = Math.max(1, Math.min(10, Math.trunc(Number(payload.max_attempts || 5))));
+      const insertResponse = await dbFetch("product_extraction_queue?on_conflict=id", {
+        method: "POST",
+        headers: { "Prefer": "resolution=ignore-duplicates,return=minimal" },
+        body: JSON.stringify([{
+          id: taskId,
+          url: taskUrl,
+          status: "pending",
+          attempts: startingAttempts,
+          max_attempts: maxAttempts,
+          next_attempt_at: new Date().toISOString(),
+          locked_at: null,
+          last_error: null,
+          updated_at: new Date().toISOString(),
+        }]),
+      });
+      if (!insertResponse.ok) {
+        throw new Error("cluster_product_task_persist_http_" + insertResponse.status);
+      }
+
+      // A duplicate command is safe to ack only after the exact task UUID and
+      // URL are already durable on this worker. A UUID/URL collision is fatal.
+      const verifyResponse = await dbFetch(
+        "product_extraction_queue?id=eq." + encodeURIComponent(taskId) +
+        "&select=id,url,status,attempts&limit=1",
+      );
+      if (!verifyResponse.ok) {
+        throw new Error("cluster_product_task_verify_http_" + verifyResponse.status);
+      }
+      const rows = await verifyResponse.json();
+      if (!Array.isArray(rows) || !rows.length || String(rows[0].url || "") !== taskUrl) {
+        throw new Error("cluster_product_task_idempotency_conflict");
+      }
+
+      const ackResponse = await fetch(coordinatorBase + "/outbox/ack", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ event_id: eventId, lease_token: leaseToken }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const ackBody = await ackResponse.json().catch(() => ({})) as Dict;
+      if (!ackResponse.ok || ackBody.acknowledged !== true) {
+        throw new Error("coordinator_command_ack_http_" + ackResponse.status);
+      }
+      acknowledged += 1;
+    } catch (error) {
+      const message = error instanceof Error ? error.message.slice(0, 300) : "worker_command_consume_failed";
+      if (eventId && leaseToken) {
+        try {
+          await fetch(coordinatorBase + "/outbox/nack", {
+            method: "POST",
+            headers: authHeaders,
+            body: JSON.stringify({
+              event_id: eventId,
+              lease_token: leaseToken,
+              error: message,
+              retry_after_seconds: Math.min(3600, 30 * Math.pow(2, Math.min(7, attempts - 1))),
+            }),
+            signal: AbortSignal.timeout(10_000),
+          });
+        } catch { /* lease expiry remains the recovery path */ }
+      }
+      retried += 1;
+    }
+  }
+
+  return { enabled: true, shard_id: shardId, claimed: events.length, acknowledged, retried };
+}
+
 async function recordWorkerExtractionResult(
   eventType: "product.extraction.completed" | "product.extraction.failed",
   domain: string,
@@ -1284,17 +1439,24 @@ async function publishWorkerResultOutbox(
   return { enabled: true, claimed: events.length, delivered, retried };
 }
 
-async function processQueue(batchSize: number, enrichmentBatchSize = 1): Promise<Dict> {
+async function processQueue(
+  batchSize: number,
+  enrichmentBatchSize = 1,
+  admitLocalCandidates = true,
+): Promise<Dict> {
   // Only worker projects have this RPC. The coordinator keeps its existing
   // direct, local extraction queue path until it is deliberately sharded.
   const outboxConfig = await loadWorkerResultOutboxConfig();
   const size = Math.max(1, Math.min(5, Math.trunc(batchSize || 2)));
-  const admissionResponse = await dbFetch("rpc/admit_site_product_candidates", {
-    method: "POST",
-    body: JSON.stringify({ p_limit: size, p_backlog_limit: 10_000 }),
-  });
-  if (!admissionResponse.ok) throw new Error("product_candidate_admission_failed_" + admissionResponse.status);
-  const admitted = Number(await admissionResponse.json()) || 0;
+  let admitted = 0;
+  if (admitLocalCandidates) {
+    const admissionResponse = await dbFetch("rpc/admit_site_product_candidates", {
+      method: "POST",
+      body: JSON.stringify({ p_limit: size, p_backlog_limit: 10_000 }),
+    });
+    if (!admissionResponse.ok) throw new Error("product_candidate_admission_failed_" + admissionResponse.status);
+    admitted = Number(await admissionResponse.json()) || 0;
+  }
   const claimedResponse = await dbFetch("rpc/claim_product_extraction_jobs", {
     method: "POST",
     body: JSON.stringify({ p_limit: size }),
@@ -1483,7 +1645,7 @@ Deno.serve(async (req: Request) => {
       service: "universal-product-extractor",
       version: "1.0.0",
       actions: ["extract","enqueue"],
-      worker_actions: ["process","publish_cluster_results","evaluate_strategy_learning"],
+      worker_actions: ["process","process_cluster_worker","consume_cluster_commands","publish_cluster_results","evaluate_strategy_learning"],
       worker: "scheduled",
     });
   }
@@ -1501,6 +1663,20 @@ Deno.serve(async (req: Request) => {
 
   const action = String(body.action || "extract");
   try {
+    if (action === "process_cluster_worker") {
+      if (actor !== "worker") return json({ error: "worker_only" }, 403);
+      const commandConfig = await loadWorkerCommandConsumerConfig();
+      if (commandConfig.enabled !== true) {
+        return json({ enabled: false, reason: "worker_command_consuming_disabled" });
+      }
+      const consumed = await consumeCoordinatorProductCommands(Number(body.command_batch_size || 2));
+      const processed = await processQueue(Number(body.batch_size || 2), 0, false);
+      return json({ enabled: true, consumed, processed });
+    }
+    if (action === "consume_cluster_commands") {
+      if (actor !== "worker") return json({ error: "worker_only" }, 403);
+      return json(await consumeCoordinatorProductCommands(Number(body.batch_size || 2)));
+    }
     if (action === "process") {
       if (actor !== "worker") return json({ error: "worker_only" }, 403);
       return json(await processQueue(Number(body.batch_size || 2), Number(body.enrichment_batch_size ?? 1)));
