@@ -125,6 +125,7 @@ DECLARE
   v_token text;
   v_request_id bigint;
   v_url text;
+  v_runtime_ready boolean;
   v_autonomous boolean;
 BEGIN
   SELECT * INTO v_runtime
@@ -146,7 +147,7 @@ BEGIN
     RAISE EXCEPTION 'scraper_cluster_worker_token_missing';
   END IF;
 
-  v_autonomous := (
+  v_runtime_ready := (
     v_runtime.command_consuming_enabled
     AND v_runtime.result_publishing_enabled
     AND v_runtime.status IN ('standby','healthy')
@@ -155,6 +156,13 @@ BEGIN
       WHERE jobname='scraper-cluster-worker-runtime'
         AND active
     )
+  );
+
+  -- The first canary tick must be allowed to claim from an explicitly
+  -- allowlisted domain before a prior successful tick exists. Global mode
+  -- still requires this stricter, recent-success capability.
+  v_autonomous := (
+    v_runtime_ready
     AND coalesce(
       v_runtime.last_runtime_success_at > now() - interval '150 seconds',
       false
@@ -178,6 +186,7 @@ BEGIN
         'data_import',true,
         'product_extractor',true,
         'catalog_discovery',true,
+        'runtime_ready',v_runtime_ready,
         'autonomous_processing',v_autonomous
       ),
       'health',jsonb_build_object(
