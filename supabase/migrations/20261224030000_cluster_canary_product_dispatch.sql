@@ -289,28 +289,30 @@ BEGIN
     ON CONFLICT (idempotency_key) DO NOTHING
     RETURNING idempotency_key
   ),
-  persisted AS MATERIALIZED (
-    SELECT c.id
-    FROM candidates c
-    JOIN public.scraper_cluster_outbox o
-      ON o.idempotency_key = c.command_key
-     AND o.target_shard_id = c.shard_id
-     AND o.event_type = 'product.extract'
-     AND o.domain = c.domain
-     AND o.payload = jsonb_build_object(
-       'task_id', c.id,
-       'url', c.url,
-       'starting_attempts', c.attempts,
-       'max_attempts', c.max_attempts
-     )
-  ),
   marked AS (
     UPDATE public.product_extraction_queue q
     SET status = 'processing',
         locked_at = now(),
         updated_at = now()
-    FROM persisted p
-    WHERE q.id = p.id
+    FROM candidates c
+    WHERE q.id = c.id
+      AND (
+        c.command_key IN (SELECT idempotency_key FROM enqueued)
+        OR EXISTS (
+          SELECT 1
+          FROM public.scraper_cluster_outbox o
+          WHERE o.idempotency_key = c.command_key
+            AND o.target_shard_id = c.shard_id
+            AND o.event_type = 'product.extract'
+            AND o.domain = c.domain
+            AND o.payload = jsonb_build_object(
+              'task_id', c.id,
+              'url', c.url,
+              'starting_attempts', c.attempts,
+              'max_attempts', c.max_attempts
+            )
+        )
+      )
     RETURNING q.id
   )
   SELECT count(*)::integer INTO v_dispatched FROM marked;
