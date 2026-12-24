@@ -140,6 +140,12 @@ BEGIN
     v_conflict_seen := true;
   END;
   IF NOT v_conflict_seen THEN RAISE EXCEPTION 'different_event_type_reused_same_task_attempt'; END IF;
+  SELECT count(*) INTO v_outbox_count
+  FROM private.scraper_cluster_result_outbox
+  WHERE idempotency_key='product-extraction:a0000000-0000-4000-8000-000000000001:1';
+  IF v_outbox_count <> 1 THEN
+    RAISE EXCEPTION 'conflicting_event_type_created_second_outbox_row';
+  END IF;
 
   -- The publisher cannot claim events until explicitly enabled.
   SELECT count(*) INTO v_outbox_count
