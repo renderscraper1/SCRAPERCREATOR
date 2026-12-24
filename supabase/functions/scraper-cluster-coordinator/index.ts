@@ -1,5 +1,9 @@
 import { isShardHeartbeatFresh, normalizeDomain, normalizeFunctionPath, selectRendezvousShard } from "../_shared/cluster-routing.ts";
-import { getUnreadyClusterWorkerIds, isClusterDomainEnabled } from "../_shared/cluster-gates.ts";
+import {
+  getUnreadyClusterWorkerIds,
+  isClusterDomainEnabled,
+  isClusterWorkerDispatchReady,
+} from "../_shared/cluster-gates.ts";
 
 type Dict = Record<string, unknown>;
 type ShardRow = {
@@ -158,6 +162,7 @@ async function healthResponse(): Promise<Response> {
     "&heartbeat_at=gt." + encodeURIComponent(new Date(Date.now() - 120_000).toISOString()) + "&select=shard_id,capabilities",
   );
   const autonomous = healthy.filter((shard) => shard.capabilities?.autonomous_processing === true);
+  const canaryReady = healthy.filter((shard) => shard.capabilities?.runtime_ready === true);
   return json({
     service: "scraper-cluster-coordinator", version: VERSION, protocol_version: PROTOCOL_VERSION,
     schema_version: config.schema_version,
@@ -165,6 +170,7 @@ async function healthResponse(): Promise<Response> {
     canary_enabled: config.canary_enabled === true,
     canary_domain_count: Array.isArray(config.canary_domains) ? config.canary_domains.length : 0,
     healthy_shards: healthy.length,
+    canary_ready_shards: canaryReady.length,
     autonomous_shards: autonomous.length,
     max_shards: config.max_shards,
   });
@@ -250,10 +256,9 @@ async function resolveRoute(req: Request, body: Dict): Promise<Response> {
       "scraper_cluster_shards?shard_id=eq." + encodeURIComponent(String(route.shard_id)) +
       "&select=shard_id,status,schema_version,heartbeat_at,capabilities&limit=1",
     );
-    if (!owners.length || owners[0].status !== "healthy" ||
-        owners[0].schema_version !== Number(config.schema_version) ||
-        !isShardHeartbeatFresh(owners[0].heartbeat_at) ||
-        owners[0].capabilities?.autonomous_processing !== true || route.status !== "active") {
+    if (!owners.length ||
+        !isClusterWorkerDispatchReady(config, owners[0], Number(config.schema_version)) ||
+        route.status !== "active") {
       return json({ error: "domain_owner_unavailable", domain, owner_shard_id: route.shard_id,
         route_epoch: route.route_epoch, automatic_reassignment: false }, 503);
     }
@@ -267,11 +272,10 @@ async function resolveRoute(req: Request, body: Dict): Promise<Response> {
     "&heartbeat_at=gt." + encodeURIComponent(new Date(Date.now() - 120_000).toISOString()) +
     "&select=shard_id,status,schema_version,capacity_weight,heartbeat_at,capabilities",
   );
-  const autonomousCandidates = candidates.filter((candidate) =>
-    candidate.capabilities?.autonomous_processing === true &&
-    isShardHeartbeatFresh(candidate.heartbeat_at)
+  const dispatchReadyCandidates = candidates.filter((candidate) =>
+    isClusterWorkerDispatchReady(config, candidate, Number(config.schema_version))
   );
-  const selected = await selectRendezvousShard(domain, autonomousCandidates, Number(config.schema_version));
+  const selected = await selectRendezvousShard(domain, dispatchReadyCandidates, Number(config.schema_version));
   if (!selected) return json({ error: "no_healthy_schema_compatible_shards" }, 503);
   const inserted = await postRows<Dict>("scraper_cluster_domain_routes?on_conflict=domain", {
     domain, shard_id: selected.shard_id, route_epoch: 1, routing_algorithm: "weighted_rendezvous_v1",
@@ -302,16 +306,15 @@ async function enqueueOutbox(req: Request, body: Dict): Promise<Response> {
   );
   if (!routes.length || routes[0].status !== "active") return json({ error: "active_domain_route_required" }, 409);
   const owners = await readRows<{
-    status: string; schema_version: number; heartbeat_at: string | null; capabilities: Dict;
+    shard_id: string; status: string; schema_version: number;
+    heartbeat_at: string | null; capabilities: Dict;
   }>(
     "scraper_cluster_shards?shard_id=eq." + encodeURIComponent(routes[0].shard_id) +
-    "&select=status,schema_version,heartbeat_at,capabilities&limit=1",
+    "&select=shard_id,status,schema_version,heartbeat_at,capabilities&limit=1",
   );
-  if (!owners.length || owners[0].status !== "healthy" ||
-      owners[0].schema_version !== Number(config.schema_version) ||
-      !isShardHeartbeatFresh(owners[0].heartbeat_at) ||
-      owners[0].capabilities?.autonomous_processing !== true) {
-    return json({ error: "domain_owner_not_healthy" }, 503);
+  if (!owners.length ||
+      !isClusterWorkerDispatchReady(config, owners[0], Number(config.schema_version))) {
+    return json({ error: "domain_owner_not_ready_for_dispatch" }, 503);
   }
   const inserted = await postRows<Dict>("scraper_cluster_outbox?on_conflict=idempotency_key", {
     idempotency_key: idempotencyKey, target_shard_id: routes[0].shard_id, event_type: eventType, domain, payload,
@@ -331,8 +334,12 @@ async function claimOutbox(shard: ShardRow, body: Dict): Promise<Response> {
   if (config.distributed_enabled !== true && config.canary_enabled !== true) {
     return json({ error: "distributed_mode_disabled" }, 409);
   }
-  if (shard.capabilities?.autonomous_processing !== true) {
-    return json({ error: "shard_runtime_not_autonomous" }, 503);
+  if (!isClusterWorkerDispatchReady(config, shard, Number(config.schema_version))) {
+    return json({
+      error: config.distributed_enabled === true
+        ? "shard_runtime_not_autonomous"
+        : "shard_runtime_not_ready_for_canary",
+    }, 503);
   }
   const limit = Math.max(1, Math.min(50, Math.trunc(Number(body.limit || 10))));
   const leaseSeconds = Math.max(15, Math.min(900, Math.trunc(Number(body.lease_seconds || 90))));
