@@ -24,8 +24,10 @@ workflow YAML alone cannot create that policy.
 After this PR is reviewed and merged into main, open Actions → Shard data
 migration runner → Run workflow.
 
-- Use status first. It performs reads only and reports baseline tasks, exported
-  rows, delta backlog, and the current run state.
+- Use status first. It performs bounded reads only and reports the current
+  run state, baseline tasks, and four enabled worker targets. Delta-ledger
+  counts are intentionally marked unknown while exact scans overload the
+  coordinator; they are not represented as zero.
 - Use process only after reviewing status. Set confirm_production_copy=true
   to authorize bounded baseline and delta copy work in that run.
 - Use catchup only after the baseline run has completed and
@@ -98,3 +100,17 @@ The RPC is service-role-only and does not claim leases, import rows, modify
 progress, acknowledge deltas, or enable workers. Do not begin `process` or
 `catchup` while the latest delta count is unknown or coordinator queries are
 timing out.
+
+
+## Source-to-worker payload integrity
+
+Baseline export now returns the exact PostgreSQL `jsonb::text` for the
+exported row array as `rows_json_text`. The coordinator transport RPC verifies
+that the SHA-256 of those exact UTF-8 bytes matches the source export receipt.
+The runner independently recomputes that source digest before parsing any
+rows. Unsafe bigint integer tokens are retained as decimal strings, and
+PostgreSQL numeric columns are normalized to decimal strings before the
+separate worker transport JSON digest is calculated. The worker still verifies
+the digest of the exact `JSON.stringify(rows)` transport payload before
+importing it. The two digests protect different boundaries and must not be
+compared to each other.
