@@ -179,7 +179,46 @@ async function processMigration(body: Dict): Promise<Response> {
         "&order=bucket_index.asc,table_order.asc&limit=1"
       );
       if (!ready.length) {
-        // All table cursors are drained. Finalize each worker's local sequence and exact queue counter.
+        // Cursor exhaustion is not reconciliation. Ask every worker for the
+        // exact receipts written by its transactional import RPC first.
+        const workerManifests: Dict[] = [];
+        for (const target of targets) {
+          const shardId = String(target.shard_id);
+          const token = await workerToken(shardId);
+          const manifest = await workerPost(target, token, {
+            action: "reconcile",
+            run_id: runId,
+            shard_id: shardId,
+            source_project_ref: sourceProjectRef,
+          });
+          if (!manifest || !Array.isArray((manifest as Dict).receipts)) {
+            throw new Error("worker_reconciliation_manifest_invalid_" + shardId);
+          }
+          workerManifests.push({
+            ...(manifest as Dict),
+            shard_id: shardId,
+            project_ref: String(target.project_ref),
+            source_project_ref: sourceProjectRef,
+          });
+        }
+
+        const reconciliation = await dbRpc("confirm_shard_data_migration_reconciliation", {
+          p_run_id: runId,
+          p_lease_token: leaseToken,
+          p_worker_manifests: workerManifests,
+        }) as Dict;
+        if (reconciliation?.verified !== true) {
+          // Keep workers in copying state and retain the run lease so a delta
+          // copy/reprepare can resume without a false "completed" label.
+          throw new Error(
+            "migration_reconciliation_failed_" +
+            String(reconciliation?.reason || "unknown") +
+            (reconciliation?.table_name ? "_" + String(reconciliation.table_name) : "")
+          );
+        }
+
+        // Only after all 40 table/shard receipt manifests and live source counts
+        // reconcile may workers finalize and the coordinator mark the run done.
         for (const target of targets) {
           const token = await workerToken(String(target.shard_id));
           await workerPost(target, token, {
@@ -187,17 +226,20 @@ async function processMigration(body: Dict): Promise<Response> {
             shard_id: target.shard_id,
           });
         }
+
         const completed = await dbRpc("complete_shard_data_migration_run", {
           p_run_id: runId,
           p_lease_token: leaseToken,
         });
         if (completed !== true) throw new Error("migration_completion_guard_failed");
         return json({
-          run_id: runId, status: "completed",
-          processed_batches: processedBatches, rows_imported: rowsImported,
-          finalization: "all_four_workers_acknowledged",
+          run_id: runId,
+          status: "completed",
+          processed_batches: processedBatches,
+          rows_imported: rowsImported,
+          reconciliation_verified: true,
           source_rows_deleted: 0,
-          next_phase: "copy verification and live-data reconciliation before routing",
+          next_phase: "dispatcher/result-sync shadow validation before cutover",
         });
       }
 
