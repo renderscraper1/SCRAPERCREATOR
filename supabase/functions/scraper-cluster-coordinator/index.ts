@@ -1,4 +1,4 @@
-import { isShardHeartbeatFresh, normalizeDomain, selectRendezvousShard } from "../_shared/cluster-routing.ts";
+import { isShardHeartbeatFresh, normalizeDomain, normalizeFunctionPath, selectRendezvousShard } from "../_shared/cluster-routing.ts";
 
 type Dict = Record<string, unknown>;
 type ShardRow = {
@@ -385,7 +385,7 @@ async function setDistributedMode(req: Request, body: Dict): Promise<Response> {
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS_HEADERS });
-  const path = new URL(req.url).pathname.replace(/\/$/, "") || "/";
+  const path = normalizeFunctionPath(new URL(req.url).pathname, "scraper-cluster-coordinator");
   if (req.method === "GET" && (path === "/" || path === "/health")) {
     try { return await healthResponse(); } catch (error) {
       return json({ error: error instanceof Error ? error.message : "health_check_failed" }, 503);
