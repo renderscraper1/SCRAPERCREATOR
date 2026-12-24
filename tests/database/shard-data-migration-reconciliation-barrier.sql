@@ -2,42 +2,22 @@
 -- terminal until the worker receipts and current source row counts reconcile.
 DO $completion_barrier$
 DECLARE
-  v_source public.shard_data_migration_runs%ROWTYPE;
   v_test_run_id uuid := gen_random_uuid();
   v_test_lease uuid := gen_random_uuid();
   v_completed boolean;
   v_status text;
   v_reconciliation_required boolean;
 BEGIN
-  SELECT *
-  INTO v_source
-  FROM public.shard_data_migration_runs
-  ORDER BY created_at DESC
-  LIMIT 1;
-
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'coordinator migration test must prepare at least one run first';
-  END IF;
-
-  -- Clone the complete schema row but give the guard test its own run and lease.
-  INSERT INTO public.shard_data_migration_runs
-  SELECT (
-    jsonb_populate_record(
-      v_source,
-      jsonb_build_object(
-        'run_id',v_test_run_id,
-        'status','copying',
-        'lease_token',v_test_lease,
-        'lease_until',now()+interval '1 hour',
-        'reconciliation_required',true,
-        'reconciliation_verified_at',null,
-        'reconciliation_manifest',null,
-        'completed_at',null,
-        'last_error',null,
-        'updated_at',now()
-      )
-    )
-  ).*;
+  -- Keep this regression independent from the coordinator migration fixture:
+  -- that fixture runs in its own transaction and intentionally rolls back.
+  INSERT INTO public.shard_data_migration_runs(
+    run_id,status,source_project_ref,assignment_seed,copy_started_at,
+    reconciliation_required,source_domain_count,unknown_queue_rows,
+    lease_token,lease_until
+  ) VALUES (
+    v_test_run_id,'copying','dqbutacrhqqdlvcaheuh',20261224,now(),
+    true,0,0,v_test_lease,now()+interval '1 hour'
+  );
 
   -- No incomplete progress rows exist for this synthetic run, so only the
   -- reconciliation barrier can prevent an unsafe completed status.
