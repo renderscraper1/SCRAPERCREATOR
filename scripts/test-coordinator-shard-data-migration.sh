@@ -52,3 +52,15 @@ psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
   -f "$ROOT_DIR/supabase/migrations/20261224003000_shard_data_migration_delta_capture.sql"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
   -f "$ROOT_DIR/tests/database/shard-data-migration-delta-capture.sql"
+# Build the distributed control-plane schema before applying its result materializer.
+# The inbox table and shard registry are prerequisites for the materializer migration.
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+  -f "$ROOT_DIR/supabase/migrations/20261223041324_distributed_shard_control_plane.sql"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+  -f "$ROOT_DIR/supabase/migrations/20261223043000_scraper_cluster_inbox_source_shard_index.sql"
+
+# Apply and test the idempotent result inbox materializer only after its base tables exist.
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+  -f "$ROOT_DIR/supabase/migrations/20261224012000_cluster_result_inbox_materializer.sql"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+  -f "$ROOT_DIR/tests/database/cluster-result-inbox-materializer.sql"
