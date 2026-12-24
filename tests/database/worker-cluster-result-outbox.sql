@@ -14,6 +14,10 @@ DECLARE
   v_lease uuid;
   v_token text;
   v_failure jsonb;
+  v_success_payload jsonb;
+  v_failure_payload jsonb;
+  v_release jsonb;
+  v_retry_status text;
 BEGIN
   IF to_regclass('private.scraper_worker_runtime') IS NULL
      OR to_regclass('public.product_extraction_queue') IS NULL THEN
@@ -45,34 +49,33 @@ BEGIN
   )
   ON CONFLICT (id) DO UPDATE SET status='processing',attempts=1,max_attempts=5,locked_at=now(),last_error=NULL;
 
-  v_result := public.record_scraper_cluster_extraction_result(
-    'product.extraction.completed',
-    'outbox-test.example',
-    jsonb_build_object(
-      'schema_version',1,
-      'task_id','a0000000-0000-4000-8000-000000000001',
-      'task_attempt',1,
-      'idempotency_key','product-extraction:a0000000-0000-4000-8000-000000000001:1',
-      'url','https://outbox-test.example/product-a',
-      'extraction',jsonb_build_object(
-        'status','complete',
-        'confidence',0.98,
-        'platform','woocommerce',
-        'ean','7790001000008',
-        'name','Outbox test product',
-        'brand','Test brand',
-        'category','Test category',
-        'subcategory','Test subcategory',
-        'image_url','https://outbox-test.example/image.webp',
-        'price',1234.5,
-        'currency','ARS',
-        'evidence',jsonb_build_object('name',jsonb_build_object('method','jsonld','confidence',0.99)),
-        'ai_used',false,
-        'ai_input_tokens',0,
-        'ai_output_tokens',0,
-        'fetched_at',now()
-      )
+  v_success_payload := jsonb_build_object(
+    'schema_version',1,
+    'task_id','a0000000-0000-4000-8000-000000000001',
+    'task_attempt',1,
+    'idempotency_key','product-extraction:a0000000-0000-4000-8000-000000000001:1',
+    'url','https://outbox-test.example/product-a',
+    'extraction',jsonb_build_object(
+      'status','complete',
+      'confidence',0.98,
+      'platform','woocommerce',
+      'ean','7790001000008',
+      'name','Outbox test product',
+      'brand','Test brand',
+      'category','Test category',
+      'subcategory','Test subcategory',
+      'image_url','https://outbox-test.example/image.webp',
+      'price',1234.5,
+      'currency','ARS',
+      'evidence',jsonb_build_object('name',jsonb_build_object('method','jsonld','confidence',0.99)),
+      'ai_used',false,
+      'ai_input_tokens',0,
+      'ai_output_tokens',0,
+      'fetched_at',now()
     )
+  );
+  v_result := public.record_scraper_cluster_extraction_result(
+    'product.extraction.completed','outbox-test.example',v_success_payload
   );
 
   IF v_result->>'recorded' IS DISTINCT FROM 'true'
@@ -94,23 +97,7 @@ BEGIN
   IF v_outbox_count <> 1 THEN RAISE EXCEPTION 'worker_result_outbox_row_missing_or_duplicated'; END IF;
 
   v_duplicate := public.record_scraper_cluster_extraction_result(
-    'product.extraction.completed',
-    'outbox-test.example',
-    jsonb_build_object(
-      'schema_version',1,
-      'task_id','a0000000-0000-4000-8000-000000000001',
-      'task_attempt',1,
-      'idempotency_key','product-extraction:a0000000-0000-4000-8000-000000000001:1',
-      'url','https://outbox-test.example/product-a',
-      'extraction',jsonb_build_object(
-        'status','complete','confidence',0.98,'platform','woocommerce',
-        'ean','7790001000008','name','Outbox test product','brand','Test brand',
-        'category','Test category','subcategory','Test subcategory',
-        'image_url','https://outbox-test.example/image.webp','price',1234.5,'currency','ARS',
-        'evidence',jsonb_build_object('name',jsonb_build_object('method','jsonld','confidence',0.99)),
-        'ai_used',false,'ai_input_tokens',0,'ai_output_tokens',0,'fetched_at',now()
-      )
-    )
+    'product.extraction.completed','outbox-test.example',v_success_payload
   );
   IF v_duplicate->>'duplicate' IS DISTINCT FROM 'true' THEN
     RAISE EXCEPTION 'worker_result_duplicate_not_idempotent:%',v_duplicate;
@@ -179,19 +166,17 @@ BEGIN
   )
   ON CONFLICT (id) DO UPDATE SET status='processing',attempts=1,max_attempts=5,locked_at=now(),last_error=NULL;
 
+  v_failure_payload := jsonb_build_object(
+    'schema_version',1,
+    'task_id','a0000000-0000-4000-8000-000000000002',
+    'task_attempt',1,
+    'idempotency_key','product-extraction:a0000000-0000-4000-8000-000000000002:1',
+    'url','https://outbox-test.example/product-b',
+    'error',jsonb_build_object('code','http_503','message','temporary store failure','terminal',false),
+    'retry_after_seconds',30
+  );
   v_failure := public.record_scraper_cluster_extraction_result(
-    'product.extraction.failed',
-    'outbox-test.example',
-    jsonb_build_object(
-      'schema_version',1,
-      'task_id','a0000000-0000-4000-8000-000000000002',
-      'task_attempt',1,
-      'idempotency_key','product-extraction:a0000000-0000-4000-8000-000000000002:1',
-      'url','https://outbox-test.example/product-b',
-      'error',jsonb_build_object('code','http_503','message','temporary store failure','terminal',false),
-      'retry_after_seconds',30
-    ),
-    30
+    'product.extraction.failed','outbox-test.example',v_failure_payload,30
   );
 
   SELECT status,attempts INTO v_queue_status,v_attempts
@@ -199,6 +184,32 @@ BEGIN
   WHERE id='a0000000-0000-4000-8000-000000000002';
   IF v_queue_status <> 'pending' OR v_attempts <> 1 THEN
     RAISE EXCEPTION 'worker_failure_result_did_not_restore_retry_queue';
+  END IF;
+
+  SELECT * INTO v_claim
+  FROM public.claim_scraper_cluster_result_outbox(10,60)
+  WHERE event_type='product.extraction.failed'
+  LIMIT 1;
+  IF v_claim.event_id IS NULL THEN
+    RAISE EXCEPTION 'worker_failure_result_outbox_claim_failed';
+  END IF;
+  v_release := public.release_scraper_cluster_result_outbox(
+    v_claim.event_id,v_claim.lease_token,'simulated_coordinator_timeout',45
+  );
+  IF v_release->>'released' IS DISTINCT FROM 'true' OR v_release->>'status' IS DISTINCT FROM 'retry' THEN
+    RAISE EXCEPTION 'worker_result_outbox_release_retry_failed:%',v_release;
+  END IF;
+  SELECT status INTO v_retry_status
+  FROM private.scraper_cluster_result_outbox
+  WHERE event_id=v_claim.event_id;
+  IF v_retry_status <> 'retry' THEN
+    RAISE EXCEPTION 'worker_result_outbox_retry_state_not_persisted';
+  END IF;
+
+  IF has_function_privilege('anon','public.record_scraper_cluster_extraction_result(text,text,jsonb,integer)','EXECUTE')
+     OR has_function_privilege('authenticated','public.record_scraper_cluster_extraction_result(text,text,jsonb,integer)','EXECUTE')
+     OR NOT has_function_privilege('service_role','public.record_scraper_cluster_extraction_result(text,text,jsonb,integer)','EXECUTE') THEN
+    RAISE EXCEPTION 'worker_result_outbox_rpc_privileges_invalid';
   END IF;
 
   RAISE NOTICE 'BEGIN worker_result_outbox';
