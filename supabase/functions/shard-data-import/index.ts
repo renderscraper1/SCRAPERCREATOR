@@ -83,7 +83,7 @@ Deno.serve(async (req: Request) => {
       service: "shard-data-import",
       protocol_version: 1,
       mode: "copy_only",
-      actions: ["import_batch", "reconcile", "finalize"],
+      actions: ["import_batch", "import_delta_batch", "reconcile", "finalize"],
     });
   }
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
@@ -119,6 +119,61 @@ Deno.serve(async (req: Request) => {
     if (action === "finalize") {
       const result = await dbRpc("finish_shard_data_import", { p_shard_id: shardId });
       return json({ finalized: true, result });
+    }
+    if (action === "import_delta_batch") {
+      const runId = body.run_id;
+      const batchId = body.batch_id;
+      const sourceProjectRef = String(body.source_project_ref || "");
+      const tableName = String(body.table_name || "");
+      const rows = body.rows;
+      const deleteKeys = body.delete_keys;
+      const eventIds = body.event_ids;
+      const eventCount = Number(body.event_count);
+      const payloadSha256 = String(body.payload_sha256 || "");
+
+      if (!isUuid(runId) || !isUuid(batchId)) {
+        return json({ error: "run_id_and_batch_id_uuid_required" }, 400);
+      }
+      if (!/^[a-z0-9]{20}$/.test(sourceProjectRef)) {
+        return json({ error: "invalid_source_project_ref" }, 400);
+      }
+      if (!ALLOWED_TABLES.has(tableName)) return json({ error: "table_not_allowlisted" }, 400);
+      if (!Array.isArray(rows) || rows.length > 250
+          || !Array.isArray(deleteKeys) || deleteKeys.length > 250
+          || !Array.isArray(eventIds) || eventIds.length < 1
+          || !Number.isInteger(eventCount) || eventCount < 1
+          || rows.length + deleteKeys.length !== eventCount
+          || rows.length + deleteKeys.length > 250) {
+        return json({ error: "invalid_delta_rows_delete_keys_or_count" }, 400);
+      }
+      if (!eventIds.every((id) => Number.isSafeInteger(id) && id > 0)) {
+        return json({ error: "invalid_delta_event_ids" }, 400);
+      }
+      if (!/^[0-9a-f]{64}$/.test(payloadSha256)) {
+        return json({ error: "invalid_payload_digest" }, 400);
+      }
+      const transportPayload = {
+        event_ids: eventIds,
+        rows,
+        delete_keys: deleteKeys,
+      };
+      const receivedDigest = await sha256Hex(JSON.stringify(transportPayload));
+      if (receivedDigest !== payloadSha256) {
+        return json({ error: "delta_import_payload_digest_mismatch" }, 400);
+      }
+
+      const result = await dbRpc("apply_shard_data_import_delta_batch", {
+        p_run_id: runId,
+        p_shard_id: shardId,
+        p_source_project_ref: sourceProjectRef,
+        p_table_name: tableName,
+        p_batch_id: batchId,
+        p_rows: rows,
+        p_delete_keys: deleteKeys,
+        p_payload_sha256: payloadSha256,
+        p_event_count: eventCount,
+      }) as Record<string, unknown>;
+      return json(result);
     }
     if (action !== "import_batch") return json({ error: "unknown_action" }, 400);
 
