@@ -60,7 +60,7 @@ BEGIN
     RETURN jsonb_build_object('available',false,'publishing_enabled',false);
   END IF;
 
-  IF v_runtime.result_publishing_enabled THEN
+  IF v_runtime.result_publishing_enabled AND v_runtime.status IN ('standby','healthy') THEN
     SELECT decrypted_secret INTO v_token
     FROM vault.decrypted_secrets
     WHERE name='scraper_cluster_worker_token'
@@ -78,7 +78,7 @@ BEGIN
     'schema_version',v_runtime.schema_version,
     'worker_version',coalesce(v_runtime.worker_version,''),
     'runtime_status',v_runtime.status,
-    'publishing_enabled',v_runtime.result_publishing_enabled,
+    'publishing_enabled',(v_runtime.result_publishing_enabled AND v_runtime.status IN ('standby','healthy')),
     'coordinator_token',CASE WHEN v_runtime.result_publishing_enabled THEN v_token ELSE NULL END
   );
 END;
@@ -112,7 +112,7 @@ DECLARE
   v_retry_seconds integer;
   v_next_status text;
 BEGIN
-  IF p_event_type NOT IN ('product.extraction.completed','product.extraction.failed')
+  IF p_event_type IS NULL OR p_event_type NOT IN ('product.extraction.completed','product.extraction.failed')
      OR p_payload IS NULL OR jsonb_typeof(p_payload) <> 'object' THEN
     RAISE EXCEPTION 'worker_result_event_type_or_payload_invalid';
   END IF;
@@ -281,7 +281,7 @@ AS $function$
 DECLARE
   v_enabled boolean;
 BEGIN
-  SELECT result_publishing_enabled INTO v_enabled
+  SELECT (result_publishing_enabled AND status IN ('standby','healthy')) INTO v_enabled
   FROM private.scraper_worker_runtime
   WHERE singleton
   FOR UPDATE;
