@@ -58,8 +58,6 @@ psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
   -f "$ROOT_DIR/supabase/migrations/20261223041324_distributed_shard_control_plane.sql"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
   -f "$ROOT_DIR/supabase/migrations/20261223043000_scraper_cluster_inbox_source_shard_index.sql"
-psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
-  -f "$ROOT_DIR/tests/database/distributed-shard-control-plane.sql"
 
 # Apply and test the idempotent result inbox materializer only after its base tables exist.
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
