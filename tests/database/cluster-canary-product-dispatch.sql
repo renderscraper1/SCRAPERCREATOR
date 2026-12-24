@@ -4,16 +4,19 @@ DO $canary_test$
 DECLARE
   v_assigned integer;
   v_route_shard text;
+  v_second_route_shard text;
   v_sticky_shard text;
   v_dispatched integer;
   v_claimed integer;
   v_local_claimed integer;
   v_local_outside integer;
+  v_second_task_id uuid;
+  v_second_command_key text;
 BEGIN
   UPDATE public.scraper_cluster_config
   SET distributed_enabled=false,
       canary_enabled=true,
-      canary_domains=ARRAY['canary-store.example'],
+      canary_domains=ARRAY['canary-store.example','second-canary-store.example'],
       updated_at=now()
   WHERE singleton;
 
@@ -33,6 +36,7 @@ BEGIN
   ) VALUES
     ('https://canary-store.example/products/one','pending',0,4,now(),NULL,NULL),
     ('https://canary-store.example/products/two','pending',0,7,now(),NULL,NULL),
+    ('https://second-canary-store.example/products/one','pending',0,5,now(),NULL,NULL),
     ('https://outside-store.example/products/one','pending',0,5,now(),NULL,NULL)
   ON CONFLICT (url) DO UPDATE SET
     status='pending',attempts=0,max_attempts=EXCLUDED.max_attempts,
@@ -47,14 +51,17 @@ BEGIN
   END IF;
 
   v_assigned := public.assign_scraper_cluster_product_routes(100);
-  IF v_assigned <> 1 THEN
-    RAISE EXCEPTION 'canary route assignment expected one domain, got %',v_assigned;
+  IF v_assigned <> 2 THEN
+    RAISE EXCEPTION 'canary route assignment expected two domains, got %',v_assigned;
   END IF;
   SELECT shard_id INTO v_route_shard
   FROM public.scraper_cluster_domain_routes
   WHERE domain='canary-store.example' AND status='active';
-  IF v_route_shard IS NULL THEN
-    RAISE EXCEPTION 'canary route was not persisted';
+  SELECT shard_id INTO v_second_route_shard
+  FROM public.scraper_cluster_domain_routes
+  WHERE domain='second-canary-store.example' AND status='active';
+  IF v_route_shard IS NULL OR v_second_route_shard IS NULL THEN
+    RAISE EXCEPTION 'canary routes were not persisted for both domains';
   END IF;
 
   UPDATE public.scraper_cluster_shards
@@ -70,27 +77,37 @@ BEGIN
 
   v_dispatched := public.dispatch_scraper_cluster_product_jobs(10);
   IF v_dispatched <> 2 THEN
-    RAISE EXCEPTION 'expected two canary tasks dispatched, got %',v_dispatched;
+    RAISE EXCEPTION 'expected one task per canary domain, got %',v_dispatched;
   END IF;
   IF (SELECT count(*) FROM public.scraper_cluster_outbox
-      WHERE event_type='product.extract' AND domain='canary-store.example') <> 2 THEN
+      WHERE event_type='product.extract'
+        AND domain IN ('canary-store.example','second-canary-store.example')) <> 2 THEN
     RAISE EXCEPTION 'canary product tasks were not written to coordinator outbox';
+  END IF;
+  IF EXISTS (
+    SELECT domain FROM public.scraper_cluster_outbox
+    WHERE event_type='product.extract'
+      AND domain IN ('canary-store.example','second-canary-store.example')
+    GROUP BY domain HAVING count(*) <> 1
+  ) THEN
+    RAISE EXCEPTION 'dispatcher allowed more than one in-flight product per domain';
   END IF;
   IF (SELECT count(*) FROM public.scraper_cluster_outbox
       WHERE domain='outside-store.example') <> 0 THEN
     RAISE EXCEPTION 'dispatcher created an outbox event outside canary allowlist';
   END IF;
-  IF EXISTS (
-    SELECT 1 FROM public.product_extraction_queue
-    WHERE public.product_extraction_queue_domain(url)='canary-store.example'
-      AND (status <> 'processing' OR attempts <> 0 OR locked_at IS NULL)
-  ) THEN
-    RAISE EXCEPTION 'central canary queue rows must be leased without incrementing worker attempt';
+  IF (SELECT count(*) FROM public.product_extraction_queue
+      WHERE public.product_extraction_queue_domain(url)='canary-store.example'
+        AND status='processing' AND attempts=0 AND locked_at IS NOT NULL) <> 1
+     OR (SELECT count(*) FROM public.product_extraction_queue
+         WHERE public.product_extraction_queue_domain(url)='canary-store.example'
+           AND status='pending' AND attempts=0) <> 1 THEN
+    RAISE EXCEPTION 'dispatcher must lease at most one central task per domain without incrementing the worker attempt';
   END IF;
   IF EXISTS (
     SELECT 1 FROM public.scraper_cluster_outbox o
     JOIN public.product_extraction_queue q ON q.id=(o.payload->>'task_id')::uuid
-    WHERE o.domain='canary-store.example'
+    WHERE o.domain IN ('canary-store.example','second-canary-store.example')
       AND (o.payload->>'max_attempts')::integer <> q.max_attempts
   ) THEN
     RAISE EXCEPTION 'max_attempts was not preserved in product command payload';
@@ -111,9 +128,9 @@ BEGIN
 
   SELECT count(*) INTO v_claimed
   FROM public.claim_scraper_cluster_outbox(v_route_shard,20,90)
-  WHERE domain='canary-store.example';
-  IF v_claimed <> 2 THEN
-    RAISE EXCEPTION 'canary shard should claim exactly two canary commands, got %',v_claimed;
+  WHERE domain='canary-store.example' AND event_type='product.extract';
+  IF v_claimed <> 1 THEN
+    RAISE EXCEPTION 'canary shard should claim exactly one product command for its domain, got %',v_claimed;
   END IF;
   IF (SELECT status FROM public.scraper_cluster_outbox
       WHERE idempotency_key='non-canary-manual-command') <> 'pending' THEN
@@ -124,8 +141,40 @@ BEGIN
     RAISE EXCEPTION 'catalog command was claimed before catalog worker runtime is implemented';
   END IF;
 
+  -- A delivery which exhausted attempts can be safely requeued with the same
+  -- command key after the central queue lease expires; the worker-side task ID
+  -- is unchanged, so receiving it twice remains idempotent.
+  SELECT id INTO v_second_task_id
+  FROM public.product_extraction_queue
+  WHERE url='https://second-canary-store.example/products/one';
+  v_second_command_key := 'product-extraction-command:'||v_second_task_id::text||':1';
+  UPDATE public.scraper_cluster_outbox
+  SET status='dead',attempt_count=max_attempts,lease_token=NULL,lease_until=NULL
+  WHERE idempotency_key=v_second_command_key;
+  UPDATE public.product_extraction_queue
+  SET status='pending',locked_at=NULL,next_attempt_at=now()
+  WHERE id=v_second_task_id;
+
+  v_dispatched := public.dispatch_scraper_cluster_product_jobs(10);
+  IF v_dispatched <> 1 THEN
+    RAISE EXCEPTION 'expected one redelivered product task after an exhausted command, got %',v_dispatched;
+  END IF;
+  IF (SELECT status FROM public.scraper_cluster_outbox
+      WHERE idempotency_key=v_second_command_key) <> 'pending'
+     OR (SELECT attempt_count FROM public.scraper_cluster_outbox
+         WHERE idempotency_key=v_second_command_key) <> 0 THEN
+    RAISE EXCEPTION 'dead coordinator command was not safely reset for idempotent delivery';
+  END IF;
+
+  SELECT count(*) INTO v_claimed
+  FROM public.claim_scraper_cluster_outbox(v_second_route_shard,20,90)
+  WHERE domain='second-canary-store.example' AND event_type='product.extract';
+  IF v_claimed <> 1 THEN
+    RAISE EXCEPTION 'second worker route failed to claim its redelivered product command';
+  END IF;
+
   SELECT
-    count(*) FILTER (WHERE public.product_extraction_queue_domain(q.url)='canary-store.example'),
+    count(*) FILTER (WHERE public.product_extraction_queue_domain(q.url) IN ('canary-store.example','second-canary-store.example')),
     count(*) FILTER (WHERE public.product_extraction_queue_domain(q.url)='outside-store.example')
   INTO v_local_claimed,v_local_outside
   FROM public.claim_product_extraction_jobs(5) q;
@@ -153,4 +202,4 @@ $canary_test$;
 
 ROLLBACK;
 
-SELECT 'domain-scoped product canary dispatch, sticky ownership, attempt preservation, outbox claim filtering and central/shard queue separation passed' AS result;
+SELECT 'domain-scoped product canary dispatch, one-task-per-domain fairness, sticky ownership, attempt preservation, idempotent command redelivery, outbox claim filtering and central/shard queue separation passed' AS result;
