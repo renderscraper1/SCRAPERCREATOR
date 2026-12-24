@@ -1,3 +1,4 @@
+BEGIN;
 -- A run with every progress cursor marked complete must still not be
 -- terminal until the worker receipts and current source row counts reconcile.
 DO $completion_barrier$
@@ -48,3 +49,4 @@ END;
 $completion_barrier$;
 
 SELECT 'shard migration reconciliation barrier regression passed' AS result;
+ROLLBACK;
