@@ -1,6 +1,6 @@
 export type ClusterDispatchConfig = {
-  distributed_enabled?: boolean;
-  canary_enabled?: boolean;
+  distributed_enabled?: unknown;
+  canary_enabled?: unknown;
   canary_domains?: unknown;
 };
 
