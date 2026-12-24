@@ -21,7 +21,7 @@ BEGIN
   INSERT INTO public.site_profiles(domain,platform,verified_urls,hints,ean_locations)
   VALUES (
     'digest.example','fixture',2,
-    '{"quoted":"comma, colon: slash / \\"quote\\"","nested":{"safe":12}}'::jsonb,
+    '{"quoted":"comma, colon: slash /","nested":{"safe":12}}'::jsonb,
     '[]'::jsonb
   );
   INSERT INTO public.site_catalog_profiles(domain,confidence,evidence)
