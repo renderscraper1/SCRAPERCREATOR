@@ -268,8 +268,12 @@ function normalizeClusterDiscoverySource(value: unknown, expectedDomain: string)
   return parsed.toString();
 }
 
-function sameClusterCategoryContext(actualValue: unknown, expected: Dict | null): boolean {
-  const actual = normalizeClusterCategoryContext(actualValue, "");
+function sameClusterCategoryContext(
+  actualValue: unknown,
+  expected: Dict | null,
+  expectedDomain: string,
+): boolean {
+  const actual = normalizeClusterCategoryContext(actualValue, expectedDomain);
   if (expected === null) return actual === null;
   if (actual === null) return false;
   const actualPath = Array.isArray(actual.breadcrumb_path) ? actual.breadcrumb_path : [];
@@ -1326,7 +1330,7 @@ async function consumeCoordinatorProductCommands(requestedLimit = 2): Promise<Di
       if (!Array.isArray(rows) || !rows.length ||
           String(rows[0].url || "") !== taskUrl ||
           String(rows[0].discovered_from || "") !== String(discoveredFrom || "") ||
-          !sameClusterCategoryContext(rows[0].cluster_category_context, categoryContext)) {
+          !sameClusterCategoryContext(rows[0].cluster_category_context, categoryContext, expectedDomain)) {
         throw new Error("cluster_product_task_idempotency_conflict");
       }
 
