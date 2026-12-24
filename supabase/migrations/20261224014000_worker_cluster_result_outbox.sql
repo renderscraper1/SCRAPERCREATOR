@@ -296,9 +296,10 @@ AS $function$
 DECLARE
   v_enabled boolean;
 BEGIN
-  SELECT (result_publishing_enabled AND status IN ('standby','healthy')) INTO v_enabled
-  FROM private.scraper_worker_runtime
-  WHERE singleton
+  SELECT (r.result_publishing_enabled AND r.status IN ('standby','healthy'))
+  INTO v_enabled
+  FROM private.scraper_worker_runtime AS r
+  WHERE r.singleton
   FOR UPDATE;
 
   IF v_enabled IS DISTINCT FROM true THEN
