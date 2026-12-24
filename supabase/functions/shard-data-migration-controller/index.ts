@@ -118,7 +118,7 @@ async function releaseLease(runId: string, leaseToken: string, error: string | n
 async function progressStatus(runId: string): Promise<Dict> {
   const [runRows, progressRows] = await Promise.all([
     dbRows("shard_data_migration_runs?run_id=eq." + encodeURIComponent(runId) +
-      "&select=run_id,status,assignment_seed,source_domain_count,unknown_queue_rows,created_at,started_at,completed_at,last_error&limit=1"),
+      "&select=run_id,status,assignment_seed,source_domain_count,unknown_queue_rows,created_at,started_at,completed_at,last_error,delta_capture_enabled&limit=1"),
     dbRows("shard_data_migration_progress?run_id=eq." + encodeURIComponent(runId) +
       "&select=shard_id,bucket_index,table_name,rows_exported,batches_completed,is_complete,last_error&order=bucket_index.asc,table_order.asc"),
   ]);
@@ -166,157 +166,301 @@ async function processMigration(body: Dict): Promise<Response> {
 
   try {
     const runRows = await dbRows("shard_data_migration_runs?run_id=eq." +
-      encodeURIComponent(runId) + "&select=run_id,source_project_ref,status&limit=1");
-    if (!runRows.length || runRows[0].status !== "copying") throw new Error("migration_run_not_copying");
+      encodeURIComponent(runId) + "&select=run_id,source_project_ref,status,delta_capture_enabled&limit=1");
+    const isCatchup = String(body.action || "process") === "catchup";
+    if (!runRows.length
+        || (runRows[0].status !== "copying" && !(isCatchup && runRows[0].status === "completed" && runRows[0].delta_capture_enabled === true))) {
+      throw new Error("migration_run_not_copying_or_catchup_not_enabled");
+    }
     const sourceProjectRef = String(runRows[0].source_project_ref);
     const targets = await dbRows("shard_data_migration_targets?enabled=eq.true&select=shard_id,project_ref,project_url,bucket_index&order=bucket_index.asc");
     if (targets.length !== 4) throw new Error("exactly_four_enabled_worker_targets_required");
 
-    for (let index = 0; index < maxBatches; index++) {
-      const ready = await dbRows(
+    for (let round = 0; round < maxBatches; round++) {
+      // Work one batch per shard concurrently. This avoids draining all ten
+      // tables into worker-8991 before the other three destinations begin.
+      const pendingProgress = await dbRows(
         "shard_data_migration_progress?run_id=eq." + encodeURIComponent(runId) +
         "&is_complete=eq.false&select=run_id,shard_id,bucket_index,table_name,last_cursor,table_order" +
-        "&order=bucket_index.asc,table_order.asc&limit=1"
+        "&order=table_order.asc,bucket_index.asc"
       );
-      if (!ready.length) {
-        // Cursor exhaustion is not reconciliation. Ask every worker for the
-        // exact receipts written by its transactional import RPC first.
-        const workerManifests: Dict[] = [];
-        for (const target of targets) {
-          const shardId = String(target.shard_id);
+      const firstTaskByShard = new Map<string, Dict>();
+      for (const item of pendingProgress) {
+        const shard = String(item.shard_id);
+        if (!firstTaskByShard.has(shard)) firstTaskByShard.set(shard, item);
+      }
+      const baseTasks = [...firstTaskByShard.values()].slice(0, 4);
+
+      if (baseTasks.length > 0) {
+        const results = await Promise.all(baseTasks.map(async (progress) => {
+          const shardId = String(progress.shard_id);
+          const tableName = String(progress.table_name);
+          const target = targets.find((x) => x.shard_id === shardId);
+          if (!target) throw new Error("migration_target_missing_" + shardId);
+
+          const exported = await dbRpc("export_shard_data_migration_batch", {
+            p_run_id: runId,
+            p_lease_token: leaseToken,
+            p_shard_id: shardId,
+            p_table_name: tableName,
+            p_after_cursor: progress.last_cursor ?? null,
+            p_limit: batchSize,
+          });
+          if (!exported || !Array.isArray(exported.rows)) {
+            throw new Error("migration_export_invalid_response");
+          }
+
+          const rowCount = Number(exported.row_count || 0);
+          if (rowCount === 0) {
+            await dbRpc("advance_shard_data_migration_progress", {
+              p_run_id: runId,
+              p_lease_token: leaseToken,
+              p_shard_id: shardId,
+              p_table_name: tableName,
+              p_after_cursor: progress.last_cursor ?? null,
+              p_next_cursor: exported.next_cursor ?? null,
+              p_batch_id: null,
+              p_payload_sha256: null,
+              p_row_count: 0,
+              p_done: true,
+            });
+            return { shardId, tableName, rows: 0, batches: 0 };
+          }
+
+          const sourceDigest = String(exported.payload_sha256 || "");
+          if (!/^[0-9a-f]{64}$/.test(sourceDigest) || rowCount !== exported.rows.length) {
+            throw new Error("migration_export_digest_or_count_invalid");
+          }
+          const payloadDigest = await sha256Hex(JSON.stringify(exported.rows));
+          const deterministic = await sha256Hex([
+            runId, shardId, tableName, String(progress.last_cursor ?? "START"), payloadDigest,
+          ].join(":"));
+          const batchId = digestToUuid(deterministic);
           const token = await workerToken(shardId);
-          const manifest = await workerPost(target, token, {
-            action: "reconcile",
+          const imported = await workerPost(target, token, {
+            action: "import_batch",
             run_id: runId,
             shard_id: shardId,
             source_project_ref: sourceProjectRef,
+            table_name: tableName,
+            batch_id: batchId,
+            rows: exported.rows,
+            row_count: rowCount,
+            payload_sha256: payloadDigest,
           });
-          if (!manifest || !Array.isArray((manifest as Dict).receipts)) {
-            throw new Error("worker_reconciliation_manifest_invalid_" + shardId);
+          if (imported.applied !== true || imported.payload_sha256 !== payloadDigest) {
+            throw new Error("worker_import_receipt_invalid_" + shardId + "_" + tableName);
           }
-          workerManifests.push({
-            ...(manifest as Dict),
-            shard_id: shardId,
-            project_ref: String(target.project_ref),
-            source_project_ref: sourceProjectRef,
+          await dbRpc("advance_shard_data_migration_progress", {
+            p_run_id: runId,
+            p_lease_token: leaseToken,
+            p_shard_id: shardId,
+            p_table_name: tableName,
+            p_after_cursor: progress.last_cursor ?? null,
+            p_next_cursor: exported.next_cursor ?? null,
+            p_batch_id: batchId,
+            p_payload_sha256: payloadDigest,
+            p_row_count: rowCount,
+            p_done: exported.done === true,
           });
-        }
+          return { shardId, tableName, rows: rowCount, batches: 1 };
+        }));
 
-        const reconciliation = await dbRpc("confirm_shard_data_migration_reconciliation", {
-          p_run_id: runId,
-          p_lease_token: leaseToken,
-          p_worker_manifests: workerManifests,
-        }) as Dict;
-        if (reconciliation?.verified !== true) {
-          // Keep workers in copying state and retain the run lease so a delta
-          // copy/reprepare can resume without a false "completed" label.
-          throw new Error(
-            "migration_reconciliation_failed_" +
-            String(reconciliation?.reason || "unknown") +
-            (reconciliation?.table_name ? "_" + String(reconciliation.table_name) : "")
-          );
+        for (const result of results) {
+          rowsImported += result.rows;
+          processedBatches += result.batches;
+          lastShard = result.shardId;
+          lastTable = result.tableName;
         }
-
-        // Only after all 40 table/shard receipt manifests and live source counts
-        // reconcile may workers finalize and the coordinator mark the run done.
-        for (const target of targets) {
-          const token = await workerToken(String(target.shard_id));
-          await workerPost(target, token, {
-            action: "finalize",
-            shard_id: target.shard_id,
-          });
-        }
-
-        const completed = await dbRpc("complete_shard_data_migration_run", {
-          p_run_id: runId,
-          p_lease_token: leaseToken,
-        });
-        if (completed !== true) throw new Error("migration_completion_guard_failed");
-        return json({
-          run_id: runId,
-          status: "completed",
-          processed_batches: processedBatches,
-          rows_imported: rowsImported,
-          reconciliation_verified: true,
-          source_rows_deleted: 0,
-          next_phase: "dispatcher/result-sync shadow validation before cutover",
-        });
+        continue;
       }
 
-      const progress = ready[0];
-      const shardId = String(progress.shard_id);
-      const tableName = String(progress.table_name);
-      const target = targets.find((x) => x.shard_id === shardId);
-      if (!target) throw new Error("migration_target_missing_" + shardId);
+      // The baseline cursors are drained. Replay changed keys until the delta
+      // ledger is empty. A null owner means a new/unassigned domain and must
+      // block reconciliation rather than silently dropping that write.
+      const unassignedDeltas = await dbRows(
+        "shard_data_migration_deltas?run_id=eq." + encodeURIComponent(runId) +
+        "&processed_at=is.null&shard_id=is.null&select=delta_id,table_name,canonical_domain&order=delta_id.asc&limit=1"
+      );
+      if (unassignedDeltas.length) {
+        const item = unassignedDeltas[0];
+        throw new Error(
+          "migration_delta_unassigned_domain_" + String(item.canonical_domain || "unknown") +
+          "_" + String(item.table_name)
+        );
+      }
 
-      const exported = await dbRpc("export_shard_data_migration_batch", {
-        p_run_id: runId,
-        p_lease_token: leaseToken,
-        p_shard_id: shardId,
-        p_table_name: tableName,
-        p_after_cursor: progress.last_cursor ?? null,
-        p_limit: batchSize,
-      });
-      if (!exported || !Array.isArray(exported.rows)) throw new Error("migration_export_invalid_response");
+      const pendingDeltaRows = await dbRows(
+        "shard_data_migration_deltas?run_id=eq." + encodeURIComponent(runId) +
+        "&processed_at=is.null&select=delta_id,shard_id,table_name&order=delta_id.asc&limit=1000"
+      );
+      const firstDeltaByShard = new Map<string, Dict>();
+      for (const item of pendingDeltaRows) {
+        const shard = String(item.shard_id || "");
+        if (shard && !firstDeltaByShard.has(shard)) firstDeltaByShard.set(shard, item);
+      }
+      const deltaTasks = [...firstDeltaByShard.values()].slice(0, 4);
 
-      const rowCount = Number(exported.row_count || 0);
-      if (rowCount === 0) {
-        await dbRpc("advance_shard_data_migration_progress", {
-          p_run_id: runId,
-          p_lease_token: leaseToken,
-          p_shard_id: shardId,
-          p_table_name: tableName,
-          p_after_cursor: progress.last_cursor ?? null,
-          p_next_cursor: exported.next_cursor ?? null,
-          p_batch_id: null,
-          p_payload_sha256: null,
-          p_row_count: 0,
-          p_done: true,
-        });
-      } else {
-        const sourceDigest = String(exported.payload_sha256 || "");
-        if (!/^[0-9a-f]{64}$/.test(sourceDigest) || rowCount !== exported.rows.length) {
-          throw new Error("migration_export_digest_or_count_invalid");
+      if (deltaTasks.length > 0) {
+        const results = await Promise.all(deltaTasks.map(async (item) => {
+          const shardId = String(item.shard_id);
+          const tableName = String(item.table_name);
+          const target = targets.find((x) => x.shard_id === shardId);
+          if (!target) throw new Error("migration_delta_target_missing_" + shardId);
+
+          const exported = await dbRpc("export_shard_data_migration_delta_batch", {
+            p_run_id: runId,
+            p_lease_token: leaseToken,
+            p_shard_id: shardId,
+            p_table_name: tableName,
+            p_limit: Math.min(batchSize, 250),
+          });
+          const eventIds = exported?.event_ids;
+          const deltaRows = exported?.rows;
+          const deleteKeys = exported?.delete_keys;
+          const eventCount = Number(exported?.event_count || 0);
+          if (!Array.isArray(eventIds) || !Array.isArray(deltaRows) ||
+              !Array.isArray(deleteKeys) || !Number.isInteger(eventCount)) {
+            throw new Error("migration_delta_export_invalid_response");
+          }
+          if (eventCount === 0) return { shardId, tableName, rows: 0, batches: 0 };
+          if (deltaRows.length + deleteKeys.length !== eventCount || !eventIds.length) {
+            throw new Error("migration_delta_export_count_mismatch");
+          }
+
+          // Property order is part of the authenticated transport digest and
+          // must match the worker endpoint's exact JSON.stringify payload.
+          const transportPayload = {
+            event_ids: eventIds,
+            rows: deltaRows,
+            delete_keys: deleteKeys,
+          };
+          const payloadDigest = await sha256Hex(JSON.stringify(transportPayload));
+          const deterministic = await sha256Hex([
+            runId, shardId, tableName, eventIds.join(","), payloadDigest,
+          ].join(":"));
+          const batchId = digestToUuid(deterministic);
+          const token = await workerToken(shardId);
+          const imported = await workerPost(target, token, {
+            action: "import_delta_batch",
+            run_id: runId,
+            shard_id: shardId,
+            source_project_ref: sourceProjectRef,
+            table_name: tableName,
+            batch_id: batchId,
+            event_ids: eventIds,
+            rows: deltaRows,
+            delete_keys: deleteKeys,
+            event_count: eventCount,
+            payload_sha256: payloadDigest,
+          });
+          if (imported.applied !== true || imported.payload_sha256 !== payloadDigest) {
+            throw new Error("worker_delta_import_receipt_invalid_" + shardId + "_" + tableName);
+          }
+          await dbRpc("ack_shard_data_migration_delta_batch", {
+            p_run_id: runId,
+            p_lease_token: leaseToken,
+            p_shard_id: shardId,
+            p_table_name: tableName,
+            p_event_ids: eventIds,
+            p_batch_id: batchId,
+            p_payload_sha256: payloadDigest,
+            p_row_count: eventCount,
+          });
+          return { shardId, tableName, rows: eventCount, batches: 1 };
+        }));
+
+        for (const result of results) {
+          rowsImported += result.rows;
+          processedBatches += result.batches;
+          lastShard = result.shardId;
+          lastTable = result.tableName;
         }
-        // Hash the JSON representation that actually crosses the Edge-to-Edge boundary.
-        // This avoids PostgreSQL numeric-scale vs JavaScript number serialization differences.
-        const payloadDigest = await sha256Hex(JSON.stringify(exported.rows));
-        const deterministic = await sha256Hex([
-          runId, shardId, tableName, String(progress.last_cursor ?? "START"), payloadDigest,
-        ].join(":"));
-        const batchId = digestToUuid(deterministic);
+        continue;
+      }
+
+      // Baseline and delta queues are empty. Verify receipts and physical row
+      // counts while the coordinator's exclusive delta barrier is held.
+      const workerManifests: Dict[] = [];
+      for (const target of targets) {
+        const shardId = String(target.shard_id);
         const token = await workerToken(shardId);
-        const imported = await workerPost(target, token, {
-          action: "import_batch",
+        const manifest = await workerPost(target, token, {
+          action: "reconcile",
           run_id: runId,
           shard_id: shardId,
           source_project_ref: sourceProjectRef,
-          table_name: tableName,
-          batch_id: batchId,
-          rows: exported.rows,
-          row_count: rowCount,
-          payload_sha256: payloadDigest,
         });
-        if (imported.applied !== true || imported.payload_sha256 !== payloadDigest) {
-          throw new Error("worker_import_receipt_invalid_" + shardId + "_" + tableName);
+        if (!manifest || !Array.isArray((manifest as Dict).receipts)) {
+          throw new Error("worker_reconciliation_manifest_invalid_" + shardId);
         }
-        await dbRpc("advance_shard_data_migration_progress", {
-          p_run_id: runId,
-          p_lease_token: leaseToken,
-          p_shard_id: shardId,
-          p_table_name: tableName,
-          p_after_cursor: progress.last_cursor ?? null,
-          p_next_cursor: exported.next_cursor ?? null,
-          p_batch_id: batchId,
-          p_payload_sha256: payloadDigest,
-          p_row_count: rowCount,
-          p_done: exported.done === true,
+        workerManifests.push({
+          ...(manifest as Dict),
+          shard_id: shardId,
+          project_ref: String(target.project_ref),
+          source_project_ref: sourceProjectRef,
         });
-        rowsImported += rowCount;
-        processedBatches++;
       }
-      lastShard = shardId;
-      lastTable = tableName;
+
+      const reconciliation = await dbRpc("confirm_shard_data_migration_reconciliation", {
+        p_run_id: runId,
+        p_lease_token: leaseToken,
+        p_worker_manifests: workerManifests,
+      }) as Dict;
+      if (reconciliation?.verified !== true) {
+        throw new Error(
+          "migration_reconciliation_failed_" +
+          String(reconciliation?.reason || "unknown") +
+          (reconciliation?.table_name ? "_" + String(reconciliation.table_name) : "")
+        );
+      }
+
+      if (runRows[0].status === "completed") {
+        const pendingAfterCheck = await dbRows(
+          "shard_data_migration_deltas?run_id=eq." + encodeURIComponent(runId) +
+          "&processed_at=is.null&select=delta_id&limit=1"
+        );
+        if (pendingAfterCheck.length) continue;
+        const status = await progressStatus(runId);
+        await releaseLease(runId, leaseToken, null);
+        return json({
+          run_id: runId,
+          status: "completed_caught_up",
+          processed_batches: processedBatches,
+          rows_imported: rowsImported,
+          reconciliation_verified: true,
+          progress: status,
+          source_rows_deleted: 0,
+        });
+      }
+
+      const completed = await dbRpc("complete_shard_data_migration_run", {
+        p_run_id: runId,
+        p_lease_token: leaseToken,
+      });
+      if (completed !== true) {
+        // A writer may have committed a fresh delta between the manifest and
+        // completion barriers. Do not finalize; let the next bounded request
+        // import the newly recorded key.
+        continue;
+      }
+
+      for (const target of targets) {
+        const token = await workerToken(String(target.shard_id));
+        await workerPost(target, token, {
+          action: "finalize",
+          shard_id: target.shard_id,
+        });
+      }
+      return json({
+        run_id: runId,
+        status: "completed",
+        processed_batches: processedBatches,
+        rows_imported: rowsImported,
+        reconciliation_verified: true,
+        source_rows_deleted: 0,
+        next_phase: "dispatcher/result-sync shadow validation before cutover",
+      });
     }
 
     const status = await progressStatus(runId);
@@ -364,7 +508,7 @@ Deno.serve(async (req: Request) => {
   if (!(await authorized(req))) return json({ error: "migration_admin_unauthorized" }, 401);
 
   const action = String(body.action || "process");
-  if (action === "process") {
+  if (action === "process" || action === "catchup") {
     try {
       return await processMigration(body);
     } catch (error) {
