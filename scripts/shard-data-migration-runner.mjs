@@ -234,8 +234,9 @@ export function buildRunConfig(env = process.env) {
     runId,
     supabaseUrl,
     serviceKey,
-    batchSize: boundedInteger(env.MIGRATION_BATCH_SIZE, "MIGRATION_BATCH_SIZE", 250, 1, 500),
-    maxCycles: boundedInteger(env.MIGRATION_MAX_CYCLES, "MIGRATION_MAX_CYCLES", 64, 1, 80),
+    batchSize: boundedInteger(env.MIGRATION_BATCH_SIZE, "MIGRATION_BATCH_SIZE", 50, 1, 500),
+    maxCycles: boundedInteger(env.MIGRATION_MAX_CYCLES, "MIGRATION_MAX_CYCLES", 1, 1, 80),
+    workerConcurrency: boundedInteger(env.MIGRATION_WORKER_CONCURRENCY, "MIGRATION_WORKER_CONCURRENCY", 1, 1, WORKERS),
   };
 }
 
@@ -618,12 +619,12 @@ async function importDelta(config, runId, sourceRef, leaseToken, pending, target
   return { shard_id: shardId, table_name: tableName, events: body.event_count, batches: 1 };
 }
 
-async function runRound(config, runId, sourceRef, leaseToken, targets, tokens, batchSize) {
+async function runRound(config, runId, sourceRef, leaseToken, targets, tokens, batchSize, workerConcurrency) {
   const progress = await getProgress(config, runId);
   const incomplete = progress.filter((item) => item.is_complete !== true);
 
   if (incomplete.length) {
-    const results = await Promise.allSettled(firstTaskPerWorker(incomplete).map((item) =>
+    const results = await Promise.allSettled(firstTaskPerWorker(incomplete).slice(0, workerConcurrency).map((item) =>
       importBaseline(config, runId, sourceRef, leaseToken, item, targets, tokens, batchSize),
     ));
     const successes = results.filter((item) => item.status === "fulfilled").map((item) => item.value);
@@ -660,7 +661,7 @@ async function runRound(config, runId, sourceRef, leaseToken, targets, tokens, b
   }
 
   if (firstByShard.size) {
-    const results = await Promise.allSettled([...firstByShard.values()].slice(0, WORKERS).map((item) =>
+    const results = await Promise.allSettled([...firstByShard.values()].slice(0, workerConcurrency).map((item) =>
       importDelta(config, runId, sourceRef, leaseToken, item, targets, tokens, batchSize),
     ));
     const successes = results.filter((item) => item.status === "fulfilled").map((item) => item.value);
@@ -784,7 +785,7 @@ async function executeMigration(config) {
       for (let round = 1; round <= maxRounds; round += 1) {
         const result = await runRound(
           config, config.runId, String(run.source_project_ref),
-          leaseToken, targets, tokens, config.batchSize,
+          leaseToken, targets, tokens, config.batchSize, config.workerConcurrency,
         );
         totalBatches += Number(result.batches || 0);
 
@@ -796,6 +797,8 @@ async function executeMigration(config) {
               action: config.action,
               cycles: cycle,
               rounds_in_last_lease: round,
+              batch_size: config.batchSize,
+              worker_concurrency: config.workerConcurrency,
               batches_applied_this_execution: totalBatches,
               completed: true,
             },
@@ -831,6 +834,8 @@ async function executeMigration(config) {
     runner: {
       action: config.action,
       cycles_requested: maxCycles,
+      batch_size: config.batchSize,
+      worker_concurrency: config.workerConcurrency,
       batches_applied_this_execution: totalBatches,
       lease_unavailable: leaseUnavailable,
       completed: false,
@@ -847,6 +852,7 @@ async function main() {
     run_id: config.runId,
     action: config.action,
     batch_size_requested: config.batchSize,
+    worker_concurrency: config.workerConcurrency,
     max_cycles: config.maxCycles,
     source_rows_deleted: 0,
     note: "Manual copy runner; no controller Edge Function calls, no automatic triggers, no source-row deletion.",

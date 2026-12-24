@@ -23,15 +23,20 @@ on:
         type: boolean
         default: false
       batch_size:
-        description: Maximum rows or events per worker batch
+        description: Maximum rows or events per worker batch (conservative default)
         required: true
         type: number
-        default: 250
+        default: 50
+      worker_concurrency:
+        description: Worker projects processing batches in parallel (1-4)
+        required: true
+        type: number
+        default: 1
       max_cycles:
-        description: Bounded lease cycles for baseline processing
+        description: Bounded lease cycles for baseline processing (one by default)
         required: true
         type: number
-        default: 64
+        default: 1
 
 permissions:
   contents: read
@@ -65,5 +70,6 @@ jobs:
           MIGRATION_ACTION: ${{ inputs.action }}
           MIGRATION_CONFIRM_COPY: ${{ inputs.confirm_production_copy }}
           MIGRATION_BATCH_SIZE: ${{ inputs.batch_size }}
+          MIGRATION_WORKER_CONCURRENCY: ${{ inputs.worker_concurrency }}
           MIGRATION_MAX_CYCLES: ${{ inputs.max_cycles }}
         run: node scripts/shard-data-migration-runner.mjs
