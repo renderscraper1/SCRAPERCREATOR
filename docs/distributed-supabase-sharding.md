@@ -38,14 +38,19 @@ The worker migration creates `scraper-cluster-worker-runtime` inactive. Each wor
 - `command_consuming_enabled`
 - `result_publishing_enabled`
 
-The heartbeat reports `autonomous_processing=true` only when both flags are enabled, the worker is in `standby` or `healthy`, the worker runtime cron is active, and the consumer has recorded a successful runtime tick within the last 150 seconds. Heartbeat delivery uses a 15-second `pg_net` timeout so transient DNS resolution delays do not immediately mark the shard stale. A stale or failed loop automatically removes the capability signal. This capability signal is evidence that the loop is completing, not proof of a successful product extraction; the coordinator inbox and result receipts still have to be checked. New domain assignments, dispatcher sends, and command claims also require this capability. A worker may still acknowledge a previously claimed lease or return an in-flight result while the capability is being withdrawn.
+The heartbeat reports two distinct capabilities:
+- `runtime_ready=true` when both worker flags are enabled, the worker is in `standby` or `healthy`, and the runtime cron is active. This permits a worker to receive an explicitly allowlisted canary command before its first successful tick.
+- `autonomous_processing=true` only when `runtime_ready` is true and the consumer has recorded a successful runtime tick within the last 150 seconds.
+
+This separation avoids a first-tick deadlock: the coordinator must allow the canary's first command to be claimed before the worker can prove a successful run. In canary mode, route assignment, command enqueue, and command claim require `runtime_ready`; in global mode they require `autonomous_processing`. Global activation still requires every registered, non-disabled worker to be healthy, schema-compatible, heartbeat-fresh, and autonomous. Heartbeat delivery uses a 15-second `pg_net` timeout. A stale runtime success removes `autonomous_processing` while preserving `runtime_ready` as long as the consumer remains configured and its cron is active. A canary receipt still requires a real coordinator inbox materialization and result receipt; a capability heartbeat alone is not extraction proof.
 
 Activation order:
-1. Apply the coordinator canary-dispatch migration and the worker command-consumer migration to the intended projects. Deploy the matching coordinator and extractor Edge Function code.
-2. Keep `distributed_enabled=false`. Set a small explicit canary allowlist and create one sticky domain route for each worker being tested. Use a real central queue task; do not seed made-up product results.
-3. Enable both worker flags and activate the worker runtime cron. Confirm each worker heartbeat advertises autonomous processing.
-4. Activate the coordinator dispatcher and inbox-materializer crons. Confirm every canary task is claimed by exactly one worker, the local result outbox is delivered, the central inbox is materialized, and one result receipt is written. Replays must not produce duplicate central products or increment an attempt twice.
-5. Only after all four workers pass, remove the canary restriction, enable `distributed_enabled=true`, and keep the dispatcher/materializer and worker runtime crons active.
+1. Apply the coordinator canary-dispatch and staged-readiness migrations, and the worker command-consumer, heartbeat-timeout, and runtime-readiness migrations. Deploy the matching coordinator and extractor Edge Function code.
+2. Keep `distributed_enabled=false`. Turn on `canary_enabled` with an empty allowlist, no routes, and both coordinator dispatcher/materializer crons inactive.
+3. Enable both worker flags and activate each worker runtime cron. Send a heartbeat after the runtime cron is active; it should advertise `runtime_ready=true` and `autonomous_processing=false`. Run one empty canary tick with no allowed domains. The tick must claim zero commands, publish zero results, and record a runtime-success timestamp. The next heartbeat should then advertise `autonomous_processing=true`.
+4. Only after all intended workers pass the empty tick, add a small explicit domain allowlist and create sticky routes. Use real central queue tasks; do not seed made-up product results. Canary route assignment/claims accept `runtime_ready`, so a previously unproven worker can execute its first real task.
+5. Manually dispatch a bounded canary batch while the periodic dispatcher remains inactive. Confirm each task is claimed by exactly one worker, durably persisted locally, extracted, placed in the local result outbox, delivered to the coordinator inbox, materialized, and represented by one central result receipt. Replays must not create duplicate products or increment an attempt twice.
+6. After the four worker receipts are verified, activate the coordinator dispatcher/materializer crons. Only after every registered worker remains autonomous should the canary restriction be removed and `distributed_enabled=true` enabled.
 
 If any canary fails, disable the canary and worker runtime flags/jobs. Do not turn on global distribution to “see whether it works.”
 
