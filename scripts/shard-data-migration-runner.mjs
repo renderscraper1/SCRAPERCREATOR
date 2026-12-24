@@ -797,6 +797,8 @@ async function executeMigration(config) {
               action: config.action,
               cycles: cycle,
               rounds_in_last_lease: round,
+              batch_size: config.batchSize,
+              worker_concurrency: config.workerConcurrency,
               batches_applied_this_execution: totalBatches,
               completed: true,
             },
@@ -832,6 +834,8 @@ async function executeMigration(config) {
     runner: {
       action: config.action,
       cycles_requested: maxCycles,
+      batch_size: config.batchSize,
+      worker_concurrency: config.workerConcurrency,
       batches_applied_this_execution: totalBatches,
       lease_unavailable: leaseUnavailable,
       completed: false,
