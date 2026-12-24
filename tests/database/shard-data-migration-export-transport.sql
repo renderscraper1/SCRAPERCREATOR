@@ -34,6 +34,7 @@ BEGIN
     9999999999.9999,'ARS'
   );
   INSERT INTO public.product_extraction_runs(id,url,domain,status)
+  OVERRIDING SYSTEM VALUE
   VALUES (
     9223372036854775806,
     'https://digest.example/product',
