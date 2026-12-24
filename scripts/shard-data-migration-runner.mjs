@@ -53,7 +53,7 @@ export function parseJsonPreservingUnsafeIntegers(rawJson) {
     return JSON.parse(rawJson, (key, value, context) => {
       if (typeof value === "number" && Number.isInteger(value) && !Number.isSafeInteger(value)) {
         const source = context?.source;
-        if (typeof source !== "string" || !/^-?\\d+$/.test(source)) {
+        if (typeof source !== "string" || !/^-?\d+$/.test(source)) {
           throw new Error("unsafe_integer_source_token_unavailable");
         }
         return source;
