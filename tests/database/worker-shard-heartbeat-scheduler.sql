@@ -171,6 +171,30 @@ BEGIN
     RAISE EXCEPTION 'heartbeat provisioning must never activate autonomous processing';
   END IF;
 
+  -- An intentionally disabled worker is a permanent stop signal. Provisioning
+  -- must not silently turn it back into standby or recreate a heartbeat schedule.
+  UPDATE private.scraper_worker_runtime
+  SET status='disabled',updated_at=now()
+  WHERE singleton;
+
+  BEGIN
+    PERFORM public.provision_scraper_cluster_worker_identity(
+      'worker-test-0001','https://aaaaaaaaaaaaaaaaaaaa.supabase.co','worker-runtime-test-v1'
+    );
+    RAISE EXCEPTION 'disabled worker was unexpectedly provisioned';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM='disabled worker was unexpectedly provisioned' THEN RAISE; END IF;
+    IF SQLERRM <> 'worker_must_be_standby_before_identity_provisioning' THEN RAISE; END IF;
+  END;
+
+  IF (SELECT status FROM private.scraper_worker_runtime WHERE singleton) <> 'disabled' THEN
+    RAISE EXCEPTION 'worker provisioning reactivated a disabled worker';
+  END IF;
+
+  UPDATE private.scraper_worker_runtime
+  SET status='standby',updated_at=now()
+  WHERE singleton;
+
   IF has_function_privilege(
        'anon','public.provision_scraper_cluster_worker_identity(text,text,text)','EXECUTE'
      )
