@@ -24,3 +24,32 @@ test("autonomous worker runtime publishes its durable result outbox before recor
   expect(runtimeAction).toContain("const published =");
   expect(runtimeAction).toContain("consumed, processed, published");
 });
+
+
+test("worker coordinator transport uses bounded DNS deadlines and idempotent result retry", async () => {
+  const source = await readFile(
+    resolve(process.cwd(), "supabase/functions/universal-product-extractor/index.ts"),
+    "utf8",
+  );
+
+  const retryStart = source.indexOf("async function fetchCoordinatorWithRetry(");
+  const retryEnd = source.indexOf("async function consumeCoordinatorProductCommands(", retryStart);
+  expect(retryStart).toBeGreaterThanOrEqual(0);
+  expect(retryEnd).toBeGreaterThan(retryStart);
+  const retryHelper = source.slice(retryStart, retryEnd);
+  expect(retryHelper).toContain("AbortSignal.timeout");
+  expect(retryHelper).toContain("maxAttempts");
+  expect(retryHelper).toContain("new Set([408, 425, 429, 500, 502, 503, 504])");
+
+  const claimStart = source.indexOf("async function consumeCoordinatorProductCommands(");
+  const claimEnd = source.indexOf("async function recordWorkerExtractionResult(", claimStart);
+  const consumer = source.slice(claimStart, claimEnd);
+  expect(consumer).toContain("AbortSignal.timeout(30_000)");
+  expect(consumer).toContain("AbortSignal.timeout(20_000)");
+
+  const publisherStart = source.indexOf("async function publishWorkerResultOutbox(");
+  const publisherEnd = source.indexOf("async function processQueue(", publisherStart);
+  const publisher = source.slice(publisherStart, publisherEnd);
+  expect(publisher).toContain("fetchCoordinatorWithRetry(endpoint");
+  expect(publisher).toContain("}, 30_000, 2)");
+});
