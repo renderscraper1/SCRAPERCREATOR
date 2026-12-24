@@ -46,6 +46,12 @@ psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
   -f "$ROOT_DIR/tests/database/worker-shard-data-import-delta.sql"
 
+# Verify exact physical primary-key fingerprints on every imported table.
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+  -f "$ROOT_DIR/supabase/migrations/20261224022000_worker_shard_data_import_keyset_reconciliation.sql"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+  -f "$ROOT_DIR/tests/database/worker-shard-data-import-keyset-reconciliation.sql"
+
 # Install minimal Vault/cron/net test doubles before the heartbeat-only worker migration.
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
 CREATE SCHEMA IF NOT EXISTS vault;
