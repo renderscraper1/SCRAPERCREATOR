@@ -76,6 +76,32 @@ SELECT jsonb_build_object(
 );
 $function$;
 
+
+-- PostgREST exposes public RPCs. Keep receipts private and expose only a
+-- service-role-only SECURITY DEFINER wrapper for the authenticated Edge Function.
+CREATE OR REPLACE FUNCTION public.get_shard_data_import_reconciliation(
+  p_run_id uuid,
+  p_shard_id text,
+  p_source_project_ref text
+)
+RETURNS jsonb
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = 'pg_catalog, public, private, extensions'
+AS $function$
+  SELECT private.get_shard_data_import_reconciliation(
+    p_run_id,
+    p_shard_id,
+    p_source_project_ref
+  );
+$function$;
+
+REVOKE ALL ON FUNCTION public.get_shard_data_import_reconciliation(uuid,text,text)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.get_shard_data_import_reconciliation(uuid,text,text)
+  TO service_role;
+
 REVOKE ALL ON FUNCTION private.get_shard_data_import_reconciliation(uuid,text,text)
   FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION private.get_shard_data_import_reconciliation(uuid,text,text)
