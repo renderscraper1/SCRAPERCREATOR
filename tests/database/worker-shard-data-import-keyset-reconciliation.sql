@@ -42,9 +42,63 @@ BEGIN
 
   IF EXISTS (
     SELECT 1
-    FROM jsonb_array_elements(v_manifest->'current_rows') item
-    WHERE coalesce(item->>'primary_key_sha256','') !~ '^[0-9a-f]{64}$'
-       OR coalesce(item->>'row_count','') !~ '^[0-9]+$'
+    FROM jsonb_array_elements(v_manifest->'current_rows') AS item(value)
+    WHERE coalesce(item.value->>'primary_key_sha256','') !~ '^[0-9a-f]{64}
+  ) THEN
+    RAISE EXCEPTION 'every physical table must include a valid count and SHA-256 fingerprint';
+  END IF;
+
+  IF has_function_privilege(
+       'anon',
+       'public.get_shard_data_import_reconciliation(uuid,text,text)',
+       'EXECUTE'
+     )
+     OR has_function_privilege(
+       'authenticated',
+       'public.get_shard_data_import_reconciliation(uuid,text,text)',
+       'EXECUTE'
+     )
+     OR NOT has_function_privilege(
+       'service_role',
+       'public.get_shard_data_import_reconciliation(uuid,text,text)',
+       'EXECUTE'
+     ) THEN
+    RAISE EXCEPTION 'worker reconciliation RPC privilege boundary is incorrect';
+  END IF;
+END;
+$keyset_manifest$;
+
+ROLLBACK;
+SELECT 'worker physical primary-key fingerprints and RPC privileges passed' AS result;
+
+       OR coalesce(item.value->>'row_count','') !~ '^[0-9]+
+  ) THEN
+    RAISE EXCEPTION 'every physical table must include a valid count and SHA-256 fingerprint';
+  END IF;
+
+  IF has_function_privilege(
+       'anon',
+       'public.get_shard_data_import_reconciliation(uuid,text,text)',
+       'EXECUTE'
+     )
+     OR has_function_privilege(
+       'authenticated',
+       'public.get_shard_data_import_reconciliation(uuid,text,text)',
+       'EXECUTE'
+     )
+     OR NOT has_function_privilege(
+       'service_role',
+       'public.get_shard_data_import_reconciliation(uuid,text,text)',
+       'EXECUTE'
+     ) THEN
+    RAISE EXCEPTION 'worker reconciliation RPC privilege boundary is incorrect';
+  END IF;
+END;
+$keyset_manifest$;
+
+ROLLBACK;
+SELECT 'worker physical primary-key fingerprints and RPC privileges passed' AS result;
+
   ) THEN
     RAISE EXCEPTION 'every physical table must include a valid count and SHA-256 fingerprint';
   END IF;
