@@ -81,6 +81,7 @@ BEGIN
       last_error = coalesce(last_error, 'delivery_lease_expired'),
       updated_at = clock_timestamp()
   WHERE target_shard_id = p_target_shard_id
+    AND event_type = 'product.extract'
     AND status = 'leased'
     AND lease_until < clock_timestamp()
     AND (
@@ -93,6 +94,7 @@ BEGIN
     SELECT event_id
     FROM public.scraper_cluster_outbox
     WHERE target_shard_id = p_target_shard_id
+      AND event_type = 'product.extract'
       AND status = 'pending'
       AND available_at <= clock_timestamp()
       AND attempt_count < max_attempts
