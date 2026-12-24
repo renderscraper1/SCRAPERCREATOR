@@ -102,6 +102,12 @@ BEGIN
     'non-canary-manual-command',v_route_shard,'product.extract','outside-store.example',
     jsonb_build_object('task_id','f0000000-0000-4000-8000-000000000001','url','https://outside-store.example/products/one')
   ) ON CONFLICT (idempotency_key) DO NOTHING;
+  INSERT INTO public.scraper_cluster_outbox(
+    idempotency_key,target_shard_id,event_type,domain,payload
+  ) VALUES (
+    'unsupported-catalog-command',v_route_shard,'catalog.discover','canary-store.example',
+    jsonb_build_object('domain','canary-store.example')
+  ) ON CONFLICT (idempotency_key) DO NOTHING;
 
   SELECT count(*) INTO v_claimed
   FROM public.claim_scraper_cluster_outbox(v_route_shard,20,90)
@@ -112,6 +118,10 @@ BEGIN
   IF (SELECT status FROM public.scraper_cluster_outbox
       WHERE idempotency_key='non-canary-manual-command') <> 'pending' THEN
     RAISE EXCEPTION 'non-canary event escaped domain gate during outbox claim';
+  END IF;
+  IF (SELECT status FROM public.scraper_cluster_outbox
+      WHERE idempotency_key='unsupported-catalog-command') <> 'pending' THEN
+    RAISE EXCEPTION 'catalog command was claimed before catalog worker runtime is implemented';
   END IF;
 
   SELECT
