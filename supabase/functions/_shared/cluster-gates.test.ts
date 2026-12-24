@@ -1,4 +1,8 @@
-import { getUnreadyClusterWorkerIds, isClusterDomainEnabled } from "./cluster-gates.ts";
+import {
+  getUnreadyClusterWorkerIds,
+  isClusterDomainEnabled,
+  isClusterWorkerDispatchReady,
+} from "./cluster-gates.ts";
 
 function assert(condition: boolean, message: string): void {
   if (!condition) throw new Error(message);
@@ -75,5 +79,45 @@ Deno.test("global activation fails closed for stale, unhealthy and schema-incomp
   const blocked = getUnreadyClusterWorkerIds(workers, 1, now);
   if (blocked.sort().join(",") !== "degraded,no-heartbeat,old-schema,stale") {
     throw new Error("stale, unhealthy, incompatible or unobserved workers must block global activation");
+  }
+});
+
+
+Deno.test("canary permits a configured runtime before its first successful tick", () => {
+  const now = Date.parse("2026-12-24T17:00:00.000Z");
+  const worker = {
+    shard_id: "worker-8991",
+    status: "healthy",
+    schema_version: 1,
+    heartbeat_at: "2026-12-24T16:59:30.000Z",
+    capabilities: { runtime_ready: true, autonomous_processing: false },
+  };
+  const canary = { distributed_enabled: false, canary_enabled: true };
+  if (!isClusterWorkerDispatchReady(canary, worker, 1, now)) {
+    throw new Error("explicit canary may route to a configured runtime before first success");
+  }
+  if (isClusterWorkerDispatchReady({ distributed_enabled: true, canary_enabled: true }, worker, 1, now)) {
+    throw new Error("global distribution must still require proven autonomy");
+  }
+});
+
+Deno.test("canary runtime readiness fails closed without active runtime capability or fresh health", () => {
+  const now = Date.parse("2026-12-24T17:00:00.000Z");
+  const canary = { distributed_enabled: false, canary_enabled: true };
+  const base = {
+    shard_id: "worker-9991",
+    status: "healthy",
+    schema_version: 1,
+    heartbeat_at: "2026-12-24T16:59:30.000Z",
+    capabilities: { runtime_ready: true, autonomous_processing: false },
+  };
+  if (isClusterWorkerDispatchReady(canary, { ...base, capabilities: { runtime_ready: false } }, 1, now)) {
+    throw new Error("canary must reject a worker whose runtime is not configured");
+  }
+  if (isClusterWorkerDispatchReady(canary, { ...base, heartbeat_at: "2026-12-24T16:57:00.000Z" }, 1, now)) {
+    throw new Error("canary must reject stale heartbeats");
+  }
+  if (isClusterWorkerDispatchReady({ distributed_enabled: false, canary_enabled: false }, base, 1, now)) {
+    throw new Error("canary disabled must reject runtime-ready workers");
   }
 });
