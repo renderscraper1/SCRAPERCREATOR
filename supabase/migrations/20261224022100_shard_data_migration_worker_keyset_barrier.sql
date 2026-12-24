@@ -96,6 +96,14 @@ BEGIN
     WHERE t.shard_id = v_worker->>'shard_id'
       AND t.enabled = true;
 
+    IF v_worker->>'run_id' IS DISTINCT FROM p_run_id::text THEN
+      RETURN jsonb_build_object(
+        'verified',false,'reason','worker_run_id_mismatch',
+        'shard_id',v_worker->>'shard_id',
+        'worker_run_id',v_worker->>'run_id'
+      );
+    END IF;
+
     IF v_target_ref IS NULL
        OR v_target_ref IS DISTINCT FROM v_worker->>'project_ref'
        OR v_run.source_project_ref IS DISTINCT FROM v_worker->>'source_project_ref' THEN
