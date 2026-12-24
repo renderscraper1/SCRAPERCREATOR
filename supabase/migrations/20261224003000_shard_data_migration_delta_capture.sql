@@ -239,6 +239,8 @@ RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = 'pg_catalog, public, private'
+SET lock_timeout = '1500ms'
+SET statement_timeout = '15s'
 AS $function$
 DECLARE
   v_run public.shard_data_migration_runs%ROWTYPE;
@@ -487,7 +489,7 @@ DECLARE
 BEGIN
   IF p_payload_sha256 !~ '^[0-9a-f]{64}$'
      OR p_batch_id IS NULL
-     OR p_row_count IS NULL OR p_row_count < 1
+     OR p_row_count IS NULL OR p_row_count < 1 OR p_row_count > 250
      OR coalesce(cardinality(p_event_ids),0) < 1 THEN
     RAISE EXCEPTION 'migration_delta_receipt_invalid';
   END IF;
@@ -534,6 +536,9 @@ BEGIN
       batches_completed=batches_completed+1,
       updated_at=now()
   WHERE run_id=p_run_id AND shard_id=p_shard_id AND table_name=p_table_name;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'migration_delta_progress_row_missing';
+  END IF;
 
   RETURN jsonb_build_object('acknowledged',v_updated,'batch_id',p_batch_id);
 END;
@@ -573,6 +578,8 @@ RETURNS boolean
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = 'pg_catalog, public'
+SET lock_timeout = '2s'
+SET statement_timeout = '30s'
 AS $function$
 BEGIN
   PERFORM pg_advisory_xact_lock(
@@ -624,6 +631,8 @@ RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = 'pg_catalog, public, extensions'
+SET lock_timeout = '2s'
+SET statement_timeout = '30s'
 AS $function$
 DECLARE
   v_run public.shard_data_migration_runs%ROWTYPE;
@@ -863,6 +872,10 @@ BEGIN
 END;
 $function$;
 
+REVOKE ALL ON FUNCTION private.enqueue_shard_data_migration_delta(uuid,text,text,text,text)
+  FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION private.capture_shard_data_migration_delta()
+  FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.enable_shard_data_migration_delta_capture(uuid)
   FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.prepare_shard_data_migration_with_delta_capture(integer)
