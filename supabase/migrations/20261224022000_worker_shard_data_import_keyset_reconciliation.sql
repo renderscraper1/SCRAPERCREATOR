@@ -14,6 +14,7 @@ LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
 SET search_path = 'pg_catalog, public, private, extensions'
+SET statement_timeout = '60s'
 AS $function$
 DECLARE
   v_current_rows jsonb := '[]'::jsonb;
