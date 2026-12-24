@@ -21,10 +21,6 @@ jobs:
     if: ${{ inputs.confirm_public_encrypted_artifact == true }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    env:
-      SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
-      BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
-
     steps:
       - name: Checkout
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
@@ -36,8 +32,12 @@ jobs:
         with:
           version: "3.8.0"
 
-      - name: Validate backup configuration
+
+      - name: Dump, validate, encrypt, and verify
         shell: bash
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
         run: |
           set -euo pipefail
           if [[ -z "$SUPABASE_DB_URL" ]]; then
@@ -58,11 +58,6 @@ jobs:
           fi
           command -v gpg >/dev/null
           supabase --version
-
-      - name: Dump, validate, encrypt, and verify
-        shell: bash
-        run: |
-          set -euo pipefail
           umask 077
           tmpdir="$(mktemp -d "$RUNNER_TEMP/scrapercreator-backup.XXXXXX")"
           artifact_dir="$RUNNER_TEMP/scrapercreator-backup-artifact"
