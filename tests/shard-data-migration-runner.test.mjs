@@ -94,7 +94,7 @@ test("rejects malformed run IDs and non-Supabase URLs", () => {
 });
 
 
-test("status snapshot aggregates migration metrics from one coordinator response", () => {
+test("status snapshot reports validated delta counters when the snapshot marks them available", () => {
   const progress = [
     { table_name: "site_profiles", is_complete: true, rows_exported: 12, batches_completed: 1 },
     { table_name: "site_profiles", is_complete: false, rows_exported: 8, batches_completed: 1 },
@@ -117,6 +117,7 @@ test("status snapshot aggregates migration metrics from one coordinator response
     progress,
     targets,
     delta: {
+      available: true,
       events_total: 30440,
       events_pending: 30440,
       events_unassigned: 0,
@@ -130,6 +131,7 @@ test("status snapshot aggregates migration metrics from one coordinator response
   assert.equal(report.baseline.rows_exported, 20);
   assert.equal(report.baseline.batches_completed, 2);
   assert.deepEqual(report.delta, {
+    counts_available: true,
     events_total: 30440,
     events_pending: 30440,
     events_processed: 0,
@@ -147,7 +149,7 @@ test("status snapshot rejects malformed delta counters or target configuration",
       shard_id,
       project_url: `https://${shard_id}.supabase.co`,
     })),
-    delta: { events_total: 10, events_pending: 11, events_unassigned: 0 },
+    delta: { available: true, events_total: 10, events_pending: 11, events_unassigned: 0 },
   };
   assert.throws(
     () => buildStatusReport(baseSnapshot),
@@ -156,7 +158,7 @@ test("status snapshot rejects malformed delta counters or target configuration",
   assert.throws(
     () => buildStatusReport({
       ...baseSnapshot,
-      delta: { events_total: 10, events_pending: 10, events_unassigned: 0 },
+      delta: { available: true, events_total: 10, events_pending: 10, events_unassigned: 0 },
       targets: baseSnapshot.targets.slice(0, 3),
     }),
     /exactly_four_enabled_worker_targets_required/,
@@ -164,11 +166,42 @@ test("status snapshot rejects malformed delta counters or target configuration",
   assert.throws(
     () => buildStatusReport({
       ...baseSnapshot,
-      delta: { events_total: 10, events_pending: 10, events_unassigned: 0 },
+      delta: { available: true, events_total: 10, events_pending: 10, events_unassigned: 0 },
       targets: baseSnapshot.targets.map((target, index) =>
         index === 0 ? { ...target, project_url: "https://example.com" } : target
       ),
     }),
     /invalid_worker_project_url_a/,
   );
+});
+
+
+test("status snapshot marks omitted delta counts as unknown, not zero", () => {
+  const report = buildStatusReport({
+    run: {
+      status: "copying",
+      reconciliation_required: true,
+      reconciliation_verified_at: null,
+    },
+    progress: [],
+    targets: ["a", "b", "c", "d"].map((shard_id) => ({
+      shard_id,
+      project_url: `https://${shard_id}.supabase.co`,
+    })),
+    delta: {
+      available: false,
+      reason: "delta_counts_omitted_to_keep_status_read_bounded_under_database_load",
+    },
+  });
+
+  assert.deepEqual(report.delta, {
+    counts_available: false,
+    events_total: null,
+    events_pending: null,
+    events_processed: null,
+    events_unassigned: null,
+    note: "delta_counts_omitted_to_keep_status_read_bounded_under_database_load",
+  });
+  assert.equal(report.migration_reconciliation_complete, false);
+  assert.equal(report.migration_completion_pct, 0);
 });
