@@ -26,7 +26,7 @@ AS $function$
 DECLARE v_id uuid;
 BEGIN
   INSERT INTO vault.secrets(name,secret,description)
-  VALUES (name,secret,description)
+  VALUES ($2,$1,$3)
   ON CONFLICT (name) DO UPDATE
     SET secret=EXCLUDED.secret,description=EXCLUDED.description
   RETURNING id INTO v_id;
@@ -52,7 +52,7 @@ AS $function$
 DECLARE v_id bigint;
 BEGIN
   INSERT INTO cron.job(jobname,schedule,command)
-  VALUES (job_name,schedule,command)
+  VALUES ($1,$2,$3)
   ON CONFLICT (jobname) DO UPDATE
     SET schedule=EXCLUDED.schedule,command=EXCLUDED.command
   RETURNING jobid INTO v_id;
@@ -82,7 +82,7 @@ AS $function$
 DECLARE v_id bigint;
 BEGIN
   INSERT INTO net.requests(url,headers,body,timeout_milliseconds)
-  VALUES (url,headers,body,timeout_milliseconds)
+  VALUES ($1,$3,$4,$5)
   RETURNING request_id INTO v_id;
   RETURN v_id;
 END;
@@ -161,7 +161,7 @@ BEGIN
   END IF;
 
   SELECT * INTO v_job FROM cron.job WHERE jobname='scraper-cluster-heartbeat';
-  IF NOT FOUND OR v_job.schedule IS DISTINCT FROM '1 minute'
+  IF NOT FOUND OR v_job.schedule IS DISTINCT FROM '* * * * *'
      OR v_job.command NOT LIKE '%send_scraper_cluster_worker_heartbeat%' THEN
     RAISE EXCEPTION 'heartbeat cron schedule was not created correctly';
   END IF;
