@@ -1,3 +1,26 @@
+import { isShardHeartbeatFresh } from "./cluster-routing.ts";
+
+export type ClusterWorkerReadiness = {
+  shard_id: string;
+  status: string;
+  schema_version: number;
+  heartbeat_at: string | null;
+  capabilities?: { autonomous_processing?: unknown } | null;
+};
+
+export function getUnreadyClusterWorkerIds(
+  shards: ClusterWorkerReadiness[],
+  expectedSchemaVersion: number,
+  nowMs = Date.now(),
+): string[] {
+  return shards.filter((shard) =>
+    shard.status !== "healthy" ||
+    Number(shard.schema_version) !== expectedSchemaVersion ||
+    !isShardHeartbeatFresh(shard.heartbeat_at, nowMs) ||
+    shard.capabilities?.autonomous_processing !== true
+  ).map((shard) => shard.shard_id);
+}
+
 export type ClusterDispatchConfig = {
   distributed_enabled?: unknown;
   canary_enabled?: unknown;
