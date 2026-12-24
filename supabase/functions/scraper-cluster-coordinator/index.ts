@@ -12,11 +12,11 @@ const PROTOCOL_VERSION = 1;
 const MAX_BODY_BYTES = 64_000;
 const MAX_EVENT_BYTES = 40_000;
 // Coordinator -> shard work commands. Shards claim these from the coordinator outbox.
+// The current worker runtime consumes product extraction commands only.
+// Catalog/enrichment commands stay out of the live outbox until their own
+// worker result and reconciliation contracts are deployed.
 const OUTBOUND_EVENT_TYPES = new Set([
-  "catalog.discover",
-  "catalog.process_category_page",
   "product.extract",
-  "product.enrich",
 ]);
 // Shard -> coordinator results and learning telemetry. Shards send these to the coordinator inbox.
 const INBOUND_EVENT_TYPES = new Set([
