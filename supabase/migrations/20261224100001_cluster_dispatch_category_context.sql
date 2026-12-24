@@ -133,6 +133,7 @@ BEGIN
      AND r.status = 'active'
     LEFT JOIN public.site_categories sc
       ON sc.id=q.category_id
+     AND sc.domain=picked.domain
     ORDER BY q.next_attempt_at,q.created_at,q.id
     FOR UPDATE OF q SKIP LOCKED
     LIMIT p_limit
