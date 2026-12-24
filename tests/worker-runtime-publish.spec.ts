@@ -53,3 +53,31 @@ test("worker coordinator transport uses bounded DNS deadlines and idempotent res
   expect(publisher).toContain("fetchCoordinatorWithRetry(endpoint");
   expect(publisher).toContain("}, 30_000, 2)");
 });
+
+
+test("distributed product commands preserve category context without a worker-local category foreign key", async () => {
+  const source = await readFile(
+    resolve(process.cwd(), "supabase/functions/universal-product-extractor/index.ts"),
+    "utf8",
+  );
+  const consumerStart = source.indexOf("async function consumeCoordinatorProductCommands(");
+  const consumerEnd = source.indexOf("async function recordWorkerExtractionResult(", consumerStart);
+  expect(consumerStart).toBeGreaterThanOrEqual(0);
+  expect(consumerEnd).toBeGreaterThan(consumerStart);
+  const consumer = source.slice(consumerStart, consumerEnd);
+
+  expect(consumer).toContain("normalizeClusterCategoryContext(payload.category_context, expectedDomain)");
+  expect(consumer).toContain("normalizeClusterDiscoverySource(payload.discovered_from, expectedDomain)");
+  expect(consumer).toContain("discovered_from: discoveredFrom");
+  expect(consumer).toContain("cluster_category_context: categoryContext");
+  expect(consumer).toContain("cluster_category_context&limit=1");
+  expect(consumer).toContain("sameClusterCategoryContext(rows[0].cluster_category_context, categoryContext, expectedDomain)");
+  expect(consumer).not.toContain("category_id: categoryContext.category_id");
+
+  const processStart = source.indexOf("async function processQueue(");
+  const processEnd = source.indexOf("async function ", processStart + 20);
+  const processQueue = source.slice(processStart, processEnd);
+  expect(processQueue).toContain("job.cluster_category_context");
+  expect(processQueue).toContain("distributedCatalogContext || localCatalogContext");
+  expect(processQueue).toContain("extractOne(String(job.url), false, true, catalogContext)");
+});
