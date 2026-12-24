@@ -119,6 +119,12 @@ BEGIN
      OR NOT has_function_privilege('service_role','public.get_scraper_cluster_command_consumer_config()','EXECUTE') THEN
     RAISE EXCEPTION 'command consumer RPC privilege boundary invalid';
   END IF;
+
+  SELECT pg_get_functiondef('public.send_scraper_cluster_worker_heartbeat()'::regprocedure)
+  INTO v_function_definition;
+  IF position('timeout_milliseconds := 15000' in v_function_definition)=0 THEN
+    RAISE EXCEPTION 'worker heartbeat must allow 15 seconds for pg_net DNS/network latency';
+  END IF;
 END;
 $command_consumer_test$;
 
