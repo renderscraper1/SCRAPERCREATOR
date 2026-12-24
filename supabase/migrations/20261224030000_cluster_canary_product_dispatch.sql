@@ -19,8 +19,15 @@ AS $function$
     c.distributed_enabled
     OR (
       c.canary_enabled
-      AND public.product_extraction_queue_domain(p_domain)
-          = ANY(c.canary_domains)
+      AND CASE
+        WHEN lower(btrim(coalesce(p_domain,''))) LIKE 'http://%'
+          OR lower(btrim(coalesce(p_domain,''))) LIKE 'https://%'
+          THEN public.product_extraction_queue_domain(p_domain)
+        ELSE lower(regexp_replace(
+          split_part(split_part(btrim(coalesce(p_domain,'')), '/', 1), ':', 1),
+          '^www[.]', '', 'i'
+        ))
+      END = ANY(c.canary_domains)
     ),
     false
   )
