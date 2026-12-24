@@ -23,6 +23,7 @@ DECLARE
 BEGIN
   IF p_run_id IS NULL
      OR p_shard_id IS NULL
+     OR p_source_project_ref IS NULL
      OR p_source_project_ref !~ '^[a-z0-9]{20}$' THEN
     RAISE EXCEPTION 'invalid_worker_reconciliation_identity';
   END IF;
@@ -104,7 +105,7 @@ BEGIN
                 coalesce(
                   string_agg(
                     r.batch_id::text || ':' || r.payload_sha256 || ':' || r.row_count::text,
-                    E'\\n' ORDER BY r.batch_id
+                    chr(10) ORDER BY r.batch_id
                   ),
                   ''
                 ),
