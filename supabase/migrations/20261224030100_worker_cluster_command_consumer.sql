@@ -5,7 +5,8 @@ SET lock_timeout = '1500ms';
 SET statement_timeout = '15s';
 
 ALTER TABLE private.scraper_worker_runtime
-  ADD COLUMN IF NOT EXISTS command_consuming_enabled boolean NOT NULL DEFAULT false;
+  ADD COLUMN IF NOT EXISTS command_consuming_enabled boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS last_runtime_success_at timestamptz;
 
 CREATE TABLE IF NOT EXISTS private.scraper_cluster_worker_scheduler_state (
   singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
@@ -74,6 +75,43 @@ REVOKE ALL ON FUNCTION public.get_scraper_cluster_command_consumer_config()
 GRANT EXECUTE ON FUNCTION public.get_scraper_cluster_command_consumer_config()
   TO service_role;
 
+CREATE OR REPLACE FUNCTION public.record_scraper_cluster_worker_runtime_success()
+RETURNS timestamptz
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = 'pg_catalog', 'public', 'private', 'cron'
+SET lock_timeout = '1500ms'
+SET statement_timeout = '5s'
+AS $function$
+DECLARE
+  v_success_at timestamptz;
+BEGIN
+  UPDATE private.scraper_worker_runtime r
+  SET last_runtime_success_at=now(),
+      updated_at=now()
+  WHERE r.singleton
+    AND r.status IN ('standby','healthy')
+    AND r.command_consuming_enabled
+    AND r.result_publishing_enabled
+    AND EXISTS (
+      SELECT 1 FROM cron.job
+      WHERE jobname='scraper-cluster-worker-runtime'
+        AND active
+    )
+  RETURNING r.last_runtime_success_at INTO v_success_at;
+
+  IF v_success_at IS NULL THEN
+    RAISE EXCEPTION 'worker_runtime_success_gate_not_satisfied';
+  END IF;
+  RETURN v_success_at;
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.record_scraper_cluster_worker_runtime_success()
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.record_scraper_cluster_worker_runtime_success()
+  TO service_role;
+
 CREATE OR REPLACE FUNCTION public.send_scraper_cluster_worker_heartbeat()
 RETURNS bigint
 LANGUAGE plpgsql
@@ -117,6 +155,7 @@ BEGIN
       WHERE jobname='scraper-cluster-worker-runtime'
         AND active
     )
+    AND v_runtime.last_runtime_success_at > now() - interval '150 seconds'
   );
 
   v_url := 'https://' || v_runtime.coordinator_project_ref ||
