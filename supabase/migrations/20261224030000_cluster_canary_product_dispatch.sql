@@ -238,6 +238,12 @@ DECLARE
   v_enabled boolean;
   v_dispatched integer := 0;
 BEGIN
+  -- One dispatcher at a time preserves the one-in-flight-task-per-domain rule
+  -- across different queue rows as well as across cron overlap.
+  IF NOT pg_try_advisory_xact_lock(hashtextextended('scraper_cluster_product_dispatch', 0)) THEN
+    RETURN 0;
+  END IF;
+
   SELECT distributed_enabled OR canary_enabled
   INTO v_enabled
   FROM public.scraper_cluster_config
@@ -252,16 +258,15 @@ BEGIN
 
   PERFORM public.assign_scraper_cluster_product_routes(least(p_limit * 4, 400));
 
-  WITH candidates AS MATERIALIZED (
-    SELECT
+  WITH active_domains AS MATERIALIZED (
+    SELECT DISTINCT public.product_extraction_queue_domain(q.url) AS domain
+    FROM public.product_extraction_queue q
+    WHERE q.status = 'processing'
+  ),
+  one_per_domain AS MATERIALIZED (
+    SELECT DISTINCT ON (public.product_extraction_queue_domain(q.url))
       q.id,
-      q.url,
-      q.category_id,
-      q.attempts,
-      q.max_attempts,
-      public.product_extraction_queue_domain(q.url) AS domain,
-      r.shard_id,
-      'product-extraction-command:' || q.id::text || ':' || (q.attempts + 1)::text AS command_key
+      public.product_extraction_queue_domain(q.url) AS domain
     FROM public.product_extraction_queue q
     JOIN public.scraper_cluster_domain_routes r
       ON r.domain = public.product_extraction_queue_domain(q.url)
@@ -275,7 +280,28 @@ BEGIN
       AND q.next_attempt_at <= now()
       AND q.attempts < q.max_attempts
       AND public.is_scraper_cluster_domain_enabled(public.product_extraction_queue_domain(q.url))
-    ORDER BY q.next_attempt_at, q.created_at, q.id
+      AND NOT EXISTS (
+        SELECT 1 FROM active_domains a
+        WHERE a.domain = public.product_extraction_queue_domain(q.url)
+      )
+    ORDER BY public.product_extraction_queue_domain(q.url),q.next_attempt_at,q.created_at,q.id
+  ),
+  candidates AS MATERIALIZED (
+    SELECT
+      q.id,
+      q.url,
+      q.category_id,
+      q.attempts,
+      q.max_attempts,
+      public.product_extraction_queue_domain(q.url) AS domain,
+      r.shard_id,
+      'product-extraction-command:' || q.id::text || ':' || (q.attempts + 1)::text AS command_key
+    FROM one_per_domain picked
+    JOIN public.product_extraction_queue q ON q.id=picked.id
+    JOIN public.scraper_cluster_domain_routes r
+      ON r.domain = picked.domain
+     AND r.status = 'active'
+    ORDER BY q.next_attempt_at,q.created_at,q.id
     FOR UPDATE OF q SKIP LOCKED
     LIMIT p_limit
   ),
@@ -295,7 +321,19 @@ BEGIN
         'max_attempts', c.max_attempts
       )
     FROM candidates c
-    ON CONFLICT (idempotency_key) DO NOTHING
+    ON CONFLICT (idempotency_key) DO UPDATE
+      SET status='pending',
+          attempt_count=0,
+          available_at=now(),
+          lease_token=NULL,
+          lease_until=NULL,
+          last_error=NULL,
+          updated_at=now()
+      WHERE public.scraper_cluster_outbox.target_shard_id=excluded.target_shard_id
+        AND public.scraper_cluster_outbox.event_type=excluded.event_type
+        AND public.scraper_cluster_outbox.domain=excluded.domain
+        AND public.scraper_cluster_outbox.payload=excluded.payload
+        AND public.scraper_cluster_outbox.status IN ('delivered','dead')
     RETURNING idempotency_key
   ),
   marked AS (
