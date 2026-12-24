@@ -109,3 +109,9 @@ psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
   -f "$ROOT_DIR/supabase/migrations/20261224010000_worker_shard_heartbeat_scheduler.sql"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
   -f "$ROOT_DIR/tests/database/worker-shard-heartbeat-scheduler.sql"
+
+# Apply the durable, disabled-by-default worker result outbox after heartbeat-only provisioning.
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+  -f "$ROOT_DIR/supabase/migrations/20261224014000_worker_cluster_result_outbox.sql"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+  -f "$ROOT_DIR/tests/database/worker-cluster-result-outbox.sql"
