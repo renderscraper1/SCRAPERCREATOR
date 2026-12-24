@@ -1,5 +1,5 @@
 import { isShardHeartbeatFresh, normalizeDomain, normalizeFunctionPath, selectRendezvousShard } from "../_shared/cluster-routing.ts";
-import { isClusterDomainEnabled } from "../_shared/cluster-gates.ts";
+import { getUnreadyClusterWorkerIds, isClusterDomainEnabled } from "../_shared/cluster-gates.ts";
 
 type Dict = Record<string, unknown>;
 type ShardRow = {
@@ -416,17 +416,12 @@ async function setDistributedMode(req: Request, body: Dict): Promise<Response> {
     if (!registered.length) {
       return json({ error: "registered_worker_shard_required" }, 409);
     }
-    const notReady = registered.filter((shard) =>
-      shard.status !== "healthy" ||
-      Number(shard.schema_version) !== Number(config.schema_version) ||
-      !isShardHeartbeatFresh(shard.heartbeat_at) ||
-      shard.capabilities?.autonomous_processing !== true
-    );
+    const notReady = getUnreadyClusterWorkerIds(registered, Number(config.schema_version));
     if (notReady.length) {
       return json({
         error: "all_registered_workers_must_be_autonomous_before_global_activation",
         required_capability: "autonomous_processing",
-        not_ready_shard_ids: notReady.map((shard) => shard.shard_id),
+        not_ready_shard_ids: notReady,
         required_schema_version: config.schema_version,
       }, 409);
     }
