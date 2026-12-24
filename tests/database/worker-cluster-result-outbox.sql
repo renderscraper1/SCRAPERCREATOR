@@ -10,6 +10,7 @@ DECLARE
   v_queue_status text;
   v_attempts integer;
   v_conflict_seen boolean := false;
+  v_invalid_payload_seen boolean := false;
   v_event_id uuid;
   v_lease uuid;
   v_token text;
@@ -39,6 +40,27 @@ BEGIN
      OR v_config->>'publishing_enabled' IS DISTINCT FROM 'false'
      OR v_config ? 'coordinator_token' AND v_config->'coordinator_token' <> 'null'::jsonb THEN
     RAISE EXCEPTION 'disabled_worker_publisher_config_leaks_or_enables_token:%',v_config - 'coordinator_token';
+  END IF;
+
+  BEGIN
+    PERFORM public.record_scraper_cluster_extraction_result(
+      'product.extraction.completed',
+      'outbox-test.example',
+      jsonb_build_object(
+        'schema_version',1,
+        'task_id','a0000000-0000-4000-8000-000000000099',
+        'task_attempt',1,
+        'idempotency_key','product-extraction:a0000000-0000-4000-8000-000000000099:1',
+        'url','https://outbox-test.example/product-invalid',
+        'extraction',jsonb_build_object('confidence',0.5,'name','Missing status')
+      )
+    );
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM NOT LIKE 'worker_result_extraction_payload_invalid%' THEN RAISE; END IF;
+    v_invalid_payload_seen := true;
+  END;
+  IF NOT v_invalid_payload_seen THEN
+    RAISE EXCEPTION 'worker_success_event_without_status_was_accepted';
   END IF;
 
   INSERT INTO public.product_extraction_queue(id,url,status,attempts,max_attempts,next_attempt_at,locked_at,last_error)
