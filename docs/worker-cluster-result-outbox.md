@@ -54,8 +54,11 @@ For coordinator-owned product tasks, the separate command consumer claims
 persists the original central task UUID and URL locally, verifies that row,
 and acknowledges the command only after durable local persistence. It then
 runs the existing extraction engine without admitting unrelated local catalog
-candidates. Catalog commands are intentionally not consumed by this first
-runtime. Only an accepted or identical duplicate
+candidates. In the same runtime tick, it claims and publishes a bounded batch
+from the worker result outbox to the coordinator's `/v1/inbox/receive` endpoint;
+only after that publication attempt does it record the runtime-success timestamp.
+This keeps completed or failed extraction events from remaining stranded on a
+worker. Catalog commands are intentionally not consumed by this first runtime. Only an accepted or identical duplicate
 response is acknowledged. Network errors, unavailable routes, and other
 rejections release the event for retry with backoff; exhausted delivery
 attempts enter `dead_letter`.
