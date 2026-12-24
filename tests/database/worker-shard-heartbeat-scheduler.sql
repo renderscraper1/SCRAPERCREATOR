@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS vault.secrets (
   name text UNIQUE NOT NULL,
   secret text NOT NULL,
   description text,
+  CONSTRAINT vault_secrets_name_key UNIQUE(name),
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE OR REPLACE VIEW vault.decrypted_secrets AS
@@ -27,7 +28,7 @@ DECLARE v_id uuid;
 BEGIN
   INSERT INTO vault.secrets(name,secret,description)
   VALUES ($2,$1,$3)
-  ON CONFLICT (name) DO UPDATE
+  ON CONFLICT ON CONSTRAINT vault_secrets_name_key DO UPDATE
     SET secret=EXCLUDED.secret,description=EXCLUDED.description
   RETURNING id INTO v_id;
   RETURN v_id;
