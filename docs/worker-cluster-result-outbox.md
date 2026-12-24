@@ -58,7 +58,11 @@ candidates. In the same runtime tick, it claims and publishes a bounded batch
 from the worker result outbox to the coordinator's `/v1/inbox/receive` endpoint;
 only after that publication attempt does it record the runtime-success timestamp.
 This keeps completed or failed extraction events from remaining stranded on a
-worker. Catalog commands are intentionally not consumed by this first runtime. Only an accepted or identical duplicate
+worker. The coordinator claim uses a 30-second bounded request deadline and is
+not blindly retried, because a timed-out claim may already have created leases.
+Inbox result delivery uses a 30-second deadline and one retry with the same
+event ID; coordinator materialization is idempotent. Catalog commands are
+intentionally not consumed by this first runtime. Only an accepted or identical duplicate
 response is acknowledged. Network errors, unavailable routes, and other
 rejections release the event for retry with backoff; exhausted delivery
 attempts enter `dead_letter`.
