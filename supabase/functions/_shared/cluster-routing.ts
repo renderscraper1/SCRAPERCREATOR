@@ -99,8 +99,13 @@ export function isShardHeartbeatFresh(
  * paths so internal route matching behaves consistently in production/tests.
  */
 export function normalizeFunctionPath(pathname: string, functionSlug: string): string {
-  let path = String(pathname || "").replace(/\\/$/, "") || "/";
-  const slug = String(functionSlug || "").trim().replace(/^\\/+|\\/+$/g, "");
+  let path = String(pathname || "");
+  while (path.length > 1 && path.endsWith("/")) path = path.slice(0, -1);
+  if (!path) path = "/";
+
+  let slug = String(functionSlug || "").trim();
+  while (slug.startsWith("/")) slug = slug.slice(1);
+  while (slug.endsWith("/")) slug = slug.slice(0, -1);
   if (!slug) return path;
 
   const prefixes = [
