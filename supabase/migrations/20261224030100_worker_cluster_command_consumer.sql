@@ -7,6 +7,19 @@ SET statement_timeout = '15s';
 ALTER TABLE private.scraper_worker_runtime
   ADD COLUMN IF NOT EXISTS command_consuming_enabled boolean NOT NULL DEFAULT false;
 
+CREATE TABLE IF NOT EXISTS private.scraper_cluster_worker_scheduler_state (
+  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+  last_heartbeat_queued_at timestamptz,
+  last_heartbeat_request_id bigint,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO private.scraper_cluster_worker_scheduler_state(singleton)
+VALUES (true)
+ON CONFLICT (singleton) DO NOTHING;
+ALTER TABLE private.scraper_cluster_worker_scheduler_state ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON private.scraper_cluster_worker_scheduler_state FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE ON private.scraper_cluster_worker_scheduler_state TO service_role;
+
 CREATE OR REPLACE FUNCTION public.get_scraper_cluster_command_consumer_config()
 RETURNS jsonb
 LANGUAGE plpgsql
