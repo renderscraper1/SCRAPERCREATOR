@@ -271,7 +271,24 @@ CREATE OR REPLACE FUNCTION public.claim_scraper_cluster_result_outbox(
   p_limit integer DEFAULT 10,
   p_lease_seconds integer DEFAULT 60
 )
-RETURNS SETOF private.scraper_cluster_result_outbox
+RETURNS TABLE (
+  event_id uuid,
+  source_shard_id text,
+  event_type text,
+  domain text,
+  idempotency_key text,
+  payload jsonb,
+  payload_sha256 text,
+  status text,
+  attempts integer,
+  max_attempts integer,
+  available_at timestamptz,
+  lease_token uuid,
+  lease_until timestamptz,
+  last_error text,
+  created_at timestamptz,
+  delivered_at timestamptz
+)
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = 'pg_catalog, public, private'
