@@ -45,6 +45,101 @@ export function boundedInteger(value, name, fallback, min, max) {
   return parsed;
 }
 
+export function buildStatusReport(snapshot) {
+  if (!snapshot || typeof snapshot !== "object") {
+    throw new Error("migration_status_snapshot_invalid");
+  }
+  const { run, progress, targets, delta } = snapshot;
+  if (!run || !Array.isArray(progress) || !Array.isArray(targets) ||
+      !delta || typeof delta !== "object") {
+    throw new Error("migration_status_snapshot_shape_invalid");
+  }
+  if (targets.length !== WORKERS) {
+    throw new Error("exactly_four_enabled_worker_targets_required");
+  }
+  for (const target of targets) {
+    let url;
+    try {
+      url = new URL(String(target.project_url || ""));
+    } catch {
+      throw new Error("invalid_worker_project_url_" + String(target.shard_id));
+    }
+    if (url.protocol !== "https:" || !url.hostname.endsWith(".supabase.co")) {
+      throw new Error("invalid_worker_project_url_" + String(target.shard_id));
+    }
+  }
+
+  const deltaCountsAvailable = delta.available === true;
+  let deltaReport;
+  let deltaPending = null;
+  let deltaUnassigned = null;
+  if (deltaCountsAvailable) {
+    const deltaTotal = Number(delta.events_total);
+    deltaPending = Number(delta.events_pending);
+    deltaUnassigned = Number(delta.events_unassigned);
+    if (!Number.isSafeInteger(deltaTotal) || deltaTotal < 0 ||
+        !Number.isSafeInteger(deltaPending) || deltaPending < 0 ||
+        deltaPending > deltaTotal ||
+        !Number.isSafeInteger(deltaUnassigned) || deltaUnassigned < 0 ||
+        deltaUnassigned > deltaPending) {
+      throw new Error("migration_status_delta_counts_invalid");
+    }
+    deltaReport = {
+      counts_available: true,
+      events_total: deltaTotal,
+      events_pending: deltaPending,
+      events_processed: deltaTotal - deltaPending,
+      events_unassigned: deltaUnassigned,
+    };
+  } else {
+    // Unknown counts must stay null; never render an unavailable metric as zero.
+    deltaReport = {
+      counts_available: false,
+      events_total: null,
+      events_pending: null,
+      events_processed: null,
+      events_unassigned: null,
+      note: String(delta.reason || "delta_counts_not_measured_in_status"),
+    };
+  }
+
+  const taskCount = progress.length;
+  const tasksComplete = progress.filter((item) => item.is_complete === true).length;
+  const rowsExported = progress.reduce((sum, item) => sum + Number(item.rows_exported || 0), 0);
+  const batchesCompleted = progress.reduce((sum, item) => sum + Number(item.batches_completed || 0), 0);
+  const byTable = new Map();
+  for (const item of progress) {
+    const entry = byTable.get(item.table_name) || {
+      table_name: item.table_name, tasks: 0, completed_tasks: 0, rows_exported: 0,
+    };
+    entry.tasks += 1;
+    entry.completed_tasks += item.is_complete === true ? 1 : 0;
+    entry.rows_exported += Number(item.rows_exported || 0);
+    byTable.set(item.table_name, entry);
+  }
+  const fullyReconciled = run.status === "completed" &&
+    run.reconciliation_required === false &&
+    Boolean(run.reconciliation_verified_at) &&
+    deltaCountsAvailable && deltaPending === 0 && deltaUnassigned === 0;
+
+  return {
+    run,
+    workers_configured: targets.length,
+    baseline: {
+      tasks_total: taskCount,
+      tasks_completed: tasksComplete,
+      task_completion_pct: taskCount ? Number((100 * tasksComplete / taskCount).toFixed(2)) : 0,
+      rows_exported: rowsExported,
+      batches_completed: batchesCompleted,
+      tables: [...byTable.values()],
+    },
+    delta: deltaReport,
+    migration_completion_pct: fullyReconciled ? 100 : 0,
+    migration_reconciliation_complete: fullyReconciled,
+    source_rows_deleted: 0,
+  };
+}
+
 export function buildRunConfig(env = process.env) {
   const action = String(env.MIGRATION_ACTION || "status").trim();
   if (!["status", "process", "catchup"].includes(action)) {
@@ -205,56 +300,12 @@ async function getTargets(config) {
 }
 
 async function getSnapshot(config) {
-  const encodedRunId = encodeURIComponent(config.runId);
-  const [run, progress, targets, deltaTotal, deltaPending, deltaUnassigned] = await Promise.all([
-    getRun(config, config.runId),
-    getProgress(config, config.runId),
-    getTargets(config),
-    dbCount(config, "shard_data_migration_deltas?run_id=eq." + encodedRunId + "&select=delta_id", "count_all_delta_events"),
-    dbCount(config, "shard_data_migration_deltas?run_id=eq." + encodedRunId + "&processed_at=is.null&select=delta_id", "count_pending_delta_events"),
-    dbCount(config, "shard_data_migration_deltas?run_id=eq." + encodedRunId + "&processed_at=is.null&shard_id=is.null&select=delta_id", "count_unassigned_delta_events"),
-  ]);
-
-  const taskCount = progress.length;
-  const tasksComplete = progress.filter((item) => item.is_complete === true).length;
-  const rowsExported = progress.reduce((sum, item) => sum + Number(item.rows_exported || 0), 0);
-  const batchesCompleted = progress.reduce((sum, item) => sum + Number(item.batches_completed || 0), 0);
-  const byTable = new Map();
-  for (const item of progress) {
-    const entry = byTable.get(item.table_name) || {
-      table_name: item.table_name, tasks: 0, completed_tasks: 0, rows_exported: 0,
-    };
-    entry.tasks += 1;
-    entry.completed_tasks += item.is_complete === true ? 1 : 0;
-    entry.rows_exported += Number(item.rows_exported || 0);
-    byTable.set(item.table_name, entry);
-  }
-  const fullyReconciled = run.status === "completed" &&
-    run.reconciliation_required === false &&
-    Boolean(run.reconciliation_verified_at) &&
-    deltaPending === 0 && deltaUnassigned === 0;
-
-  return {
-    run,
-    workers_configured: targets.length,
-    baseline: {
-      tasks_total: taskCount,
-      tasks_completed: tasksComplete,
-      task_completion_pct: taskCount ? Number((100 * tasksComplete / taskCount).toFixed(2)) : 0,
-      rows_exported: rowsExported,
-      batches_completed: batchesCompleted,
-      tables: [...byTable.values()],
-    },
-    delta: {
-      events_total: deltaTotal,
-      events_pending: deltaPending,
-      events_processed: deltaTotal - deltaPending,
-      events_unassigned: deltaUnassigned,
-    },
-    migration_completion_pct: fullyReconciled ? 100 : 0,
-    migration_reconciliation_complete: fullyReconciled,
-    source_rows_deleted: 0,
-  };
+  const snapshot = await dbRpc(
+    config,
+    "get_shard_data_migration_status_snapshot",
+    { p_run_id: config.runId },
+  );
+  return buildStatusReport(snapshot);
 }
 
 function printReport(value) {

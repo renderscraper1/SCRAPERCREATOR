@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   boundedInteger,
   buildRunConfig,
+  buildStatusReport,
   digestToUuid,
   sha256Hex,
 } from "../scripts/shard-data-migration-runner.mjs";
@@ -90,4 +91,117 @@ test("rejects malformed run IDs and non-Supabase URLs", () => {
     () => buildRunConfig({ ...base, SUPABASE_URL: "http://example.org" }),
     /SUPABASE_URL_must_be_an_https_supabase_project_url/,
   );
+});
+
+
+test("status snapshot reports validated delta counters when the snapshot marks them available", () => {
+  const progress = [
+    { table_name: "site_profiles", is_complete: true, rows_exported: 12, batches_completed: 1 },
+    { table_name: "site_profiles", is_complete: false, rows_exported: 8, batches_completed: 1 },
+    { table_name: "product_extractions", is_complete: false, rows_exported: 0, batches_completed: 0 },
+  ];
+  const targets = ["worker-8991", "worker-9991", "worker-7991", "worker-6991"].map(
+    (shard_id, index) => ({
+      shard_id,
+      project_ref: shard_id,
+      project_url: `https://${shard_id}.supabase.co`,
+      bucket_index: index,
+    }),
+  );
+  const report = buildStatusReport({
+    run: {
+      status: "copying",
+      reconciliation_required: true,
+      reconciliation_verified_at: null,
+    },
+    progress,
+    targets,
+    delta: {
+      available: true,
+      events_total: 30440,
+      events_pending: 30440,
+      events_unassigned: 0,
+    },
+  });
+
+  assert.equal(report.workers_configured, 4);
+  assert.equal(report.baseline.tasks_total, 3);
+  assert.equal(report.baseline.tasks_completed, 1);
+  assert.equal(report.baseline.task_completion_pct, 33.33);
+  assert.equal(report.baseline.rows_exported, 20);
+  assert.equal(report.baseline.batches_completed, 2);
+  assert.deepEqual(report.delta, {
+    counts_available: true,
+    events_total: 30440,
+    events_pending: 30440,
+    events_processed: 0,
+    events_unassigned: 0,
+  });
+  assert.equal(report.migration_completion_pct, 0);
+  assert.equal(report.source_rows_deleted, 0);
+});
+
+test("status snapshot rejects malformed delta counters or target configuration", () => {
+  const baseSnapshot = {
+    run: { status: "copying" },
+    progress: [],
+    targets: ["a", "b", "c", "d"].map((shard_id) => ({
+      shard_id,
+      project_url: `https://${shard_id}.supabase.co`,
+    })),
+    delta: { available: true, events_total: 10, events_pending: 11, events_unassigned: 0 },
+  };
+  assert.throws(
+    () => buildStatusReport(baseSnapshot),
+    /migration_status_delta_counts_invalid/,
+  );
+  assert.throws(
+    () => buildStatusReport({
+      ...baseSnapshot,
+      delta: { available: true, events_total: 10, events_pending: 10, events_unassigned: 0 },
+      targets: baseSnapshot.targets.slice(0, 3),
+    }),
+    /exactly_four_enabled_worker_targets_required/,
+  );
+  assert.throws(
+    () => buildStatusReport({
+      ...baseSnapshot,
+      delta: { available: true, events_total: 10, events_pending: 10, events_unassigned: 0 },
+      targets: baseSnapshot.targets.map((target, index) =>
+        index === 0 ? { ...target, project_url: "https://example.com" } : target
+      ),
+    }),
+    /invalid_worker_project_url_a/,
+  );
+});
+
+
+test("status snapshot marks omitted delta counts as unknown, not zero", () => {
+  const report = buildStatusReport({
+    run: {
+      status: "copying",
+      reconciliation_required: true,
+      reconciliation_verified_at: null,
+    },
+    progress: [],
+    targets: ["a", "b", "c", "d"].map((shard_id) => ({
+      shard_id,
+      project_url: `https://${shard_id}.supabase.co`,
+    })),
+    delta: {
+      available: false,
+      reason: "delta_counts_omitted_to_keep_status_read_bounded_under_database_load",
+    },
+  });
+
+  assert.deepEqual(report.delta, {
+    counts_available: false,
+    events_total: null,
+    events_pending: null,
+    events_processed: null,
+    events_unassigned: null,
+    note: "delta_counts_omitted_to_keep_status_read_bounded_under_database_load",
+  });
+  assert.equal(report.migration_reconciliation_complete, false);
+  assert.equal(report.migration_completion_pct, 0);
 });
