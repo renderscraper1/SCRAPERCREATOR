@@ -9,9 +9,12 @@ retried independently without re-fetching the product page.
 
 - `private.scraper_worker_runtime.result_publishing_enabled` is added with
   `false` as its default.
-- No cron, scheduled Edge Function, or background loop is created.
-- Workers remain in `standby`; this migration does not enable extraction
-  processing or cluster routing.
+- This result-outbox migration does not create a cron or enable extraction
+  processing. The separate `worker_cluster_command_consumer` migration adds
+  a dormant `scraper-cluster-worker-runtime` cron and a separate
+  `command_consuming_enabled=false` feature flag.
+- Workers remain in `standby`; neither migration enables processing or
+  cluster routing by default.
 - The outbox can record local extraction results while publishing is disabled.
 - The publisher RPC returns the worker's Vault token only when the feature
   flag is explicitly enabled. Edge Function code never logs the token or
@@ -44,7 +47,15 @@ coordinator materializer now honors that explicit terminal flag as well.
 When manually enabled for a worker, the extractor's `publish_cluster_results`
 action (also called after a normal worker `process` batch) claims a bounded
 outbox lease and posts the event to the coordinator's authenticated
-`/v1/inbox/receive` endpoint. Only an accepted or identical duplicate
+`/v1/inbox/receive` endpoint.
+
+For coordinator-owned product tasks, the separate command consumer claims
+`product.extract` events from the coordinator's `/v1/outbox/claim` endpoint,
+persists the original central task UUID and URL locally, verifies that row,
+and acknowledges the command only after durable local persistence. It then
+runs the existing extraction engine without admitting unrelated local catalog
+candidates. Catalog commands are intentionally not consumed by this first
+runtime. Only an accepted or identical duplicate
 response is acknowledged. Network errors, unavailable routes, and other
 rejections release the event for retry with backoff; exhausted delivery
 attempts enter `dead_letter`.
@@ -55,15 +66,24 @@ domain owner and task attempt before changing central product/queue rows.
 
 ## Required activation gates
 
-Do not set `result_publishing_enabled=true` on any worker until:
+Do not set `result_publishing_enabled=true` or
+`command_consuming_enabled=true` on any worker until:
 
-1. The coordinator result inbox and materializer migration are installed.
-2. The worker-to-coordinator acceptance endpoint is deployed and all checks
-   pass.
-3. A domain route is assigned to the same worker shard and has passed a
-   canary.
-4. The coordinator's `distributed_enabled` mode is enabled through the
-   explicit cluster rollout process.
-5. A replay/idempotency test has passed with the worker still in standby.
+1. The coordinator result inbox, materializer, dispatcher, and canary-domain
+   gate migrations are installed.
+2. The worker command-consumer and result-outbox migrations are installed on
+   all four worker projects.
+3. The coordinator and worker Edge Functions are deployed with matching code.
+4. A normalized canary allowlist and sticky domain routes have been configured
+   while global `distributed_enabled=false`.
+5. The worker runtime cron is activated and heartbeats confirm autonomous
+   processing only after both feature flags and the cron are active.
+6. All four workers complete a product canary: command claim, durable local
+   task, extraction, result outbox delivery, coordinator inbox materialization,
+   and one central result receipt.
+7. Duplicate/replay and failure/retry cases pass without double attempts or
+   duplicate central product rows.
 
-This PR does not perform any of those activation steps.
+The coordinator dispatcher and inbox-materializer crons are also installed
+inactive. Keep global distribution disabled until the four-worker canary has
+passed; only then remove the canary restriction and enable full distribution.
