@@ -120,6 +120,27 @@ BEGIN
   END;
   IF NOT v_conflict_seen THEN RAISE EXCEPTION 'worker_result_idempotency_conflict_not_rejected'; END IF;
 
+  -- The same task attempt cannot be recorded as both completed and failed.
+  v_conflict_seen := false;
+  BEGIN
+    PERFORM public.record_scraper_cluster_extraction_result(
+      'product.extraction.failed',
+      'outbox-test.example',
+      jsonb_build_object(
+        'schema_version',1,
+        'task_id','a0000000-0000-4000-8000-000000000001',
+        'task_attempt',1,
+        'idempotency_key','product-extraction:a0000000-0000-4000-8000-000000000001:1',
+        'url','https://outbox-test.example/product-a',
+        'error',jsonb_build_object('code','late_failure','message','conflicting outcome','terminal',true)
+      )
+    );
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM NOT LIKE 'worker_result_idempotency_payload_conflict%' THEN RAISE; END IF;
+    v_conflict_seen := true;
+  END;
+  IF NOT v_conflict_seen THEN RAISE EXCEPTION 'different_event_type_reused_same_task_attempt'; END IF;
+
   -- The publisher cannot claim events until explicitly enabled.
   SELECT count(*) INTO v_outbox_count
   FROM public.claim_scraper_cluster_result_outbox(10,60);
