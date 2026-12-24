@@ -68,6 +68,12 @@ psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
   -f "$ROOT_DIR/tests/database/cluster-result-inbox-materializer.sql"
 
+# Apply and test domain-scoped product dispatch while global distribution remains off.
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+  -f "$ROOT_DIR/supabase/migrations/20261224030000_cluster_canary_product_dispatch.sql"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+  -f "$ROOT_DIR/tests/database/cluster-canary-product-dispatch.sql"
+
 # Verify the bounded status-only snapshot RPC and its privilege boundary.
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
   -f "$ROOT_DIR/supabase/migrations/20261224020000_shard_data_migration_status_snapshot.sql"
