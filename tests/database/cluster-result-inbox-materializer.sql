@@ -9,6 +9,8 @@ DECLARE
   v_event_id uuid := gen_random_uuid();
   v_failure_queue_id uuid;
   v_failure_event_id uuid := gen_random_uuid();
+  v_terminal_queue_id uuid;
+  v_terminal_event_id uuid := gen_random_uuid();
   v_payload jsonb;
   v_result jsonb;
   v_claim public.scraper_cluster_inbox%ROWTYPE;
@@ -162,6 +164,37 @@ BEGIN
      OR (SELECT status FROM public.product_extraction_queue WHERE id=v_failure_queue_id) <> 'pending'
      OR (SELECT next_attempt_at <= now() FROM public.product_extraction_queue WHERE id=v_failure_queue_id) THEN
     RAISE EXCEPTION 'failed extraction attempt retry state is incorrect';
+  END IF;
+
+  -- Explicit terminal failures (e.g. robots_disallow/403/404) must not
+  -- re-enter the coordinator queue before max_attempts is exhausted.
+  INSERT INTO public.product_extraction_queue(
+    url,status,attempts,max_attempts,next_attempt_at
+  ) VALUES ('https://result-materializer.test/products/blocked-item','pending',0,5,now())
+  RETURNING id INTO v_terminal_queue_id;
+
+  v_result := public.accept_scraper_cluster_inbox_event(
+    v_terminal_event_id,v_shard,'product.extraction.failed',v_domain,
+    jsonb_build_object(
+      'schema_version',1,
+      'idempotency_key','product-extraction:'||v_terminal_queue_id::text||':1',
+      'task_id',v_terminal_queue_id,
+      'task_attempt',1,
+      'url','https://result-materializer.test/products/blocked-item',
+      'retry_after_seconds',120,
+      'error',jsonb_build_object('code','robots_disallow','message','robots disallowed','terminal',true)
+    )
+  );
+  SELECT * INTO v_claim
+  FROM public.claim_scraper_cluster_inbox_events(10,60)
+  WHERE event_id=v_terminal_event_id;
+  v_result := public.materialize_scraper_cluster_inbox_event(
+    v_terminal_event_id,v_claim.materialization_lease_token
+  );
+  IF v_result->'outcome'->>'status' IS DISTINCT FROM 'failed'
+     OR (SELECT status FROM public.product_extraction_queue WHERE id=v_terminal_queue_id) <> 'failed'
+     OR (SELECT attempts FROM public.product_extraction_queue WHERE id=v_terminal_queue_id) <> 1 THEN
+    RAISE EXCEPTION 'terminal worker failure incorrectly returned to pending: %',v_result;
   END IF;
 
   -- Unsupported inbound event types remain durable but are not claimed by the
