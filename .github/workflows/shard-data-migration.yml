@@ -1,0 +1,69 @@
+name: Shard data migration runner
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Existing coordinator migration run UUID
+        required: true
+        type: string
+        default: e8a04dd7-d350-4f12-9371-73436f8e4a08
+      action:
+        description: Read status, copy baseline, or catch up captured deltas
+        required: true
+        type: choice
+        options:
+          - status
+          - process
+          - catchup
+        default: status
+      confirm_production_copy:
+        description: Must be true for baseline or delta imports; status does not need it
+        required: true
+        type: boolean
+        default: false
+      batch_size:
+        description: Maximum rows or events per worker batch
+        required: true
+        type: number
+        default: 250
+      max_cycles:
+        description: Bounded lease cycles for baseline processing
+        required: true
+        type: number
+        default: 64
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scrapercreator-shard-migration-${{ inputs.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  migration:
+    if: github.ref == 'refs/heads/main'
+    name: Protected manual migration
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    environment:
+      name: production-migration
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Validate runner regression tests
+        run: node --test tests/shard-data-migration-runner.test.mjs
+      - name: Execute bounded migration action
+        env:
+          SUPABASE_URL: https://dqbutacrhqqdlvcaheuh.supabase.co
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          MIGRATION_RUN_ID: ${{ inputs.run_id }}
+          MIGRATION_ACTION: ${{ inputs.action }}
+          MIGRATION_CONFIRM_COPY: ${{ inputs.confirm_production_copy }}
+          MIGRATION_BATCH_SIZE: ${{ inputs.batch_size }}
+          MIGRATION_MAX_CYCLES: ${{ inputs.max_cycles }}
+        run: node scripts/shard-data-migration-runner.mjs

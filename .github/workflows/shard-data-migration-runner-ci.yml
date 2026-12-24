@@ -1,0 +1,24 @@
+name: Shard migration runner tests
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/shard-data-migration*.yml"
+      - "scripts/shard-data-migration-runner.mjs"
+      - "tests/shard-data-migration-runner.test.mjs"
+      - "docs/shard-data-migration-runner.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  migration-runner-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run migration runner unit tests
+        run: node --test tests/shard-data-migration-runner.test.mjs
