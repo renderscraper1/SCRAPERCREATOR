@@ -33,7 +33,7 @@ test("batch UUID is deterministic and uses UUID version 8", () => {
 });
 
 test("bounded integer validates configured limits", () => {
-  assert.equal(boundedInteger(undefined, "batch", 250, 1, 500), 250);
+  assert.equal(boundedInteger(undefined, "batch", 50, 1, 500), 50);
   assert.throws(
     () => boundedInteger("0", "batch", 250, 1, 500),
     /batch_must_be_between_1_and_500/,
@@ -48,6 +48,9 @@ test("status action is read-only and needs no copy confirmation", () => {
   const config = buildRunConfig({ ...base, MIGRATION_ACTION: "status" });
   assert.equal(config.action, "status");
   assert.equal(config.runId, runId);
+  assert.equal(config.batchSize, 50);
+  assert.equal(config.maxCycles, 1);
+  assert.equal(config.workerConcurrency, 1);
 });
 
 test("process action requires explicit production copy confirmation", () => {
@@ -78,10 +81,27 @@ test("confirmed process accepts bounded inputs", () => {
     MIGRATION_ACTION: "process",
     MIGRATION_CONFIRM_COPY: "true",
     MIGRATION_BATCH_SIZE: "100",
+    MIGRATION_WORKER_CONCURRENCY: "2",
     MIGRATION_MAX_CYCLES: "12",
   });
   assert.equal(config.batchSize, 100);
+  assert.equal(config.workerConcurrency, 2);
   assert.equal(config.maxCycles, 12);
+});
+
+test("worker concurrency is bounded to one through four", () => {
+  assert.throws(
+    () => buildRunConfig({ ...base, MIGRATION_WORKER_CONCURRENCY: "0" }),
+    /MIGRATION_WORKER_CONCURRENCY_must_be_between_1_and_4/,
+  );
+  assert.throws(
+    () => buildRunConfig({ ...base, MIGRATION_WORKER_CONCURRENCY: "5" }),
+    /MIGRATION_WORKER_CONCURRENCY_must_be_between_1_and_4/,
+  );
+  assert.equal(
+    buildRunConfig({ ...base, MIGRATION_WORKER_CONCURRENCY: "4" }).workerConcurrency,
+    4,
+  );
 });
 
 test("rejects malformed run IDs and non-Supabase URLs", () => {
