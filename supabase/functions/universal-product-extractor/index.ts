@@ -1058,7 +1058,236 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
   }
   return {claimed:jobs.length,results};
 }
+type WorkerResultOutboxConfig = {
+  available?: boolean;
+  shard_id?: string;
+  coordinator_project_ref?: string;
+  publishing_enabled?: boolean;
+  coordinator_token?: string | null;
+};
+
+function isCoordinatorProject(): boolean {
+  try {
+    const projectRef = new URL(env("SUPABASE_URL")).hostname.split(".")[0];
+    return projectRef === "dqbutacrhqqdlvcaheuh";
+  } catch {
+    return false;
+  }
+}
+
+async function loadWorkerResultOutboxConfig(): Promise<WorkerResultOutboxConfig | null> {
+  const response = await dbFetch("rpc/get_scraper_cluster_result_publisher_config", {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+  // The central coordinator intentionally keeps its own direct extraction
+  // queue path. Worker projects, however, must have the outbox migration
+  // before this code can process anything; never silently fall back there.
+  if (response.status === 404) {
+    if (isCoordinatorProject()) return null;
+    throw new Error("worker_result_outbox_schema_not_installed");
+  }
+  if (!response.ok) throw new Error("worker_result_outbox_config_failed_" + response.status);
+  const value = await response.json() as WorkerResultOutboxConfig;
+  // A missing runtime identity is not a reason to fall back to non-durable
+  // worker queue completion.
+  if (!value || typeof value !== "object" || value.available !== true) {
+    throw new Error("worker_result_outbox_runtime_unavailable");
+  }
+  return value;
+}
+
+async function recordWorkerExtractionResult(
+  eventType: "product.extraction.completed" | "product.extraction.failed",
+  domain: string,
+  payload: Dict,
+  retryAfterSeconds: number,
+): Promise<Dict> {
+  let lastError = "worker_result_outbox_record_failed";
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const response = await dbFetch("rpc/record_scraper_cluster_extraction_result", {
+        method: "POST",
+        body: JSON.stringify({
+          p_event_type: eventType,
+          p_domain: domain,
+          p_payload: payload,
+          p_retry_after_seconds: retryAfterSeconds,
+        }),
+      });
+      if (!response.ok) {
+        lastError = "worker_result_outbox_record_http_" + response.status;
+        if (response.status < 500 && response.status !== 408 && response.status !== 429) {
+          throw new Error(lastError);
+        }
+      } else {
+        const result = await response.json() as Dict;
+        if (result.recorded === true) return result;
+        throw new Error("worker_result_outbox_record_not_acknowledged");
+      }
+    } catch (error) {
+      lastError = error instanceof Error ? error.message.slice(0, 120) : lastError;
+      if (/record_http_(400|401|403|404|409|422)$/.test(lastError)) throw new Error(lastError);
+    }
+    if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
+  }
+  throw new Error(lastError);
+}
+
+function workerResultDomain(url: string): string {
+  return new URL(url).hostname.toLowerCase().replace(/^www\./, "");
+}
+
+function buildWorkerExtractionResultPayload(job: Dict, data: Dict): Dict {
+  const taskId = String(job.id || "").toLowerCase();
+  const taskAttempt = Math.trunc(Number(job.attempts || 0));
+  const taskUrl = String(job.url || "");
+  if (!taskId || !taskUrl || !Number.isInteger(taskAttempt) || taskAttempt < 1) {
+    throw new Error("worker_result_task_identity_missing");
+  }
+  const extraction: Dict = {};
+  for (const field of [
+    "status", "confidence", "platform", "ean", "name", "brand", "category",
+    "subcategory", "image_url", "price", "currency", "evidence", "ai_used",
+    "ai_model", "ai_input_tokens", "ai_output_tokens", "fetched_at",
+  ]) {
+    if (field === "confidence") {
+      extraction.confidence = Number(data.confidence ?? 0);
+    } else if (field === "evidence") {
+      extraction.evidence = data.evidence && typeof data.evidence === "object" && !Array.isArray(data.evidence)
+        ? data.evidence : {};
+    } else if (field === "status") {
+      extraction.status = String(data.status || "partial");
+    } else if (data[field] !== undefined) {
+      extraction[field] = data[field];
+    }
+  }
+  return {
+    schema_version: 1,
+    task_id: taskId,
+    task_attempt: taskAttempt,
+    idempotency_key: "product-extraction:" + taskId + ":" + taskAttempt,
+    // The coordinator validates this against the originally claimed queue row.
+    // Do not substitute a redirected/final URL here.
+    url: taskUrl,
+    extraction,
+  };
+}
+
+function buildWorkerExtractionFailurePayload(job: Dict, code: string, terminal: boolean, retryAfterSeconds: number): Dict {
+  const taskId = String(job.id || "").toLowerCase();
+  const taskAttempt = Math.trunc(Number(job.attempts || 0));
+  const taskUrl = String(job.url || "");
+  if (!taskId || !taskUrl || !Number.isInteger(taskAttempt) || taskAttempt < 1) {
+    throw new Error("worker_result_task_identity_missing");
+  }
+  return {
+    schema_version: 1,
+    task_id: taskId,
+    task_attempt: taskAttempt,
+    idempotency_key: "product-extraction:" + taskId + ":" + taskAttempt,
+    url: taskUrl,
+    retry_after_seconds: retryAfterSeconds,
+    error: {
+      code: String(code).slice(0, 120),
+      message: String(code).slice(0, 500),
+      terminal,
+    },
+  };
+}
+
+async function publishWorkerResultOutbox(
+  config: WorkerResultOutboxConfig | null,
+  requestedLimit = 10,
+): Promise<Dict> {
+  if (!config || config.publishing_enabled !== true) {
+    return { enabled: false, claimed: 0, delivered: 0, retried: 0 };
+  }
+  const shardId = String(config.shard_id || "");
+  const coordinatorRef = String(config.coordinator_project_ref || "");
+  const coordinatorToken = String(config.coordinator_token || "");
+  if (!/^[a-z][a-z0-9_-]{1,47}$/.test(shardId) ||
+      !/^[a-z0-9]{20}$/.test(coordinatorRef) ||
+      coordinatorToken.length < 40) {
+    throw new Error("worker_result_publisher_identity_invalid");
+  }
+
+  const claimResponse = await dbFetch("rpc/claim_scraper_cluster_result_outbox", {
+    method: "POST",
+    body: JSON.stringify({
+      p_limit: Math.max(1, Math.min(20, Math.trunc(requestedLimit || 10))),
+      p_lease_seconds: 90,
+    }),
+  });
+  if (!claimResponse.ok) throw new Error("worker_result_outbox_claim_failed_" + claimResponse.status);
+  const claimedValue = await claimResponse.json();
+  const events = Array.isArray(claimedValue) ? claimedValue as Dict[] : [];
+  const endpoint = "https://" + coordinatorRef +
+    ".supabase.co/functions/v1/scraper-cluster-coordinator/v1/inbox/receive";
+
+  let delivered = 0;
+  let retried = 0;
+  for (const event of events) {
+    const eventId = String(event.event_id || "");
+    const leaseToken = String(event.lease_token || "");
+    const attempts = Math.max(1, Number(event.attempts || 1));
+    if (!eventId || !leaseToken) {
+      retried += 1;
+      continue;
+    }
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-shard-id": shardId,
+          "x-shard-token": coordinatorToken,
+        },
+        body: JSON.stringify({
+          event_id: eventId,
+          event_type: event.event_type,
+          domain: event.domain,
+          payload: event.payload,
+        }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      let responseBody: Dict = {};
+      try { responseBody = await response.json() as Dict; } catch { /* status is enough to retry */ }
+      if (!response.ok || responseBody.accepted !== true) {
+        throw new Error("coordinator_inbox_http_" + response.status);
+      }
+      const ack = await dbFetch("rpc/ack_scraper_cluster_result_outbox", {
+        method: "POST",
+        body: JSON.stringify({ p_event_id: eventId, p_lease_token: leaseToken }),
+      });
+      if (!ack.ok || (await ack.json()) !== true) {
+        throw new Error("worker_result_outbox_ack_failed");
+      }
+      delivered += 1;
+    } catch (error) {
+      const retrySeconds = Math.min(3600, 30 * Math.pow(2, Math.min(7, attempts - 1)));
+      const message = error instanceof Error ? error.message.slice(0, 300) : "coordinator_inbox_delivery_failed";
+      try {
+        await dbFetch("rpc/release_scraper_cluster_result_outbox", {
+          method: "POST",
+          body: JSON.stringify({
+            p_event_id: eventId,
+            p_lease_token: leaseToken,
+            p_error: message,
+            p_retry_seconds: retrySeconds,
+          }),
+        });
+      } catch { /* lease expiry remains the recovery path */ }
+      retried += 1;
+    }
+  }
+  return { enabled: true, claimed: events.length, delivered, retried };
+}
+
 async function processQueue(batchSize: number, enrichmentBatchSize = 1): Promise<Dict> {
+  // Only worker projects have this RPC. The coordinator keeps its existing
+  // direct, local extraction queue path until it is deliberately sharded.
+  const outboxConfig = await loadWorkerResultOutboxConfig();
   const size = Math.max(1, Math.min(5, Math.trunc(batchSize || 2)));
   const admissionResponse = await dbFetch("rpc/admit_site_product_candidates", {
     method: "POST",
@@ -1072,65 +1301,181 @@ async function processQueue(batchSize: number, enrichmentBatchSize = 1): Promise
   });
   if (!claimedResponse.ok) throw new Error("queue_claim_failed_" + claimedResponse.status);
   const claimed = await claimedResponse.json();
-  const jobs = Array.isArray(claimed) ? claimed : [];
+  const jobs = Array.isArray(claimed) ? claimed as Dict[] : [];
   const results: Dict[] = [];
+
   for (const job of jobs) {
     const startedAt = Date.now();
+    let data: Dict | null = null;
+    let extractionError: unknown = null;
     try {
-      // Catalog labels come from a previously validated listing page.
-      // Deterministic extraction never waits on the AI budget.
       const catalogContext = await loadCatalogCategoryContext(job.category_id ? String(job.category_id) : null);
-      const data = await extractOne(job.url, false, true, catalogContext);
-      let enrichmentQueued = false;
-      const missingFields = Array.isArray(data.missing_fields) ? data.missing_fields.map(String) : [];
-      if (data.persisted && missingFields.length) {
-        enrichmentQueued = await enqueueProductEnrichment(
-          String(data.url || job.url), String(data.domain || new URL(job.url).hostname),
-          String(data.enrichment_excerpt || ""), missingFields,
-        );
-      }
-      const queueResponse = await dbFetch("product_extraction_queue?id=eq." + encodeURIComponent(job.id), {
-        method: "PATCH",
-        body: JSON.stringify({ status:"completed",locked_at:null,last_error:null,updated_at:new Date().toISOString() }),
-      });
-      if (!queueResponse.ok) throw new Error("product_queue_complete_" + queueResponse.status);
-      results.push({id:job.id,status:"completed",url:job.url,product_status:data.status,
-        fields_missing:missingFields,enrichment_queued:enrichmentQueued,
-        diagnostics:data.diagnostics||{}});
+      data = await extractOne(String(job.url), false, true, catalogContext);
+      if (data.persisted !== true) throw new Error("product_extraction_not_persisted");
     } catch (error) {
-      const code = error instanceof Error ? error.message.slice(0,120) : "unknown_error";
-      // Persist only product identifiers/name explicitly encoded in the URL when fetching fails.
-      try { await persistUrlFallback(job.url, code); } catch { /* preserve the worker retry path */ }
-      let failedDomain = "";
-      try { failedDomain = new URL(job.url).hostname.toLowerCase().replace(/^www\\./, ""); } catch { /* invalid URL already logged below */ }
-      try {
-        await dbFetch("product_extraction_runs", {
-          method:"POST",headers:{"Prefer":"return=minimal"},
-          body:JSON.stringify({url:job.url,domain:failedDomain||"unknown",status:"failed",
-            platform:null,ai_used:false,ai_input_tokens:0,ai_output_tokens:0,
-            duration_ms:Date.now()-startedAt,error_code:code}),
+      extractionError = error;
+    }
+
+    if (!extractionError && data) {
+      let enrichmentQueued = false;
+      let enrichmentError: string | null = null;
+      const missingFields = Array.isArray(data.missing_fields) ? data.missing_fields.map(String) : [];
+      if (missingFields.length) {
+        try {
+          enrichmentQueued = await enqueueProductEnrichment(
+            String(data.url || job.url),
+            String(data.domain || new URL(String(job.url)).hostname),
+            String(data.enrichment_excerpt || ""),
+            missingFields,
+          );
+        } catch (error) {
+          enrichmentError = error instanceof Error ? error.message.slice(0, 120) : "enrichment_enqueue_failed";
+        }
+      }
+
+      if (outboxConfig) {
+        try {
+          const payload = buildWorkerExtractionResultPayload(job, data);
+          const domain = workerResultDomain(String(job.url));
+          const recorded = await recordWorkerExtractionResult(
+            "product.extraction.completed",
+            domain,
+            payload,
+            60,
+          );
+          results.push({
+            id: job.id,
+            status: "completed",
+            url: job.url,
+            product_status: data.status,
+            fields_missing: missingFields,
+            enrichment_queued: enrichmentQueued,
+            enrichment_error: enrichmentError,
+            result_outbox_recorded: true,
+            result_event_id: recorded.event_id,
+            result_duplicate: recorded.duplicate === true,
+            diagnostics: data.diagnostics || {},
+          });
+        } catch (error) {
+          // Keep the local queue lease in processing. The next stale-lease
+          // recovery can safely retry the same product without falsely
+          // marking it complete when no durable event was recorded.
+          results.push({
+            id: job.id,
+            status: "result_record_pending_recovery",
+            url: job.url,
+            error: error instanceof Error ? error.message.slice(0, 120) : "worker_result_outbox_record_failed",
+          });
+        }
+      } else {
+        const queueResponse = await dbFetch("product_extraction_queue?id=eq." + encodeURIComponent(String(job.id)), {
+          method: "PATCH",
+          body: JSON.stringify({
+            status: "completed",
+            locked_at: null,
+            last_error: null,
+            updated_at: new Date().toISOString(),
+          }),
         });
-      } catch { /* queue state remains the source of truth */ }
-      const attempts=Number(job.attempts||1);
-      // Access-denied and not-found responses are terminal; do not repeatedly
-      // hit stores that block scraping or product URLs that no longer exist.
-      const permanentHttpFailure=/^http_(401|403|404)(?:$|_)/i.test(code) || code==="robots_disallow";
-      // Empty HTTP 200 bodies are retried once, then stopped to avoid
-      // repeatedly requesting a store that consistently returns no content.
-      const repeatedEmptyResponse=isEmptyResponseErrorCode(code) && attempts>=2;
-      const nextStatus=(permanentHttpFailure||repeatedEmptyResponse||attempts>=Number(job.max_attempts||5))?"failed":"pending";
-      const delayMinutes=Math.min(60,Math.pow(2,Math.max(0,attempts-1)));
-      await dbFetch("product_extraction_queue?id=eq."+encodeURIComponent(job.id),{
-        method:"PATCH",body:JSON.stringify({status:nextStatus,locked_at:null,last_error:code,
-          next_attempt_at:new Date(Date.now()+delayMinutes*60_000).toISOString(),updated_at:new Date().toISOString()}),
+        if (!queueResponse.ok) throw new Error("product_queue_complete_" + queueResponse.status);
+        results.push({
+          id: job.id,
+          status: "completed",
+          url: job.url,
+          product_status: data.status,
+          fields_missing: missingFields,
+          enrichment_queued: enrichmentQueued,
+          enrichment_error: enrichmentError,
+          diagnostics: data.diagnostics || {},
+        });
+      }
+      continue;
+    }
+
+    const code = extractionError instanceof Error
+      ? extractionError.message.slice(0, 120)
+      : "unknown_error";
+    try { await persistUrlFallback(String(job.url), code); } catch { /* keep retry state as the source of truth */ }
+    let failedDomain = "";
+    try { failedDomain = new URL(String(job.url)).hostname.toLowerCase().replace(/^www\./, ""); }
+    catch { /* invalid URL already represented by the task error */ }
+    try {
+      await dbFetch("product_extraction_runs", {
+        method: "POST",
+        headers: { "Prefer": "return=minimal" },
+        body: JSON.stringify({
+          url: job.url,
+          domain: failedDomain || "unknown",
+          status: "failed",
+          platform: null,
+          ai_used: false,
+          ai_input_tokens: 0,
+          ai_output_tokens: 0,
+          duration_ms: Date.now() - startedAt,
+          error_code: code,
+        }),
       });
-      results.push({id:job.id,status:nextStatus,url:job.url,error:code});
+    } catch { /* the task/outbox state remains authoritative */ }
+
+    const attempts = Number(job.attempts || 1);
+    const permanentHttpFailure = /^http_(401|403|404)(?:$|_)/i.test(code) || code === "robots_disallow";
+    const repeatedEmptyResponse = isEmptyResponseErrorCode(code) && attempts >= 2;
+    const terminal = permanentHttpFailure || repeatedEmptyResponse || attempts >= Number(job.max_attempts || 5);
+    const nextStatus = terminal ? "failed" : "pending";
+    const delayMinutes = Math.min(60, Math.pow(2, Math.max(0, attempts - 1)));
+    const retrySeconds = Math.max(30, delayMinutes * 60);
+
+    if (outboxConfig) {
+      try {
+        const payload = buildWorkerExtractionFailurePayload(job, code, terminal, retrySeconds);
+        const recorded = await recordWorkerExtractionResult(
+          "product.extraction.failed",
+          workerResultDomain(String(job.url)),
+          payload,
+          retrySeconds,
+        );
+        results.push({
+          id: job.id,
+          status: nextStatus,
+          url: job.url,
+          error: code,
+          result_outbox_recorded: true,
+          result_event_id: recorded.event_id,
+          result_duplicate: recorded.duplicate === true,
+        });
+      } catch (error) {
+        // Do not release/complete the local task if its result was not durably
+        // recorded. A later lease recovery re-attempts it without data loss.
+        results.push({
+          id: job.id,
+          status: "result_record_pending_recovery",
+          url: job.url,
+          error: error instanceof Error ? error.message.slice(0, 120) : "worker_result_outbox_record_failed",
+        });
+      }
+    } else {
+      await dbFetch("product_extraction_queue?id=eq." + encodeURIComponent(String(job.id)), {
+        method: "PATCH",
+        body: JSON.stringify({
+          status: nextStatus,
+          locked_at: null,
+          last_error: code,
+          next_attempt_at: new Date(Date.now() + delayMinutes * 60_000).toISOString(),
+          updated_at: new Date().toISOString(),
+        }),
+      });
+      results.push({ id: job.id, status: nextStatus, url: job.url, error: code });
     }
   }
-  const enrichmentLimit=Math.max(0,Math.min(2,Math.trunc(enrichmentBatchSize)));
-  const enrichment=enrichmentLimit?await processEnrichmentQueue(enrichmentLimit):{claimed:0,results:[]};
-  return {admitted,claimed:jobs.length,results,enrichment};
+
+  const enrichmentLimit = Math.max(0, Math.min(2, Math.trunc(enrichmentBatchSize)));
+  const enrichment = enrichmentLimit ? await processEnrichmentQueue(enrichmentLimit) : { claimed: 0, results: [] };
+  const publisher = outboxConfig?.publishing_enabled === true
+    ? await publishWorkerResultOutbox(outboxConfig, Math.min(10, Math.max(1, size * 2)))
+    : { enabled: false, claimed: 0, delivered: 0, retried: 0 };
+  return { admitted, claimed: jobs.length, results, enrichment, result_publisher: publisher };
 }
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS_HEADERS });
   if (req.method === "GET") {
@@ -1138,7 +1483,7 @@ Deno.serve(async (req: Request) => {
       service: "universal-product-extractor",
       version: "1.0.0",
       actions: ["extract","enqueue"],
-      worker_actions: ["process","evaluate_strategy_learning"],
+      worker_actions: ["process","publish_cluster_results","evaluate_strategy_learning"],
       worker: "scheduled",
     });
   }
@@ -1159,6 +1504,12 @@ Deno.serve(async (req: Request) => {
     if (action === "process") {
       if (actor !== "worker") return json({ error: "worker_only" }, 403);
       return json(await processQueue(Number(body.batch_size || 2), Number(body.enrichment_batch_size ?? 1)));
+    }
+    if (action === "publish_cluster_results") {
+      if (actor !== "worker") return json({ error: "worker_only" }, 403);
+      const config = await loadWorkerResultOutboxConfig();
+      if (!config) return json({ enabled: false, claimed: 0, delivered: 0, retried: 0 });
+      return json(await publishWorkerResultOutbox(config, Number(body.batch_size || 10)));
     }
     if (action === "evaluate_strategy_learning") {
       if (actor !== "worker") return json({ error: "worker_only" }, 403);

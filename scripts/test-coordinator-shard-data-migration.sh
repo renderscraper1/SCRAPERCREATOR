@@ -62,5 +62,8 @@ psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
 # Apply and test the idempotent result inbox materializer only after its base tables exist.
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
   -f "$ROOT_DIR/supabase/migrations/20261224012000_cluster_result_inbox_materializer.sql"
+# Keep terminal blocked-store failures terminal in the coordinator queue.
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+  -f "$ROOT_DIR/supabase/migrations/20261224015000_cluster_result_terminal_failures.sql"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
   -f "$ROOT_DIR/tests/database/cluster-result-inbox-materializer.sql"
