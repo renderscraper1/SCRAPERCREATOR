@@ -69,15 +69,38 @@ export function buildStatusReport(snapshot) {
     }
   }
 
-  const deltaTotal = Number(delta.events_total);
-  const deltaPending = Number(delta.events_pending);
-  const deltaUnassigned = Number(delta.events_unassigned);
-  if (!Number.isSafeInteger(deltaTotal) || deltaTotal < 0 ||
-      !Number.isSafeInteger(deltaPending) || deltaPending < 0 ||
-      deltaPending > deltaTotal ||
-      !Number.isSafeInteger(deltaUnassigned) || deltaUnassigned < 0 ||
-      deltaUnassigned > deltaPending) {
-    throw new Error("migration_status_delta_counts_invalid");
+  const deltaCountsAvailable = delta.available === true;
+  let deltaReport;
+  let deltaPending = null;
+  let deltaUnassigned = null;
+  if (deltaCountsAvailable) {
+    const deltaTotal = Number(delta.events_total);
+    deltaPending = Number(delta.events_pending);
+    deltaUnassigned = Number(delta.events_unassigned);
+    if (!Number.isSafeInteger(deltaTotal) || deltaTotal < 0 ||
+        !Number.isSafeInteger(deltaPending) || deltaPending < 0 ||
+        deltaPending > deltaTotal ||
+        !Number.isSafeInteger(deltaUnassigned) || deltaUnassigned < 0 ||
+        deltaUnassigned > deltaPending) {
+      throw new Error("migration_status_delta_counts_invalid");
+    }
+    deltaReport = {
+      counts_available: true,
+      events_total: deltaTotal,
+      events_pending: deltaPending,
+      events_processed: deltaTotal - deltaPending,
+      events_unassigned: deltaUnassigned,
+    };
+  } else {
+    // Unknown counts must stay null; never render an unavailable metric as zero.
+    deltaReport = {
+      counts_available: false,
+      events_total: null,
+      events_pending: null,
+      events_processed: null,
+      events_unassigned: null,
+      note: String(delta.reason || "delta_counts_not_measured_in_status"),
+    };
   }
 
   const taskCount = progress.length;
@@ -97,7 +120,7 @@ export function buildStatusReport(snapshot) {
   const fullyReconciled = run.status === "completed" &&
     run.reconciliation_required === false &&
     Boolean(run.reconciliation_verified_at) &&
-    deltaPending === 0 && deltaUnassigned === 0;
+    deltaCountsAvailable && deltaPending === 0 && deltaUnassigned === 0;
 
   return {
     run,
@@ -110,12 +133,7 @@ export function buildStatusReport(snapshot) {
       batches_completed: batchesCompleted,
       tables: [...byTable.values()],
     },
-    delta: {
-      events_total: deltaTotal,
-      events_pending: deltaPending,
-      events_processed: deltaTotal - deltaPending,
-      events_unassigned: deltaUnassigned,
-    },
+    delta: deltaReport,
     migration_completion_pct: fullyReconciled ? 100 : 0,
     migration_reconciliation_complete: fullyReconciled,
     source_rows_deleted: 0,
