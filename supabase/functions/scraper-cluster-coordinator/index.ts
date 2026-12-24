@@ -404,11 +404,32 @@ async function setDistributedMode(req: Request, body: Dict): Promise<Response> {
   if (typeof body.distributed_enabled !== "boolean") return json({ error: "distributed_enabled_boolean_required" }, 400);
   const config = await getConfig();
   if (body.distributed_enabled) {
-    const healthy = await readRows<{ shard_id: string }>(
-      "scraper_cluster_shards?status=eq.healthy&schema_version=eq." + encodeURIComponent(String(config.schema_version)) +
-    "&heartbeat_at=gt." + encodeURIComponent(new Date(Date.now() - 120_000).toISOString()) + "&select=shard_id",
+    const registered = await readRows<{
+      shard_id: string;
+      status: string;
+      schema_version: number;
+      heartbeat_at: string | null;
+      capabilities: Dict;
+    }>(
+      "scraper_cluster_shards?status=not.eq.disabled&select=shard_id,status,schema_version,heartbeat_at,capabilities",
     );
-    if (!healthy.length) return json({ error: "at_least_one_healthy_schema_compatible_shard_required" }, 409);
+    if (!registered.length) {
+      return json({ error: "registered_worker_shard_required" }, 409);
+    }
+    const notReady = registered.filter((shard) =>
+      shard.status !== "healthy" ||
+      Number(shard.schema_version) !== Number(config.schema_version) ||
+      !isShardHeartbeatFresh(shard.heartbeat_at) ||
+      shard.capabilities?.autonomous_processing !== true
+    );
+    if (notReady.length) {
+      return json({
+        error: "all_registered_workers_must_be_autonomous_before_global_activation",
+        required_capability: "autonomous_processing",
+        not_ready_shard_ids: notReady.map((shard) => shard.shard_id),
+        required_schema_version: config.schema_version,
+      }, 409);
+    }
   }
   const updated = await patchRows<Dict>("scraper_cluster_config?singleton=eq.true", {
     distributed_enabled: body.distributed_enabled, updated_at: new Date().toISOString(),
