@@ -39,3 +39,9 @@ psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
   -f "$ROOT_DIR/supabase/migrations/20261223122000_worker_shard_data_import_reconciliation.sql"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
   -f "$ROOT_DIR/tests/database/worker-shard-data-import-reconciliation.sql"
+
+# Apply idempotent key-based delta import and live row-count manifest support.
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+  -f "$ROOT_DIR/supabase/migrations/20261224003100_worker_shard_data_import_delta.sql"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+  -f "$ROOT_DIR/tests/database/worker-shard-data-import-delta.sql"
