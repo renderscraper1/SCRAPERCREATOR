@@ -5,10 +5,31 @@ import { expect, test } from "@playwright/test";
 import { deriveUrlFallbackData, extractData, isUsableProductBrand, isUsableProductCategory, parsePriceValue, splitCategory, validGtin, validIsbn, validateUrl } from "../supabase/functions/universal-product-extractor/extraction-core.ts";
 import { isRobotsPathAllowed, parseRobotsText } from "../supabase/functions/_shared/robots-policy.ts";
 import { getBrandFacetKeys, isProductDetailUrl } from "../supabase/functions/_shared/catalog-classification.ts";
+import { normalizeFunctionPath } from "../supabase/functions/_shared/cluster-routing.ts";
 import { emptyResponseErrorCode, fetchBodyReadErrorCode, isEmptyResponseErrorCode, readLimitedResponseBody } from "../supabase/functions/_shared/fetch-diagnostics.ts";
 import { buildEvidenceAwareEnrichmentContext, estimateGeminiInputTokenReservation, missingProductFields } from "../supabase/functions/_shared/enrichment-planning.ts";
 import { shouldWriteExtractionRun } from "../supabase/functions/_shared/extraction-run-policy.ts";
 const fixtureDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
+
+test("normalizes Supabase Edge Function gateway prefixes before coordinator route matching", () => {
+  expect(normalizeFunctionPath(
+    "/functions/v1/scraper-cluster-coordinator/v1/heartbeat",
+    "scraper-cluster-coordinator",
+  )).toBe("/v1/heartbeat");
+  expect(normalizeFunctionPath(
+    "/scraper-cluster-coordinator/v1/heartbeat",
+    "scraper-cluster-coordinator",
+  )).toBe("/v1/heartbeat");
+  expect(normalizeFunctionPath(
+    "/v1/heartbeat",
+    "scraper-cluster-coordinator",
+  )).toBe("/v1/heartbeat");
+  expect(normalizeFunctionPath(
+    "/functions/v1/scraper-cluster-coordinator",
+    "scraper-cluster-coordinator",
+  )).toBe("/");
+});
+
 async function loadFixture(page: any, name: string): Promise<string> {
   const html = await readFile(path.join(fixtureDir,name),"utf8");
   await page.setContent(html,{waitUntil:"domcontentloaded"});
