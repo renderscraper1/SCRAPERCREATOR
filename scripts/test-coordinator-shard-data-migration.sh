@@ -46,3 +46,9 @@ psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
   -f "$ROOT_DIR/supabase/migrations/20261223121000_shard_data_migration_reconciliation_barrier.sql"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
   -f "$ROOT_DIR/tests/database/shard-data-migration-reconciliation-barrier.sql"
+
+# Apply change capture only after the base coordinator migration and receipt barrier.
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+  -f "$ROOT_DIR/supabase/migrations/20261224003000_shard_data_migration_delta_capture.sql"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+  -f "$ROOT_DIR/tests/database/shard-data-migration-delta-capture.sql"
