@@ -408,6 +408,11 @@ async function processMigration(body: Dict): Promise<Response> {
         p_worker_manifests: workerManifests,
       }) as Dict;
       if (reconciliation?.verified !== true) {
+        if (reconciliation?.reason === "migration_delta_events_pending") {
+          // A writer acquired the shared lock just before the final barrier.
+          // Re-enter the loop and drain that event instead of failing the run.
+          continue;
+        }
         throw new Error(
           "migration_reconciliation_failed_" +
           String(reconciliation?.reason || "unknown") +
@@ -494,7 +499,13 @@ async function processMigration(body: Dict): Promise<Response> {
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method === "GET") {
-    return json({ service: "shard-data-migration-controller", protocol_version: 1, mode: "copy_only" });
+    return json({
+      service: "shard-data-migration-controller",
+      protocol_version: 2,
+      mode: "copy_and_delta_catchup",
+      actions: ["status", "process", "catchup"],
+      parallel_worker_batches: 4,
+    });
   }
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
 
