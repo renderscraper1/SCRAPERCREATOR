@@ -35,7 +35,7 @@ psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$IMPORT_MIGRATION"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/worker-shard-data-import.sql"
 
 # Apply target-side receipt manifest support after the base worker import test.
-psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
   -f "$ROOT_DIR/supabase/migrations/20261223122000_worker_shard_data_import_reconciliation.sql"
-psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
   -f "$ROOT_DIR/tests/database/worker-shard-data-import-reconciliation.sql"
