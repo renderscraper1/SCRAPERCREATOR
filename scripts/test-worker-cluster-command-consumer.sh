@@ -8,8 +8,9 @@ BOOTSTRAP="$ROOT_DIR/supabase/migration-templates/worker_shard_bootstrap.sql"
 OUTBOX="$ROOT_DIR/supabase/migrations/20261224014000_worker_cluster_result_outbox.sql"
 CONSUMER="$ROOT_DIR/supabase/migrations/20261224030100_worker_cluster_command_consumer.sql"
 HEARTBEAT_TIMEOUT="$ROOT_DIR/supabase/migrations/20261224070000_worker_heartbeat_dns_timeout.sql"
+RUNTIME_READY="$ROOT_DIR/supabase/migrations/20261224080000_worker_runtime_readiness_capability.sql"
 
-for file in "$BOOTSTRAP" "$OUTBOX" "$CONSUMER" "$HEARTBEAT_TIMEOUT"; do
+for file in "$BOOTSTRAP" "$OUTBOX" "$CONSUMER" "$HEARTBEAT_TIMEOUT" "$RUNTIME_READY"; do
   if [[ ! -f "$file" ]]; then echo "FAIL: required worker migration missing: $file" >&2; exit 1; fi
 done
 
@@ -88,4 +89,5 @@ psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$BOOTSTRAP"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$OUTBOX"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$CONSUMER"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$HEARTBEAT_TIMEOUT"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$RUNTIME_READY"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/worker-cluster-command-consumer.sql"

@@ -72,21 +72,29 @@ domain owner and task attempt before changing central product/queue rows.
 Do not set `result_publishing_enabled=true` or
 `command_consuming_enabled=true` on any worker until:
 
-1. The coordinator result inbox, materializer, dispatcher, and canary-domain
-   gate migrations are installed.
-2. The worker command-consumer and result-outbox migrations are installed on
-   all four worker projects.
+1. The coordinator result inbox, materializer, dispatcher, canary-domain gate,
+   and staged-readiness migrations are installed.
+2. The worker command-consumer, result-outbox, heartbeat-timeout, and
+   runtime-readiness migrations are installed on all four worker projects.
 3. The coordinator and worker Edge Functions are deployed with matching code.
-4. A normalized canary allowlist and sticky domain routes have been configured
-   while global `distributed_enabled=false`.
-5. The worker runtime cron is activated and heartbeats confirm autonomous
-   processing only after both feature flags and the cron are active.
-6. All four workers complete a product canary: command claim, durable local
-   task, extraction, result outbox delivery, coordinator inbox materialization,
-   and one central result receipt.
-7. Duplicate/replay and failure/retry cases pass without double attempts or
-   duplicate central product rows.
+4. Keep global `distributed_enabled=false`; set `canary_enabled=true` with
+   an empty allowlist and no routes while workers are first brought online.
+5. Once both worker flags and the runtime cron are active, the heartbeat may
+   report `runtime_ready=true` but must report
+   `autonomous_processing=false` until one successful runtime tick has
+   completed. The canary claim/routing path accepts `runtime_ready`; the global
+   path still requires `autonomous_processing`.
+6. Run an empty canary tick with no allowlisted domains. Verify zero commands,
+   zero local extractions, zero published results, a persisted runtime-success
+   timestamp, and then an `autonomous_processing=true` heartbeat.
+7. Add a small explicit domain allowlist and sticky routes, then validate a
+   real product task end-to-end: command claim, durable local task, extraction,
+   result outbox delivery, coordinator inbox materialization, and one central
+   result receipt.
+8. Duplicate/replay and failure/retry cases must pass without double attempts
+   or duplicate central product rows.
 
-The coordinator dispatcher and inbox-materializer crons are also installed
-inactive. Keep global distribution disabled until the four-worker canary has
-passed; only then remove the canary restriction and enable full distribution.
+The coordinator dispatcher and inbox-materializer crons are installed inactive.
+Keep periodic dispatch and global distribution disabled until the four-worker
+canary has passed; only then activate those schedules and consider the global
+mode gate.

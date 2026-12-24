@@ -24,12 +24,13 @@ BEGIN
     shard_id,project_ref,project_url,region,status,schema_version,
     worker_version,capacity_weight,token_hash,capabilities,heartbeat_at
   ) VALUES
-    ('worker_canary_a','aaaaaaaaaaaaaaaaaaaa','https://aaaaaaaaaaaaaaaaaaaa.supabase.co','sa-east-1','healthy',1,'worker-test',1,repeat('a',64),jsonb_build_object('autonomous_processing',true),now()),
-    ('worker_canary_b','bbbbbbbbbbbbbbbbbbbb','https://bbbbbbbbbbbbbbbbbbbb.supabase.co','sa-east-1','healthy',1,'worker-test',1,repeat('b',64),jsonb_build_object('autonomous_processing',true),now()),
-    ('worker_canary_c','cccccccccccccccccccc','https://cccccccccccccccccccc.supabase.co','sa-east-1','healthy',1,'worker-test',1,repeat('c',64),jsonb_build_object('autonomous_processing',true),now()),
-    ('worker_canary_d','dddddddddddddddddddd','https://dddddddddddddddddddd.supabase.co','sa-east-1','healthy',1,'worker-test',1,repeat('d',64),jsonb_build_object('autonomous_processing',true),now())
+    ('worker_canary_a','aaaaaaaaaaaaaaaaaaaa','https://aaaaaaaaaaaaaaaaaaaa.supabase.co','sa-east-1','healthy',1,'worker-test',1,repeat('a',64),jsonb_build_object('runtime_ready',true,'autonomous_processing',false),now()),
+    ('worker_canary_b','bbbbbbbbbbbbbbbbbbbb','https://bbbbbbbbbbbbbbbbbbbb.supabase.co','sa-east-1','healthy',1,'worker-test',1,repeat('b',64),jsonb_build_object('runtime_ready',true,'autonomous_processing',false),now()),
+    ('worker_canary_c','cccccccccccccccccccc','https://cccccccccccccccccccc.supabase.co','sa-east-1','healthy',1,'worker-test',1,repeat('c',64),jsonb_build_object('runtime_ready',true,'autonomous_processing',false),now()),
+    ('worker_canary_d','dddddddddddddddddddd','https://dddddddddddddddddddd.supabase.co','sa-east-1','healthy',1,'worker-test',1,repeat('d',64),jsonb_build_object('runtime_ready',true,'autonomous_processing',false),now())
   ON CONFLICT (shard_id) DO UPDATE SET
-    status='healthy',schema_version=1,heartbeat_at=now(),capacity_weight=1;
+    status='healthy',schema_version=1,heartbeat_at=now(),capacity_weight=1,
+    capabilities=EXCLUDED.capabilities;
 
   INSERT INTO public.product_extraction_queue(
     url,status,attempts,max_attempts,next_attempt_at,locked_at,last_error
@@ -45,6 +46,17 @@ BEGIN
   IF public.is_scraper_cluster_domain_enabled('https://www.canary-store.example/products/x') IS DISTINCT FROM true
      OR public.is_scraper_cluster_domain_enabled('canary-store.example') IS DISTINCT FROM true THEN
     RAISE EXCEPTION 'allowlisted canary domain was not enabled for URL and normalized-domain inputs';
+  END IF;
+
+  IF public.is_scraper_cluster_worker_dispatch_ready(
+       jsonb_build_object('runtime_ready',true,'autonomous_processing',false),false,true
+     ) IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'runtime-ready worker must be eligible for an explicit canary before its first successful tick';
+  END IF;
+  IF public.is_scraper_cluster_worker_dispatch_ready(
+       jsonb_build_object('runtime_ready',true,'autonomous_processing',false),true,false
+     ) IS DISTINCT FROM false THEN
+    RAISE EXCEPTION 'runtime-ready but not autonomous worker must never be eligible for global distribution';
   END IF;
   IF public.is_scraper_cluster_domain_enabled('outside-store.example') IS DISTINCT FROM false THEN
     RAISE EXCEPTION 'non-allowlisted domain passed the canary gate';
@@ -196,6 +208,11 @@ BEGIN
   WHERE singleton;
   IF public.is_scraper_cluster_domain_enabled('outside-store.example') IS DISTINCT FROM true THEN
     RAISE EXCEPTION 'global distributed mode must enable all domains';
+  END IF;
+  IF public.is_scraper_cluster_worker_dispatch_ready(
+       jsonb_build_object('runtime_ready',true,'autonomous_processing',false),true,false
+     ) IS DISTINCT FROM false THEN
+    RAISE EXCEPTION 'global mode must continue rejecting workers with only runtime_ready';
   END IF;
 END;
 $canary_test$;
