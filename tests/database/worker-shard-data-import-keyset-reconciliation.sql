@@ -3,6 +3,7 @@ BEGIN;
 DO $keyset_manifest$
 DECLARE
   v_manifest jsonb;
+  v_test_run_id uuid := gen_random_uuid();
   v_site_profiles jsonb;
   v_expected_hash text;
 BEGIN
@@ -12,10 +13,14 @@ BEGIN
     ('physical-b.example','fixture',1,'{}'::jsonb,'[]'::jsonb);
 
   v_manifest := public.get_shard_data_import_reconciliation(
-    gen_random_uuid(),
+    v_test_run_id,
     'worker-keyset-test',
     'dqbutacrhqqdlvcaheuh'
   );
+
+  IF v_manifest->>'run_id' IS DISTINCT FROM v_test_run_id::text THEN
+    RAISE EXCEPTION 'worker reconciliation manifest must retain the requested run identity';
+  END IF;
 
   IF jsonb_typeof(v_manifest->'current_rows') IS DISTINCT FROM 'array'
      OR jsonb_array_length(v_manifest->'current_rows') <> 10 THEN
