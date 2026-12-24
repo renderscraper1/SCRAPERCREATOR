@@ -38,8 +38,9 @@ BEGIN
     status='pending',attempts=0,max_attempts=EXCLUDED.max_attempts,
     next_attempt_at=now(),locked_at=NULL,last_error=NULL;
 
-  IF public.is_scraper_cluster_domain_enabled('https://www.canary-store.example/products/x') IS DISTINCT FROM true THEN
-    RAISE EXCEPTION 'allowlisted canary domain was not enabled';
+  IF public.is_scraper_cluster_domain_enabled('https://www.canary-store.example/products/x') IS DISTINCT FROM true
+     OR public.is_scraper_cluster_domain_enabled('canary-store.example') IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'allowlisted canary domain was not enabled for URL and normalized-domain inputs';
   END IF;
   IF public.is_scraper_cluster_domain_enabled('outside-store.example') IS DISTINCT FROM false THEN
     RAISE EXCEPTION 'non-allowlisted domain passed the canary gate';
