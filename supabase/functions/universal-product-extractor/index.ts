@@ -1076,7 +1076,9 @@ async function loadWorkerResultOutboxConfig(): Promise<WorkerResultOutboxConfig 
   if (response.status === 404) return null;
   if (!response.ok) throw new Error("worker_result_outbox_config_failed_" + response.status);
   const value = await response.json() as WorkerResultOutboxConfig;
-  return value && value.available === true ? value : null;
+  // If the worker runtime is not provisioned, keep the outbox path fail-closed
+  // rather than silently falling back to a local-only queue completion.
+  return value && typeof value === "object" ? value : null;
 }
 
 async function recordWorkerExtractionResult(
