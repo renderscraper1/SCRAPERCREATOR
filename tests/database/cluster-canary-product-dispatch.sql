@@ -22,12 +22,12 @@ BEGIN
 
   INSERT INTO public.scraper_cluster_shards(
     shard_id,project_ref,project_url,region,status,schema_version,
-    worker_version,capacity_weight,token_hash,heartbeat_at
+    worker_version,capacity_weight,token_hash,capabilities,heartbeat_at
   ) VALUES
-    ('worker_canary_a','aaaaaaaaaaaaaaaaaaaa','https://aaaaaaaaaaaaaaaaaaaa.supabase.co','sa-east-1','healthy',1,'worker-test',1,repeat('a',64),now()),
-    ('worker_canary_b','bbbbbbbbbbbbbbbbbbbb','https://bbbbbbbbbbbbbbbbbbbb.supabase.co','sa-east-1','healthy',1,'worker-test',1,repeat('b',64),now()),
-    ('worker_canary_c','cccccccccccccccccccc','https://cccccccccccccccccccc.supabase.co','sa-east-1','healthy',1,'worker-test',1,repeat('c',64),now()),
-    ('worker_canary_d','dddddddddddddddddddd','https://dddddddddddddddddddd.supabase.co','sa-east-1','healthy',1,'worker-test',1,repeat('d',64),now())
+    ('worker_canary_a','aaaaaaaaaaaaaaaaaaaa','https://aaaaaaaaaaaaaaaaaaaa.supabase.co','sa-east-1','healthy',1,'worker-test',1,repeat('a',64),jsonb_build_object('autonomous_processing',true),now()),
+    ('worker_canary_b','bbbbbbbbbbbbbbbbbbbb','https://bbbbbbbbbbbbbbbbbbbb.supabase.co','sa-east-1','healthy',1,'worker-test',1,repeat('b',64),jsonb_build_object('autonomous_processing',true),now()),
+    ('worker_canary_c','cccccccccccccccccccc','https://cccccccccccccccccccc.supabase.co','sa-east-1','healthy',1,'worker-test',1,repeat('c',64),jsonb_build_object('autonomous_processing',true),now()),
+    ('worker_canary_d','dddddddddddddddddddd','https://dddddddddddddddddddd.supabase.co','sa-east-1','healthy',1,'worker-test',1,repeat('d',64),jsonb_build_object('autonomous_processing',true),now())
   ON CONFLICT (shard_id) DO UPDATE SET
     status='healthy',schema_version=1,heartbeat_at=now(),capacity_weight=1;
 
