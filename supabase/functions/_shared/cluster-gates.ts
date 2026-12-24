@@ -5,7 +5,7 @@ export type ClusterWorkerReadiness = {
   status: string;
   schema_version: number;
   heartbeat_at: string | null;
-  capabilities?: { autonomous_processing?: unknown } | null;
+  capabilities?: { autonomous_processing?: unknown; runtime_ready?: unknown } | null;
 };
 
 export function getUnreadyClusterWorkerIds(
@@ -49,4 +49,29 @@ export function isClusterDomainEnabled(config: ClusterDispatchConfig, domainInpu
     try { return normalize(String(value)) === target; }
     catch { return false; }
   });
+}
+
+
+/**
+ * Canary routing is allowed once the worker runtime is configured and its
+ * scheduled consumer loop is active. Global distribution remains stricter:
+ * every shard must have demonstrated a recent successful runtime tick.
+ */
+export function isClusterWorkerDispatchReady(
+  config: ClusterDispatchConfig,
+  shard: ClusterWorkerReadiness,
+  expectedSchemaVersion: number,
+  nowMs = Date.now(),
+): boolean {
+  if (
+    shard.status !== "healthy" ||
+    Number(shard.schema_version) !== expectedSchemaVersion ||
+    !isShardHeartbeatFresh(shard.heartbeat_at, nowMs)
+  ) return false;
+
+  if (config.distributed_enabled === true) {
+    return shard.capabilities?.autonomous_processing === true;
+  }
+  return config.canary_enabled === true &&
+    shard.capabilities?.runtime_ready === true;
 }
