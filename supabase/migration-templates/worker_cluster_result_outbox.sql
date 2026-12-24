@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS private.scraper_cluster_result_outbox (
   last_error text,
   created_at timestamptz NOT NULL DEFAULT now(),
   delivered_at timestamptz,
-  UNIQUE (source_shard_id,event_type,idempotency_key)
+  UNIQUE (source_shard_id,idempotency_key)
 );
 
 CREATE INDEX IF NOT EXISTS scraper_cluster_result_outbox_ready_idx
@@ -181,12 +181,11 @@ BEGIN
   SELECT * INTO v_existing
   FROM private.scraper_cluster_result_outbox
   WHERE source_shard_id=v_runtime.shard_id
-    AND event_type=p_event_type
     AND idempotency_key=v_idempotency_key
   FOR UPDATE;
 
   IF FOUND THEN
-    IF v_existing.payload_sha256 <> v_digest OR v_existing.domain <> v_domain THEN
+    IF v_existing.event_type <> p_event_type OR v_existing.payload_sha256 <> v_digest OR v_existing.domain <> v_domain THEN
       RAISE EXCEPTION 'worker_result_idempotency_payload_conflict';
     END IF;
     RETURN jsonb_build_object(
@@ -214,7 +213,7 @@ BEGIN
   ) VALUES (
     v_runtime.shard_id,p_event_type,v_domain,v_idempotency_key,p_payload,v_digest
   )
-  ON CONFLICT (source_shard_id,event_type,idempotency_key) DO NOTHING;
+  ON CONFLICT (source_shard_id,idempotency_key) DO NOTHING;
 
   GET DIAGNOSTICS v_inserted = ROW_COUNT;
 
@@ -222,10 +221,9 @@ BEGIN
     SELECT * INTO v_existing
     FROM private.scraper_cluster_result_outbox
     WHERE source_shard_id=v_runtime.shard_id
-      AND event_type=p_event_type
       AND idempotency_key=v_idempotency_key
     FOR UPDATE;
-    IF NOT FOUND OR v_existing.payload_sha256 <> v_digest OR v_existing.domain <> v_domain THEN
+    IF NOT FOUND OR v_existing.event_type <> p_event_type OR v_existing.payload_sha256 <> v_digest OR v_existing.domain <> v_domain THEN
       RAISE EXCEPTION 'worker_result_idempotency_race_conflict';
     END IF;
     RETURN jsonb_build_object(
