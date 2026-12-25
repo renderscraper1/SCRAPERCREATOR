@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS private.ean_shadow_reference_captures (
   lease_token uuid,
   lease_until timestamptz,
   next_attempt_at timestamptz NOT NULL DEFAULT now(),
+  last_attempt_at timestamptz,
   http_status integer CHECK (http_status IS NULL OR http_status BETWEEN 100 AND 599),
   last_error_code text CHECK (last_error_code IS NULL OR last_error_code ~ '^[a-z0-9_]{1,64}$'),
   extracted_ean text,
@@ -37,6 +38,9 @@ CREATE INDEX IF NOT EXISTS ean_shadow_reference_captures_claim_idx
 
 CREATE INDEX IF NOT EXISTS ean_shadow_reference_captures_domain_cooldown_idx
   ON private.ean_shadow_reference_captures (reference_domain, status, captured_at DESC);
+
+CREATE INDEX IF NOT EXISTS ean_shadow_reference_captures_domain_attempt_idx
+  ON private.ean_shadow_reference_captures (reference_domain, last_attempt_at DESC);
 
 REVOKE ALL ON TABLE private.ean_shadow_reference_captures FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON TABLE private.ean_shadow_reference_captures TO service_role;
@@ -206,8 +210,14 @@ BEGIN
         SELECT 1
         FROM private.ean_shadow_reference_captures recent
         WHERE recent.reference_domain = capture.reference_domain
-          AND recent.status = 'succeeded'
-          AND recent.captured_at > v_now - interval '5 minutes'
+          AND recent.last_attempt_at > v_now - interval '60 seconds'
+      )
+      AND NOT EXISTS (
+        SELECT 1
+        FROM private.ean_shadow_reference_captures recent_success
+        WHERE recent_success.reference_domain = capture.reference_domain
+          AND recent_success.status = 'succeeded'
+          AND recent_success.captured_at > v_now - interval '5 minutes'
       )
     ORDER BY
       capture.reference_platform,
@@ -219,9 +229,17 @@ BEGIN
       CONTINUE;
     END IF;
 
+    -- Serialize concurrent claims for the same root domain until this RPC commits.
+    IF NOT pg_try_advisory_xact_lock(hashtextextended(
+      'ean-reference-shadow-domain|' || v_candidate.reference_domain, 0
+    )) THEN
+      CONTINUE;
+    END IF;
+
     UPDATE private.ean_shadow_reference_captures capture
     SET status = 'processing',
         attempts = capture.attempts + 1,
+        last_attempt_at = v_now,
         lease_token = gen_random_uuid(),
         lease_until = v_now + make_interval(secs => p_lease_seconds),
         updated_at = v_now
@@ -269,7 +287,7 @@ DECLARE
   v_next_status text;
   v_next_attempt timestamptz;
 BEGIN
-  IF p_status NOT IN ('succeeded','blocked','failed') THEN
+  IF p_status IS NULL OR p_status NOT IN ('succeeded','blocked','failed') THEN
     RAISE EXCEPTION 'ean_shadow_result_status_invalid';
   END IF;
   IF p_http_status IS NOT NULL AND p_http_status NOT BETWEEN 100 AND 599 THEN
@@ -284,9 +302,11 @@ BEGIN
   IF p_selected_ean_method IS NOT NULL AND length(p_selected_ean_method) > 96 THEN
     RAISE EXCEPTION 'ean_shadow_method_too_long';
   END IF;
-  IF jsonb_typeof(coalesce(p_ean_strategy_trials, '[]'::jsonb)) <> 'array'
-     OR jsonb_array_length(coalesce(p_ean_strategy_trials, '[]'::jsonb)) > 20
-     OR length(coalesce(p_ean_strategy_trials, '[]'::jsonb)::text) > 40000 THEN
+  IF CASE
+       WHEN jsonb_typeof(coalesce(p_ean_strategy_trials, '[]'::jsonb)) <> 'array' THEN true
+       ELSE jsonb_array_length(coalesce(p_ean_strategy_trials, '[]'::jsonb)) > 20
+         OR length(coalesce(p_ean_strategy_trials, '[]'::jsonb)::text) > 40000
+     END THEN
     RAISE EXCEPTION 'ean_shadow_trials_payload_invalid';
   END IF;
   IF p_status = 'succeeded' AND jsonb_array_length(coalesce(p_ean_strategy_trials, '[]'::jsonb)) = 0 THEN
