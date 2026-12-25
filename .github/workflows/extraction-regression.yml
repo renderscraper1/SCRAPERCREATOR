@@ -270,6 +270,7 @@ jobs:
           generate_migration ean_reference_corpus_seed_2
           generate_migration ean_reference_corpus_seed_3
           generate_migration ean_reference_ground_truth_splits
+          generate_migration ean_reference_shadow_collection
       - name: Generate the worker shard bootstrap migration with the Supabase CLI
         shell: bash
         run: |
