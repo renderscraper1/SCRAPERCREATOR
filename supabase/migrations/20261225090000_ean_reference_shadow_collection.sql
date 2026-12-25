@@ -302,11 +302,11 @@ BEGIN
   IF p_selected_ean_method IS NOT NULL AND length(p_selected_ean_method) > 96 THEN
     RAISE EXCEPTION 'ean_shadow_method_too_long';
   END IF;
-  IF CASE
-       WHEN jsonb_typeof(coalesce(p_ean_strategy_trials, '[]'::jsonb)) <> 'array' THEN true
-       ELSE jsonb_array_length(coalesce(p_ean_strategy_trials, '[]'::jsonb)) > 20
-         OR length(coalesce(p_ean_strategy_trials, '[]'::jsonb)::text) > 40000
-     END THEN
+  IF jsonb_typeof(coalesce(p_ean_strategy_trials, '[]'::jsonb)) <> 'array' THEN
+    RAISE EXCEPTION 'ean_shadow_trials_payload_invalid';
+  END IF;
+  IF jsonb_array_length(coalesce(p_ean_strategy_trials, '[]'::jsonb)) > 20
+     OR length(coalesce(p_ean_strategy_trials, '[]'::jsonb)::text) > 40000 THEN
     RAISE EXCEPTION 'ean_shadow_trials_payload_invalid';
   END IF;
   IF p_status = 'succeeded' AND jsonb_array_length(coalesce(p_ean_strategy_trials, '[]'::jsonb)) = 0 THEN
