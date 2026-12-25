@@ -1434,6 +1434,15 @@ function buildWorkerExtractionResultPayload(job: Dict, data: Dict): Dict {
       extraction[field] = data[field];
     }
   }
+  const allowedMissingFields = new Set(["ean", "name", "brand", "category", "subcategory"]);
+  const missingFields = Array.isArray(data.missing_fields)
+    ? [...new Set(data.missing_fields.map((value: unknown) => String(value))
+      .filter((field: string) => allowedMissingFields.has(field)))]
+    : [];
+  const pageExcerpt = String(data.enrichment_excerpt || "").slice(0, MAX_AI_CHARS);
+  const enrichment = missingFields.length && pageExcerpt
+    ? { missing_fields: missingFields, page_excerpt: pageExcerpt }
+    : null;
   return {
     schema_version: 1,
     task_id: taskId,
@@ -1443,6 +1452,7 @@ function buildWorkerExtractionResultPayload(job: Dict, data: Dict): Dict {
     // Do not substitute a redirected/final URL here.
     url: taskUrl,
     extraction,
+    ...(enrichment ? { enrichment } : {}),
   };
 }
 
@@ -1603,7 +1613,10 @@ async function processQueue(
       let enrichmentQueued = false;
       let enrichmentError: string | null = null;
       const missingFields = Array.isArray(data.missing_fields) ? data.missing_fields.map(String) : [];
-      if (missingFields.length) {
+      // Distributed workers send bounded page evidence with the durable result
+      // event. The coordinator materializer creates the central enrichment job;
+      // workers without provider credentials must not strand another local queue.
+      if (missingFields.length && !outboxConfig) {
         try {
           enrichmentQueued = await enqueueProductEnrichment(
             String(data.url || job.url),
@@ -1634,6 +1647,7 @@ async function processQueue(
             fields_missing: missingFields,
             enrichment_queued: enrichmentQueued,
             enrichment_error: enrichmentError,
+            enrichment_handoff_in_payload: Boolean(outboxConfig && missingFields.length && data.enrichment_excerpt),
             result_outbox_recorded: true,
             result_event_id: recorded.event_id,
             result_duplicate: recorded.duplicate === true,
