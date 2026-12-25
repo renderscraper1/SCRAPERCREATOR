@@ -60,3 +60,13 @@ Deno.test("EAN and brand can both be requested when a valid GTIN candidate exist
     "EAN plus brand",
   );
 });
+Deno.test("EAN-8 remains eligible when a valid GTIN-8 literal is visible", () => {
+  assertEqual(
+    planGeminiEnrichmentFields(
+      { ean: "", name: "Product", brand: "Brand", category: "Tools", subcategory: "Drills" },
+      "Barcode: 96385074",
+    ),
+    { missingFields: ["ean"], skippedFields: [] },
+    "valid GTIN-8",
+  );
+});
