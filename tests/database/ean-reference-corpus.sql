@@ -2,7 +2,7 @@
 -- Runs only in the disposable PostgreSQL service used by GitHub Actions.
 
 INSERT INTO public.product_extractions(
-  url,domain,ean,ean_verified,name,brand,platform,status,identity_status,evidence
+  url,domain,ean,ean_verified,name,brand,platform,identity_status,evidence
 )
 SELECT
   CASE
@@ -16,7 +16,6 @@ SELECT
   'Fixture product ' || reference_domain,
   NULL,
   reference_platform,
-  'complete',
   'unmatched',
   jsonb_build_object(
     'ean',jsonb_build_object('method','legacy_selected_method','confidence',0.70),
@@ -88,11 +87,11 @@ WHERE source_blob_sha='44d430eccac54ee11b61931f24de1aca5647ca00'
 
 -- The fourth fixture is deliberately unsampled and must not enter the joined benchmark.
 INSERT INTO public.product_extractions(
-  url,domain,ean,ean_verified,name,platform,status,identity_status,evidence
+  url,domain,ean,ean_verified,name,platform,identity_status,evidence
 )
 SELECT
   reference_url,reference_domain,'7794626013317',false,
-  'Unsampled fixture product',reference_platform,'complete','unmatched',
+  'Unsampled fixture product',reference_platform,'unmatched',
   jsonb_build_object(
     '_strategy_shadow',jsonb_build_object(
       'version',1,'mode','shadow','sampled',false,'sample_rate',0.25,'selection_changed',false
