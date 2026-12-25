@@ -31,6 +31,8 @@ DECLARE
   v_domains integer;
   v_claim_count integer;
   v_claim_domains integer;
+  v_claimed_domains text[];
+  v_last_attempt_at timestamptz;
   v_job record;
   v_wrong_lease_rejected boolean := false;
   v_recorded jsonb;
@@ -71,8 +73,8 @@ BEGIN
     RAISE EXCEPTION 'Campaign leaked a shared GTIN from a training domain into holdout';
   END IF;
 
-  SELECT count(*),count(DISTINCT reference_domain)
-  INTO v_claim_count,v_claim_domains
+  SELECT count(*),count(DISTINCT reference_domain),array_agg(reference_domain)
+  INTO v_claim_count,v_claim_domains,v_claimed_domains
   FROM public.claim_ean_reference_shadow_jobs(5,120);
 
   IF v_claim_count <> 5 OR v_claim_domains <> 5 THEN
@@ -87,6 +89,14 @@ BEGIN
 
   IF v_job.id IS NULL OR v_job.lease_token IS NULL THEN
     RAISE EXCEPTION 'Expected an additional claimed job with a lease token';
+  END IF;
+  IF v_job.reference_domain = ANY(v_claimed_domains) THEN
+    RAISE EXCEPTION 'A second claim reused a root domain within the active cooldown';
+  END IF;
+  SELECT last_attempt_at INTO v_last_attempt_at
+  FROM private.ean_shadow_reference_captures WHERE id=v_job.id;
+  IF v_last_attempt_at IS NULL THEN
+    RAISE EXCEPTION 'Claim did not persist the domain cooldown timestamp';
   END IF;
 
   BEGIN
