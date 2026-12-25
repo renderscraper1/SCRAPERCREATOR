@@ -35,6 +35,7 @@ DECLARE
   v_last_attempt_at timestamptz;
   v_job record;
   v_wrong_lease_rejected boolean := false;
+  v_invalid_payload_rejected boolean := false;
   v_non_ean_rejected boolean := false;
   v_recorded jsonb;
   v_benchmark_pages integer;
@@ -98,6 +99,19 @@ BEGIN
   FROM private.ean_shadow_reference_captures WHERE id=v_job.id;
   IF v_last_attempt_at IS NULL THEN
     RAISE EXCEPTION 'Claim did not persist the domain cooldown timestamp';
+  END IF;
+
+  BEGIN
+    PERFORM public.record_ean_reference_shadow_result(
+      v_job.id,v_job.lease_token,'failed',200,NULL,NULL,false,NULL,
+      '{}'::jsonb,NULL,125
+    );
+  EXCEPTION WHEN raise_exception THEN
+    v_invalid_payload_rejected := SQLERRM = 'ean_shadow_trials_payload_invalid';
+  END;
+
+  IF NOT v_invalid_payload_rejected THEN
+    RAISE EXCEPTION 'Collector did not reject a non-array strategy-trials payload';
   END IF;
 
   BEGIN
