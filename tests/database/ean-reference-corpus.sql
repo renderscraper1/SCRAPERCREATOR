@@ -82,8 +82,8 @@ FROM private.ean_reference_corpus
 WHERE source_blob_sha='44d430eccac54ee11b61931f24de1aca5647ca00'
   AND normalized_url IN (
     'https://elahorroonline.com.ar/producto/gaseosa-sprite-354ml/',
-    'https://www.centraloeste.com.ar/7791293045863-acondicionador-sedal-crema-balance-x190ml.html',
-    'https://www.farmanor.com.ar/shop/product/gaseosa-sprite-lata-x354-ml-ws2130736'
+    'https://centraloeste.com.ar/7791293045863-acondicionador-sedal-crema-balance-x190ml.html',
+    'https://farmanor.com.ar/shop/product/gaseosa-sprite-lata-x354-ml-ws2130736'
   );
 
 -- The fourth fixture is deliberately unsampled and must not enter the joined benchmark.
@@ -111,7 +111,7 @@ SELECT
   )
 FROM private.ean_reference_corpus
 WHERE source_blob_sha='44d430eccac54ee11b61931f24de1aca5647ca00'
-  AND normalized_url='https://www.farmamix.com.ar/productos/acondicionador-sedal-crema-balance-x-190-ml/';
+  AND normalized_url='https://farmamix.com.ar/productos/acondicionador-sedal-crema-balance-x-190-ml/';
 
 DO $reference_integrity$
 DECLARE
@@ -167,7 +167,7 @@ BEGIN
 
   IF NOT EXISTS (
     SELECT 1 FROM private.ean_shadow_ground_truth_pages
-    WHERE normalized_url='https://www.centraloeste.com.ar/7791293045863-acondicionador-sedal-crema-balance-x190ml.html'
+    WHERE normalized_url='https://centraloeste.com.ar/7791293045863-acondicionador-sedal-crema-balance-x190ml.html'
       AND extraction_url='https://centraloeste.com.ar/7791293045863-acondicionador-sedal-crema-balance-x190ml.html'
   ) THEN
     RAISE EXCEPTION 'www-normalized reference URL did not join to the extraction';
@@ -175,7 +175,7 @@ BEGIN
 
   IF EXISTS (
     SELECT 1 FROM private.ean_shadow_ground_truth_pages
-    WHERE normalized_url='https://www.farmamix.com.ar/productos/acondicionador-sedal-crema-balance-x-190-ml/'
+    WHERE normalized_url='https://farmamix.com.ar/productos/acondicionador-sedal-crema-balance-x-190-ml/'
   ) THEN
     RAISE EXCEPTION 'Unsampled shadow rows must not enter the ground-truth pages';
   END IF;
