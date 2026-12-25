@@ -32,8 +32,22 @@ function env(name: string): string {
   return (Deno.env.get(name) || "").trim();
 }
 
+function parseKeyBag(raw: string): string {
+  try {
+    const parsed = JSON.parse(raw);
+    if (typeof parsed === "string") return parsed;
+    if (parsed && typeof parsed === "object") {
+      const value = parsed.default || Object.values(parsed)[0];
+      return typeof value === "string" ? value : "";
+    }
+  } catch { /* not a JSON secret bag */ }
+  return "";
+}
+
 function serviceKey(): string {
-  return env("SUPABASE_SERVICE_ROLE_KEY") || env("SUPABASE_SECRET_KEY");
+  return env("SUPABASE_SERVICE_ROLE_KEY") ||
+    env("SUPABASE_SECRET_KEY") ||
+    parseKeyBag(env("SUPABASE_SECRET_KEYS"));
 }
 
 async function dbFetch(path: string, options: RequestInit = {}): Promise<Response> {
