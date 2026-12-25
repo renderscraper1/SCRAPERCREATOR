@@ -87,3 +87,17 @@ The independent-label split policy is stricter than the proxy benchmark:
 The split rows are exposed through `private.ean_shadow_ground_truth_splits`; metrics are exposed through `private.ean_shadow_ground_truth_method_stats`. Both are read-only, service-role-only views. A result can only be an advisory candidate for manual review; there is no automatic strategy promotion and no change to production extraction precedence.
 
 **Current data limitation (2026-12-25):** 5,313 of the 5,467 reference URLs matched persisted product-extraction URLs, but only **2** of those matches had shadow-trial evidence. That is not enough to estimate a store-, platform-, or global strategy reliably. The views intentionally return insufficient evidence rather than manufacture a favorable benchmark. Increasing the shadow/reference overlap and independently reviewing more labels are prerequisites to any strategy change.
+
+
+## Bounded independent EAN shadow collection
+
+The independent-label benchmark has a separate on-demand collector. It is intentionally not attached to any cron or normal product/enrichment queue.
+
+- It is a distinct Edge Function, ean-reference-shadow-collector, and accepts only the verified worker token.
+- The explicit prepare action seeds a bounded campaign from reference pages assigned to unseen-domain holdout and excludes every GTIN represented in any training domain.
+- The collect action claims at most five pages sequentially, with one URL per root domain per batch, an active-lease guard, a five-minute successful-domain cooldown, a 1.5-second inter-request delay, same-domain redirect enforcement, URL/IP safety checks, and a robots.txt check on every hop.
+- It calls the existing deterministic extractor in explicit shadow mode and persists only EAN strategy trials, selected EAN metadata, checksums, HTTP status, duration and a SHA-256 page fingerprint. It does not retain HTML, write product rows, touch normal queues, invoke Gemini, alter cron, or change extraction precedence.
+- Successful captures are unioned into private.ean_shadow_ground_truth_pages, so the existing GTIN-disjoint domain/platform/global splits and precision/recall gates evaluate the captured pages.
+- No campaign is prepared and no external page is fetched merely by applying the schema migration. Preparation and collection require explicit worker-only invocations.
+
+The eligible unseen-domain / GTIN-disjoint pool was measured at 282 URLs across 105 domains and eight platforms. These are candidates, not successful captures; robots exclusions, redirects and fetch failures reduce actual coverage. Platform/global conclusions remain blocked until the existing gates pass on collected holdout observations.

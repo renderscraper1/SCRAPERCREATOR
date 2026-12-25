@@ -848,7 +848,11 @@ export function detectPlatform(html: string, headers: Headers, profilePlatform?:
   return "A medida / Otro";
 }
 
-export function extractData(html: string, baseUrl: URL): { fields: Dict; evidence: Dict; platformHints: Dict } {
+export function extractData(
+  html: string,
+  baseUrl: URL,
+  options: { forceStrategyShadow?: boolean } = {},
+): { fields: Dict; evidence: Dict; platformHints: Dict } {
   const { jsonLd, states, scriptText, scriptChunks } = parseScripts(html);
   const meta = extractMeta(html);
   const itemprops = extractItemprops(html);
@@ -1331,12 +1335,13 @@ export function extractData(html: string, baseUrl: URL): { fields: Dict; evidenc
     (hash, character) => (Math.imul(hash ^ character.charCodeAt(0), 16777619) >>> 0),
     2166136261,
   );
-  const strategyShadowSampled = strategyShadowHash % 4 === 3;
+  const strategyShadowSampled = options.forceStrategyShadow === true || strategyShadowHash % 4 === 3;
   evidence._strategy_shadow = {
     version: 1,
     mode: "shadow",
     sampled: strategyShadowSampled,
-    sample_rate: 0.25,
+    sample_rate: options.forceStrategyShadow === true ? 1 : 0.25,
+    sampling_mode: options.forceStrategyShadow === true ? "explicit_reference_benchmark" : "deterministic_25_percent",
     selection_changed: false,
   };
   if (strategyShadowSampled) {
