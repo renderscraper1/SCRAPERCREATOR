@@ -194,7 +194,7 @@ JOIN ranked_extractions extraction
   ON extraction.normalized_url = reference.normalized_url
  AND extraction.url_rank = 1;
 
-COMMENT ON TABLE private.ean_shadow_ground_truth_pages IS
+COMMENT ON VIEW private.ean_shadow_ground_truth_pages IS
   'Exact URL matches between the current independent GTIN reference corpus and sampled shadow extraction records. Checksum validity is not product identity proof.';
 
 CREATE OR REPLACE VIEW private.ean_shadow_ground_truth_method_stats
@@ -407,7 +407,7 @@ SELECT
   END AS evidence_status
 FROM with_metrics;
 
-COMMENT ON TABLE private.ean_shadow_ground_truth_method_stats IS
+COMMENT ON VIEW private.ean_shadow_ground_truth_method_stats IS
   'Label-based EAN strategy metrics from exact URL matches to the current reference corpus. Domain scope uses GTIN-disjoint product splits; platform/global scopes use unseen-domain holdout and exclude GTINs represented in training domains. Advisory only.';
 
 REVOKE ALL ON FUNCTION private.is_valid_reference_gtin(text) FROM PUBLIC, anon, authenticated;
