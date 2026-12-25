@@ -318,7 +318,19 @@ BEGIN
     WHERE jsonb_typeof(trial.value) <> 'object'
        OR trial.value->>'field' IS DISTINCT FROM 'ean'
        OR trial.value->>'attempted' IS DISTINCT FROM 'true'
-       OR coalesce(trial.value->>'strategy_id', '') !~ '^ean:[a-z0-9_]+
+       OR left(coalesce(trial.value->>'strategy_id', ''), 4) <> 'ean:'
+       OR length(coalesce(trial.value->>'strategy_id', '')) > 96
+       OR CASE
+            WHEN jsonb_typeof(coalesce(trial.value->'candidate_values', '[]'::jsonb)) <> 'array' THEN true
+            ELSE jsonb_array_length(coalesce(trial.value->'candidate_values', '[]'::jsonb)) > 3
+          END
+  ) THEN
+    RAISE EXCEPTION 'ean_shadow_trials_must_be_ean_only';
+  END IF;
+  IF coalesce(p_extracted_ean_checksum_valid, false)
+     AND NOT private.is_valid_reference_gtin(p_extracted_ean) THEN
+    RAISE EXCEPTION 'ean_shadow_checksum_flag_mismatch';
+  END IF;
   IF p_page_sha256 IS NOT NULL AND p_page_sha256 !~ '^[0-9a-f]{64}$' THEN
     RAISE EXCEPTION 'ean_shadow_page_sha256_invalid';
   END IF;
