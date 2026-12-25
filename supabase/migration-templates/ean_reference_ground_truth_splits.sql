@@ -59,7 +59,7 @@ SELECT
   domain_partitioned.*
 FROM domain_partitioned;
 
-COMMENT ON TABLE private.ean_shadow_ground_truth_splits IS
+COMMENT ON VIEW private.ean_shadow_ground_truth_splits IS
   'Deterministic GTIN-disjoint product splits within each domain and unseen-domain plus GTIN-disjoint splits for platform/global comparisons.';
 
 CREATE OR REPLACE VIEW private.ean_shadow_ground_truth_method_stats
@@ -216,7 +216,7 @@ SELECT
   END AS evidence_status
 FROM with_metrics;
 
-COMMENT ON TABLE private.ean_shadow_ground_truth_method_stats IS
+COMMENT ON VIEW private.ean_shadow_ground_truth_method_stats IS
   'Label-based EAN strategy metrics from exact URL matches to the current reference corpus. Domain scope uses GTIN-disjoint product splits; platform/global scopes use unseen-domain holdout and exclude GTINs represented in training domains. Advisory only.';
 
 REVOKE ALL ON TABLE private.ean_shadow_ground_truth_splits FROM PUBLIC, anon, authenticated;
