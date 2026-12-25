@@ -33,14 +33,14 @@ Results are classified as `insufficient_holdout_evidence`, `holdout_rejected`, o
 
 Corroboration and parser validity are quality proxies, not labelled ground truth. A holdout-supported strategy is therefore an **advisory candidate**, not proof of correctness and not permission to change extraction precedence. It must not by itself mark a product complete, invent a missing field, overwrite source evidence, or trigger a site-specific manual patch.
 
-The benchmark is exposed as a worker-only, on-demand report action in the extractor code, but it is not called by `processQueue`, is not scheduled, and is not consumed by extraction precedence. The existing `site_field_strategy_recommendations` profile view remains informational and is not the shadow-trial evaluator. As of 2026-12-23, production Edge Functions remain extractor v48 and discovery v29; the report action is code-only until a separately approved deployment. No worker schedule, queue, product row or production precedence is changed by this benchmark code.
+The proxy benchmark is exposed as a worker-only, on-demand `evaluate_strategy_learning` report action. It is not called by `processQueue`, is not scheduled, and is not consumed by extraction precedence. The existing `site_field_strategy_recommendations` profile view remains informational: it summarizes historically selected top-level methods and is not the shadow-trial evaluator. As of 2026-12-25, the coordinator extractor v49 is active and the four product workers remain v7. The report action is available on demand, but no worker schedule, queue, product row or production precedence is changed by it.
 
 ## Production activation gates
 
 Before the benchmark can drive an automatic selector:
 
 1. Stabilize the production database and candidate admission/category-page claims.
-2. Verify that post-v43 shadow observations are actually being persisted at the expected sample rate.
+2. Verify the deterministic 25% shadow sample is being persisted and that sampled products can be joined to independent labels.
 3. Build representative multi-product samples, with distinct-domain holdouts for platform/global claims.
 4. Compare quality proxies with independently reviewed labels on a controlled sample.
 5. Run a reversible shadow/canary selector and demonstrate a broad improvement without increasing false positives or manual intervention.
@@ -68,4 +68,22 @@ Example worker request:
 }
 ```
 
-This is an on-demand diagnostic in the codebase, not an active cron or a production deployment. The last verified production Edge Function versions remain extractor v48 and discovery v29 (2026-12-23). A report result of `holdout_supported` is still advisory; independent labelled truth and an unseen-domain quality gate are required before any selector or canary.
+This is an on-demand diagnostic, not an active cron. The coordinator extractor is v49 in production; the report is advisory and cannot change extraction selection. A report result of `holdout_supported` remains a parser-evidence proxy, not independent ground truth.
+
+
+## Independent EAN reference-label benchmark
+
+The repository includes `urls_con_ean_verificado (1).json`, imported as a versioned, read-only source into private tables by `20261225070000_ean_reference_corpus.sql`. The current source is identified by Git blob SHA `44d430eccac54ee11b61931f24de1aca5647ca00` (updated 2026-12-18), with 5,467 unique product URLs, 5,467 checksum-valid GTIN-13 labels and 992 root domains. Older corpus versions are retained; only the source marked current feeds the views.
+
+The benchmark joins labels to sampled shadow extractions by exact normalized URL (lowercase, fragment removed, and leading `www.` removed). It then expands only the EAN entries from `evidence._strategy_trials.trials` and compares each complete candidate preview with the independently labelled EAN. It reports candidate page precision/recall, value precision, false-positive pages and values, coverage, comparison with the legacy selected EAN, incomplete candidate previews, and a Wilson lower confidence bound.
+
+Candidate previews are limited by the extractor to three values. When `candidate_count` exceeds the returned candidate-value array length, the page is marked as an incomplete preview and excluded from precision/recall scoring; it is not treated as either a success or a failure.
+
+The independent-label split policy is stricter than the proxy benchmark:
+
+- **Domain scope:** deterministic product holdout grouped by root domain and canonical 14-digit GTIN, so duplicate listings of the same GTIN within a store cannot leak across train and holdout.
+- **Platform/global scope:** deterministic unseen-domain holdout. Any holdout GTIN that also appears in a training domain is excluded from holdout, preventing the same product identity from leaking across stores.
+
+The split rows are exposed through `private.ean_shadow_ground_truth_splits`; metrics are exposed through `private.ean_shadow_ground_truth_method_stats`. Both are read-only, service-role-only views. A result can only be an advisory candidate for manual review; there is no automatic strategy promotion and no change to production extraction precedence.
+
+**Current data limitation (2026-12-25):** 5,313 of the 5,467 reference URLs matched persisted product-extraction URLs, but only **2** of those matches had shadow-trial evidence. That is not enough to estimate a store-, platform-, or global strategy reliably. The views intentionally return insufficient evidence rather than manufacture a favorable benchmark. Increasing the shadow/reference overlap and independently reviewing more labels are prerequisites to any strategy change.

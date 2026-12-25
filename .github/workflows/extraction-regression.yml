@@ -247,6 +247,26 @@ jobs:
           fi
           cp supabase/migration-templates/product_enrichment_context_by_url.sql "$migration_file"
           echo "Generated targeted product enrichment context migration: $migration_file"
+      - name: Generate the independent EAN reference corpus migrations with the Supabase CLI
+        shell: bash
+        run: |
+          generate_migration() {
+            local migration_name="$1"
+            local migration_file
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name "*_${migration_name}.sql" -print -quit)"
+            if [[ -z "$migration_file" ]]; then
+              supabase migration new "$migration_name"
+              migration_file="$(find supabase/migrations -maxdepth 1 -type f -name "*_${migration_name}.sql" -print -quit)"
+            fi
+            if [[ -z "$migration_file" ]]; then
+              echo "Supabase CLI did not create migration: $migration_name" >&2
+              exit 1
+            fi
+            cp "supabase/migration-templates/${migration_name}.sql" "$migration_file"
+            echo "Generated EAN reference migration: $migration_file"
+          }
+          generate_migration ean_reference_corpus
+          generate_migration ean_reference_ground_truth_splits
       - name: Generate the worker shard bootstrap migration with the Supabase CLI
         shell: bash
         run: |
@@ -446,6 +466,10 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
         run: bash scripts/test-product-enrichment-context.sh
+      - name: Test independent EAN reference corpus and shadow metrics on isolated PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
+        run: bash scripts/test-ean-reference-corpus.sh
       - name: Upload Playwright report
         if: always()
         uses: actions/upload-artifact@v5
