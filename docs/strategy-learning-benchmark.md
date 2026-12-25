@@ -73,7 +73,7 @@ This is an on-demand diagnostic, not an active cron. The coordinator extractor i
 
 ## Independent EAN reference-label benchmark
 
-The repository includes `urls_con_ean_verificado (1).json`, imported as a versioned, read-only source into private tables by `20261225070000_ean_reference_corpus.sql`. The current source is identified by Git blob SHA `44d430eccac54ee11b61931f24de1aca5647ca00` (updated 2026-12-18), with 5,467 unique product URLs, 5,467 checksum-valid GTIN-13 labels and 992 root domains. Older corpus versions are retained; only the source marked current feeds the views.
+The repository includes `urls_con_ean_verificado (1).json`, imported as a versioned, read-only source into private tables by the schema migration `20261225070000_ean_reference_corpus.sql` and three ordered seed migrations (`ean_reference_corpus_seed_1` through `_seed_3`). Each seed stays below 900 KB so it can be applied safely through Supabase's migration API. The current source is identified by Git blob SHA `44d430eccac54ee11b61931f24de1aca5647ca00` (updated 2026-12-18), with 5,467 unique product URLs, 5,467 checksum-valid GTIN-13 labels and 992 root domains. Older corpus versions are retained; only the source marked current feeds the views.
 
 The benchmark joins labels to sampled shadow extractions by exact normalized URL (lowercase, fragment removed, and leading `www.` removed). It then expands only the EAN entries from `evidence._strategy_trials.trials` and compares each complete candidate preview with the independently labelled EAN. It reports candidate page precision/recall, value precision, false-positive pages and values, coverage, comparison with the legacy selected EAN, incomplete candidate previews, and a Wilson lower confidence bound.
 

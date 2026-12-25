@@ -266,6 +266,9 @@ jobs:
             echo "Generated EAN reference migration: $migration_file"
           }
           generate_migration ean_reference_corpus
+          generate_migration ean_reference_corpus_seed_1
+          generate_migration ean_reference_corpus_seed_2
+          generate_migration ean_reference_corpus_seed_3
           generate_migration ean_reference_ground_truth_splits
       - name: Generate the worker shard bootstrap migration with the Supabase CLI
         shell: bash
