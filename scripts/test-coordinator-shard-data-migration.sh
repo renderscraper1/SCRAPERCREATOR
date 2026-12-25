@@ -65,8 +65,14 @@ psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
 # Keep terminal blocked-store failures terminal in the coordinator queue.
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
   -f "$ROOT_DIR/supabase/migrations/20261224015000_cluster_result_terminal_failures.sql"
+# Route distributed partial extraction evidence into the coordinator's
+# existing enrichment queue without copying AI credentials to workers.
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+  -f "$ROOT_DIR/supabase/migrations/20261225002000_distributed_enrichment_handoff.sql"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
   -f "$ROOT_DIR/tests/database/cluster-result-inbox-materializer.sql"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+  -f "$ROOT_DIR/tests/database/distributed-enrichment-handoff.sql"
 
 # Apply and test domain-scoped product dispatch while global distribution remains off.
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
