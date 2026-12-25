@@ -136,7 +136,7 @@ export function planGeminiEnrichmentFields(
   const requested = ["ean", "name", "brand", "category", "subcategory"]
     .filter((key) => !fields[key]);
   const excerpt = String(pageExcerpt || "");
-  const candidates = excerpt.match(/(?<!\\d)(?:\\d{8}|\\d{12}|\\d{13}|\\d{14})(?!\\d)/g) || [];
+  const candidates = excerpt.match(/(?<!\d)(?:\d{8}|\d{12}|\d{13}|\d{14})(?!\d)/g) || [];
   const hasAcceptedGtinLiteral = candidates.some((candidate) => {
     const valid = validGtin(candidate);
     return Boolean(valid && excerpt.includes(valid));
