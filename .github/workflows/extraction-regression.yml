@@ -64,6 +64,7 @@ jobs:
       - name: Type-check the Supabase Edge Functions with Deno
         run: |
           deno check supabase/functions/universal-product-extractor/index.ts
+          deno check supabase/functions/ean-reference-shadow-collector/index.ts
           deno check supabase/functions/site-catalog-discovery/index.ts
           deno check supabase/functions/_shared/strategy-learning.ts
           deno check supabase/functions/_shared/cluster-routing.ts
