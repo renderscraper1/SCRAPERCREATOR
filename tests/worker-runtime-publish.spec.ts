@@ -110,3 +110,19 @@ test("distributed partial results forward bounded evidence to the coordinator en
   expect(processQueue).toContain("enrichment_handoff_in_payload");
   expect(processQueue).toContain("buildWorkerExtractionResultPayload(job, data)");
 });
+
+test("Gemini skips EAN requests when the page excerpt has no valid GTIN evidence", async () => {
+  const source = await readFile(
+    resolve(process.cwd(), "supabase/functions/universal-product-extractor/index.ts"),
+    "utf8",
+  );
+  const core = await readFile(
+    resolve(process.cwd(), "supabase/functions/universal-product-extractor/extraction-core.ts"),
+    "utf8",
+  );
+
+  expect(source).toContain("planGeminiEnrichmentFields(fields, pageExcerpt)");
+  expect(source).toContain("skipped_fields: skippedFields");
+  expect(source).toContain("ai_skipped_fields");
+  expect(core).toContain("export function planGeminiEnrichmentFields(");
+});
