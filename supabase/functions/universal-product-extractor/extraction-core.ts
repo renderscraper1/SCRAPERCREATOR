@@ -124,6 +124,29 @@ export function validGtin(value: unknown): string {
 }
 
 /**
+ * Plan which missing product fields Gemini can actually attempt from this
+ * excerpt. EAN is only accepted downstream when the exact valid GTIN literal
+ * already occurs in pageExcerpt, so requesting an EAN without that evidence
+ * can never fill the field and only consumes tokens.
+ */
+export function planGeminiEnrichmentFields(
+  fields: Record<string, unknown>,
+  pageExcerpt: string,
+): { missingFields: string[]; skippedFields: string[] } {
+  const requested = ["ean", "name", "brand", "category", "subcategory"]
+    .filter((key) => !fields[key]);
+  const excerpt = String(pageExcerpt || "");
+  const candidates = excerpt.match(/(?<!\\d)(?:\\d{8}|\\d{12}|\\d{13}|\\d{14})(?!\\d)/g) || [];
+  const hasAcceptedGtinLiteral = candidates.some((candidate) => {
+    const valid = validGtin(candidate);
+    return Boolean(valid && excerpt.includes(valid));
+  });
+  const skippedFields = requested.filter((key) => key === "ean" && !hasAcceptedGtinLiteral);
+  const missingFields = requested.filter((key) => !skippedFields.includes(key));
+  return { missingFields, skippedFields };
+}
+
+/**
  * Read a uniquely identifiable GTIN immediately after the current product H1.
  * The short visible window avoids footer/catalog/recommendation identifiers.
  * Checksum is necessary but not sufficient; ambiguity keeps the field empty.
