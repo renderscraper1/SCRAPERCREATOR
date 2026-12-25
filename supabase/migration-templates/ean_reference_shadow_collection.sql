@@ -173,25 +173,25 @@ BEGIN
     RAISE EXCEPTION 'ean_shadow_collection_lease_out_of_range';
   END IF;
 
-  UPDATE private.ean_shadow_reference_captures
+  UPDATE private.ean_shadow_reference_captures AS capture
   SET status = 'pending',
       lease_token = NULL,
       lease_until = NULL,
       next_attempt_at = v_now,
       updated_at = v_now
-  WHERE status = 'processing'
-    AND lease_until < v_now
-    AND attempts < 2;
+  WHERE capture.status = 'processing'
+    AND capture.lease_until < v_now
+    AND capture.attempts < 2;
 
-  UPDATE private.ean_shadow_reference_captures
+  UPDATE private.ean_shadow_reference_captures AS capture
   SET status = 'failed',
       lease_token = NULL,
       lease_until = NULL,
-      last_error_code = coalesce(last_error_code, 'lease_expired'),
+      last_error_code = coalesce(capture.last_error_code, 'lease_expired'),
       updated_at = v_now
-  WHERE status = 'processing'
-    AND lease_until < v_now
-    AND attempts >= 2;
+  WHERE capture.status = 'processing'
+    AND capture.lease_until < v_now
+    AND capture.attempts >= 2;
 
   FOR v_candidate IN
     SELECT capture.id, capture.reference_domain
