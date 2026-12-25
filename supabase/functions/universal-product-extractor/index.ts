@@ -5,7 +5,7 @@ import { shouldWriteExtractionRun, type ExtractionRunOrigin } from "../_shared/e
 import { buildStrategyLearningReport } from "../_shared/strategy-learning-report.ts";
 import { classifyGeminiFailure, nextGeminiDailyReset, parseGeminiCredentials, projectGeminiQuotaLimits, rotateGeminiCredentials, type GeminiCredentialConfig } from "../_shared/gemini-key-pool.ts";
 import {
-  validateUrl, decodeEntities, cleanText, parsePriceValue, validGtin,
+  validateUrl, decodeEntities, cleanText, parsePriceValue, validGtin, planGeminiEnrichmentFields,
   deriveUrlFallbackData, firstValue, firstStructuredValue, walk, productType,
   parseScripts, fromProductObject, extractMeta, extractItemprops, breadcrumbPath,
   splitCategory, detectPlatform, extractData, visibleText, confidenceScore,
@@ -431,8 +431,12 @@ async function recordGeminiApiUsage(
 }
 
 async function geminiFallback(url: string, fields: Dict, pageExcerpt: string): Promise<Dict> {
-  const missing = ["ean","name","brand","category","subcategory"].filter((key) => !fields[key]);
-  if (!missing.length) return { used: false, error: null, input_tokens: 0, output_tokens: 0 };
+  const enrichmentPlan = planGeminiEnrichmentFields(fields, pageExcerpt);
+  const missing = enrichmentPlan.missingFields;
+  const skippedFields = enrichmentPlan.skippedFields;
+  if (!missing.length) {
+    return { used: false, error: null, input_tokens: 0, output_tokens: 0, fields: {}, skipped_fields: skippedFields };
+  }
 
   const model = env("GEMINI_MODEL") || MODEL_DEFAULT;
   const prompt = [
@@ -458,7 +462,7 @@ async function geminiFallback(url: string, fields: Dict, pageExcerpt: string): P
     },
   );
   if (!credentials.length) {
-    return { used: false, error: "gemini_api_key_not_configured", retry_at: new Date(Date.now() + 60 * 60_000).toISOString(), input_tokens: 0, output_tokens: 0 };
+    return { used: false, error: "gemini_api_key_not_configured", retry_at: new Date(Date.now() + 60 * 60_000).toISOString(), input_tokens: 0, output_tokens: 0, skipped_fields: skippedFields };
   }
 
   const reservationResult = await reserveGeminiBudget(
@@ -473,6 +477,7 @@ async function geminiFallback(url: string, fields: Dict, pageExcerpt: string): P
       retry_at: reservationResult.retryAt,
       input_tokens: 0,
       output_tokens: 0,
+      skipped_fields: skippedFields,
     };
   }
 
@@ -582,6 +587,7 @@ async function geminiFallback(url: string, fields: Dict, pageExcerpt: string): P
           credential_id: credential.id,
           project_id: credential.projectId,
           telemetry_recorded: telemetryRecorded,
+          skipped_fields: skippedFields,
         };
       }
     } catch (error) {
@@ -1118,7 +1124,8 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
       if(!queueResponse.ok)throw new Error("enrichment_queue_update_"+queueResponse.status);
       results.push({id:job.id,url:job.url,status:"completed",product_status:rawStatus,
         fields_missing:effectiveMissing,raw_fields_missing:rawMissing,peer_resolved_fields:peerResolvedFields,
-        ai_used:Boolean(ai.used),duration_ms:Date.now()-startedAt});
+        ai_used:Boolean(ai.used),ai_skipped_fields:Array.isArray(ai.skipped_fields)?ai.skipped_fields:[],
+        duration_ms:Date.now()-startedAt});
     }catch(error){
       const code=error instanceof Error?error.message.slice(0,120):"unknown_error";
       const attempts=Number(job.attempts||1),maxAttempts=Number(job.max_attempts||8);
