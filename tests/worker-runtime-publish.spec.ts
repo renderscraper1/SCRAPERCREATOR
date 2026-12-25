@@ -81,3 +81,32 @@ test("distributed product commands preserve category context without a worker-lo
   expect(processQueue).toContain("distributedCatalogContext || localCatalogContext");
   expect(processQueue).toContain("extractOne(String(job.url), false, true, catalogContext)");
 });
+
+test("distributed partial results forward bounded evidence to the coordinator enrichment queue", async () => {
+  const source = await readFile(
+    resolve(process.cwd(), "supabase/functions/universal-product-extractor/index.ts"),
+    "utf8",
+  );
+
+  const builderStart = source.indexOf("function buildWorkerExtractionResultPayload(");
+  const builderEnd = source.indexOf("function buildWorkerExtractionFailurePayload(", builderStart);
+  expect(builderStart).toBeGreaterThanOrEqual(0);
+  expect(builderEnd).toBeGreaterThan(builderStart);
+  const builder = source.slice(builderStart, builderEnd);
+  expect(builder).toContain("data.missing_fields");
+  expect(builder).toContain("allowedMissingFields");
+  expect(builder).toContain("data.enrichment_excerpt");
+  expect(builder).toContain(".slice(0, MAX_AI_CHARS)");
+  expect(builder).toContain("missing_fields: missingFields");
+  expect(builder).toContain("page_excerpt: pageExcerpt");
+  expect(builder).toContain("...(enrichment ? { enrichment } : {})");
+
+  const processStart = source.indexOf("async function processQueue(");
+  const processEnd = source.indexOf("\\nDeno.serve(", processStart);
+  expect(processStart).toBeGreaterThanOrEqual(0);
+  expect(processEnd).toBeGreaterThan(processStart);
+  const processQueue = source.slice(processStart, processEnd);
+  expect(processQueue).toContain("if (missingFields.length && !outboxConfig)");
+  expect(processQueue).toContain("enrichment_handoff_in_payload");
+  expect(processQueue).toContain("buildWorkerExtractionResultPayload(job, data)");
+});
