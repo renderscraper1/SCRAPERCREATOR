@@ -35,6 +35,7 @@ DECLARE
   v_last_attempt_at timestamptz;
   v_job record;
   v_wrong_lease_rejected boolean := false;
+  v_non_ean_rejected boolean := false;
   v_recorded jsonb;
   v_benchmark_pages integer;
 BEGIN
@@ -118,6 +119,25 @@ BEGIN
 
   IF NOT v_wrong_lease_rejected THEN
     RAISE EXCEPTION 'A stale or forged lease token was not rejected';
+  END IF;
+
+  BEGIN
+    PERFORM public.record_ean_reference_shadow_result(
+      v_job.id,v_job.lease_token,'succeeded',200,NULL,v_job.reference_ean,true,
+      'visible_labelled_barcode',
+      jsonb_build_array(jsonb_build_object(
+        'field','brand','strategy_id','brand:visible_labelled_brand','strategy_kind','visible_dom',
+        'attempted',true,'candidate_found',true,'candidate_count',1,'valid_candidate_count',1,
+        'selected',false,'candidate_values','[]'::jsonb
+      )),
+      repeat('b',64),125
+    );
+  EXCEPTION WHEN raise_exception THEN
+    v_non_ean_rejected := SQLERRM = 'ean_shadow_trials_must_be_ean_only';
+  END;
+
+  IF NOT v_non_ean_rejected THEN
+    RAISE EXCEPTION 'Collector accepted a non-EAN strategy payload';
   END IF;
 
   v_recorded := public.record_ean_reference_shadow_result(
