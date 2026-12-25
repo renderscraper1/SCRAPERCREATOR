@@ -102,7 +102,7 @@ test("distributed partial results forward bounded evidence to the coordinator en
   expect(builder).toContain("...(enrichment ? { enrichment } : {})");
 
   const processStart = source.indexOf("async function processQueue(");
-  const processEnd = source.indexOf("\\nDeno.serve(", processStart);
+  const processEnd = source.indexOf("\nDeno.serve(", processStart);
   expect(processStart).toBeGreaterThanOrEqual(0);
   expect(processEnd).toBeGreaterThan(processStart);
   const processQueue = source.slice(processStart, processEnd);
