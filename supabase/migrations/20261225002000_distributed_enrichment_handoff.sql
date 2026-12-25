@@ -364,8 +364,7 @@ BEGIN
     'outcome',v_outcome
   );
 END;
-$function$
-
+$function$;
 
 RESET lock_timeout;
 RESET statement_timeout;
