@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - "supabase/functions/universal-product-extractor/**"
+      - "supabase/functions/ean-reference-shadow-collector/**"
       - "supabase/functions/site-catalog-discovery/**"
       - "supabase/functions/scraper-cluster-coordinator/**"
       - "supabase/functions/_shared/**"
@@ -20,6 +21,7 @@ on:
     paths:
       - "supabase/migrations/**"
       - "supabase/functions/universal-product-extractor/**"
+      - "supabase/functions/ean-reference-shadow-collector/**"
       - "supabase/functions/site-catalog-discovery/**"
       - "supabase/functions/scraper-cluster-coordinator/**"
       - "supabase/functions/_shared/**"
