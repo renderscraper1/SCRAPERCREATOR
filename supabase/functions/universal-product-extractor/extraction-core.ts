@@ -1142,6 +1142,17 @@ export function extractData(
       fields.ean = selectedVariantGtin;
       evidence.ean = { method: "visible_variant_labelled_gtin", confidence: 0.92 };
       selectedVariantGtinResolved = true;
+      // The short H1 scan reports multiple visible values before variant
+      // labels are considered. The selected option disambiguates that set,
+      // so remove only that superseded ambiguity diagnostic.
+      for (let index = qualityRejections.length - 1; index >= 0; index--) {
+        const rejected = qualityRejections[index];
+        if (rejected.field === "ean" &&
+            rejected.method === "visible_product_gtin_near_heading" &&
+            rejected.reason === "ambiguous_multiple_gtins_near_product_heading") {
+          qualityRejections.splice(index, 1);
+        }
+      }
     } else {
       const reason = normalizedSelectedVariant
         ? "multiple_gtins_for_selected_product_variant"
