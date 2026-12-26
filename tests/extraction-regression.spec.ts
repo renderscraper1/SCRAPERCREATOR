@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
-import { buildProfileStrategyGuidanceShadow, deriveUrlFallbackData, extractData, isSingleLevelCatalogCategoryContext, isUsableProductBrand, isUsableProductCategory, parsePriceValue, splitCategory, validGtin, validIsbn, validateUrl } from "../supabase/functions/universal-product-extractor/extraction-core.ts";
+import { buildProfileStrategyGuidanceShadow, deriveUrlFallbackData, extractData, isSingleLevelCatalogCategoryContext, isStrategyShadowSample, isUsableProductBrand, isUsableProductCategory, parsePriceValue, splitCategory, validGtin, validIsbn, validateUrl } from "../supabase/functions/universal-product-extractor/extraction-core.ts";
 import { isRobotsPathAllowed, parseRobotsText } from "../supabase/functions/_shared/robots-policy.ts";
 import { getBrandFacetKeys, isProductDetailUrl } from "../supabase/functions/_shared/catalog-classification.ts";
 import { normalizeFunctionPath } from "../supabase/functions/_shared/cluster-routing.ts";
@@ -80,6 +80,20 @@ test("rejects promotional, seasonal and navigation labels as product categories"
   expect(isUsableProductCategory("Almacén")).toBe(true);
   expect(isUsableProductCategory("Cuidado personal")).toBe(true);
   expect(isUsableProductCategory("Decoración navideña")).toBe(false);
+});
+
+test("samples profile guidance on exactly the deterministic strategy-shadow URL cohort", () => {
+  const urls = [
+    "https://fixture.example/products/a",
+    "https://fixture.example/products/b",
+    "https://fixture.example/products/c",
+    "https://fixture.example/products/d",
+  ];
+  const sampled = urls.map(isStrategyShadowSample);
+  expect(sampled).toEqual(urls.map(isStrategyShadowSample));
+  expect(sampled.every((value) => typeof value === "boolean")).toBe(true);
+  expect(sampled.some(Boolean)).toBe(true);
+  expect(sampled.some((value) => !value)).toBe(true);
 });
 
 test("records store-guided method comparisons as shadow metadata without changing extraction evidence", () => {
