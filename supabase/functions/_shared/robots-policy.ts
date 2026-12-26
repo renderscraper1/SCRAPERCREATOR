@@ -306,10 +306,20 @@ async function fetchRobotsPolicy(origin: string, userAgent: string): Promise<Rob
       return emptyPolicy(true);
     }
 
+    const robotsContentType = (response.headers.get("content-type") || "").toLowerCase();
+    if (robotsContentType.includes("text/html")) {
+      clearTimeout(timer);
+      return emptyPolicy(true);
+    }
+
     try {
       const raw = await readRobotsBody(response);
       clearTimeout(timer);
       if (raw === null) return emptyPolicy(true);
+      if (/<(?:!doctype\\s+html|html[\\s>])/i.test(raw.slice(0, 4096))) return emptyPolicy(true);
+      if (/one moment|verify you are human|checking your browser|cloudflare ray id/i.test(raw.slice(0, 4096))) {
+        return emptyPolicy(true);
+      }
       const parsed = parseRobotsPolicyText(raw, userAgent);
       return { ...parsed, denyAll: false, temporaryFailure: false };
     } catch {
