@@ -197,7 +197,7 @@ BEGIN
     NULL;
   END;
 
-  -- A page marked captured must retain final URL, timestamp, hash and non-disallowed robots result.
+  -- A page marked captured must retain final URL, timestamp, hash and an explicit robots allow decision.
   BEGIN
     UPDATE private.product_reference_benchmark_pages
     SET capture_status='captured'
@@ -206,6 +206,29 @@ BEGIN
   EXCEPTION WHEN check_violation THEN
     NULL;
   END;
+
+  BEGIN
+    UPDATE private.product_reference_benchmark_pages
+    SET capture_status='captured',
+        final_url='https://train.example/product-a',
+        captured_at=now(),
+        http_status=200,
+        page_sha256=repeat('c',64),
+        robots_status='unknown'
+    WHERE page_id=v_page_id;
+    RAISE EXCEPTION 'Expected captured page with unknown robots status to be rejected';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  UPDATE private.product_reference_benchmark_pages
+  SET capture_status='captured',
+      final_url='https://train.example/product-a',
+      captured_at=now(),
+      http_status=200,
+      page_sha256=repeat('c',64),
+      robots_status='allowed'
+  WHERE page_id=v_page_id;
 
   -- A present field must carry an observed value.
   BEGIN
@@ -219,6 +242,19 @@ BEGIN
     NULL;
   END;
 
+  -- Page-visible EAN availability is a boolean, separate from the GTIN identity.
+  BEGIN
+    INSERT INTO private.product_reference_field_annotations (
+      page_id,field_name,annotator_id,availability_status,observed_value,source_scope
+    ) VALUES (
+      v_page_id,'ean_visible_on_page','annotator-b','present',
+      to_jsonb('yes'::text),'primary_product_page'
+    );
+    RAISE EXCEPTION 'Expected visible-EAN availability to be a boolean';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
   -- The GTIN identity label must not be confused with a page-visible field source.
   BEGIN
     INSERT INTO private.product_reference_field_annotations (
@@ -228,6 +264,20 @@ BEGIN
       to_jsonb('7794626013317'::text),'primary_product_page'
     );
     RAISE EXCEPTION 'Expected product GTIN identity to require independent source scope';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO private.product_reference_field_labels (
+      page_id,field_name,availability_status,reference_value,normalized_value,
+      source_scope,annotation_count,adjudication_status,adjudicated_at
+    ) VALUES (
+      v_page_id,'ean_visible_on_page','present',
+      to_jsonb('yes'::text),to_jsonb('yes'::text),
+      'primary_product_page',2,'dual_agreement',now()
+    );
+    RAISE EXCEPTION 'Expected visible-EAN label values to be boolean';
   EXCEPTION WHEN check_violation THEN
     NULL;
   END;
