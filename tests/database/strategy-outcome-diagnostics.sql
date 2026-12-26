@@ -58,6 +58,15 @@ begin
   if not has_table_privilege('service_role', 'private.site_strategy_outcome_diagnostics', 'select') then
     raise exception 'service_role must select strategy outcome diagnostics';
   end if;
+  if has_function_privilege('anon', 'private.site_strategy_outcome_diagnostics_data()', 'execute') then
+    raise exception 'anon must not execute strategy diagnostics function';
+  end if;
+  if has_function_privilege('authenticated', 'private.site_strategy_outcome_diagnostics_data()', 'execute') then
+    raise exception 'authenticated must not execute strategy diagnostics function';
+  end if;
+  if not has_function_privilege('service_role', 'private.site_strategy_outcome_diagnostics_data()', 'execute') then
+    raise exception 'service_role must execute strategy diagnostics function';
+  end if;
 
   select * into r
   from private.site_strategy_outcome_diagnostics
