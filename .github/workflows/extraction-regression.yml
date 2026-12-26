@@ -449,6 +449,22 @@ jobs:
           cp supabase/migration-templates/product_reference_benchmark_labels.sql "$migration_file"
           cmp -s "$migration_file" supabase/migration-templates/product_reference_benchmark_labels.sql
           echo "Generated private product reference benchmark labels migration: $migration_file"
+      - name: Generate the agent continuity memory migration with the Supabase CLI
+        shell: bash
+        run: |
+          migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_agent_continuity_memory.sql' -print -quit)"
+          if [[ -z "$migration_file" ]]; then
+            supabase migration new agent_continuity_memory
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_agent_continuity_memory.sql' -print -quit)"
+          fi
+          if [[ -z "$migration_file" ]]; then
+            echo "Supabase CLI did not create the agent continuity memory migration" >&2
+            exit 1
+          fi
+          cp supabase/migration-templates/agent_continuity_memory.sql "$migration_file"
+          cmp -s "$migration_file" supabase/migration-templates/agent_continuity_memory.sql
+          echo "Generated agent continuity migration: $migration_file"
+
       - name: Install PostgreSQL client
         run: |
           sudo apt-get update
@@ -541,6 +557,11 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
         run: bash scripts/test-product-reference-benchmark-labels.sh
+      - name: Test agent continuity memory protocol on isolated PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
+        run: bash scripts/test-agent-continuity-memory.sh
+
       - name: Upload Playwright report
         if: always()
         uses: actions/upload-artifact@v5
