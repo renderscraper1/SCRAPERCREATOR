@@ -1105,10 +1105,10 @@ test("keeps variant-labelled EANs unresolved when the page does not identify its
 
 
 test("does not infer a single variant-labelled EAN when the active variant is unknown",()=>{
-  const html=\`<!doctype html><html><body>
+  const html=`<!doctype html><html><body>
     <h1>MOONKI MO-L2077BT-V2</h1>
     <p><strong>EAN Red:</strong> 7798135512392</p>
-  </body></html>\`;
+  </body></html>`;
   const result=extractData(html,new URL("https://fixture.example/products/portable-bluetooth-speaker-mo-l2077bt-v2"));
   expect(result.fields.ean).toBe("");
   expect(result.evidence.ean).toBeUndefined();
@@ -1122,11 +1122,11 @@ test("does not infer a single variant-labelled EAN when the active variant is un
 });
 
 test("does not select a variant-labelled EAN when its label differs from the active option",()=>{
-  const html=\`<!doctype html><html><body>
+  const html=`<!doctype html><html><body>
     <h1>MOONKI MO-L2077BT-V2</h1>
     <variant-option-value>Black</variant-option-value>
     <p><strong>EAN Red:</strong> 7798135512392</p>
-  </body></html>\`;
+  </body></html>`;
   const result=extractData(html,new URL("https://fixture.example/products/portable-bluetooth-speaker-mo-l2077bt-v2"));
   expect(result.fields.ean).toBe("");
   expect(result.evidence.ean).toBeUndefined();
