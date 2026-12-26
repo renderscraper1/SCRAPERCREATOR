@@ -185,10 +185,12 @@ select
   count(*) filter (where c.final_field_status = 'present')::bigint as final_field_present_trials,
   count(*) filter (where c.final_field_status = 'missing')::bigint as final_field_missing_trials,
   count(*) filter (where c.final_field_status = 'not_applicable')::bigint as final_field_not_applicable_trials,
-  count(distinct c.extraction_id) filter (
+  -- One trial per extraction/field/strategy is guaranteed by the extractor's
+  -- trialMap; count rows directly to avoid DISTINCT aggregate sorts.
+  count(*) filter (
     where c.final_field_status = 'missing'
   )::bigint as products_with_final_field_missing,
-  count(distinct c.extraction_id) filter (
+  count(*) filter (
     where c.final_field_status = 'not_applicable'
   )::bigint as products_with_field_not_applicable,
   sum(coalesce(c.candidate_count, 0))::bigint as reported_candidate_count,
