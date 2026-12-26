@@ -56,6 +56,9 @@ DECLARE
   v_non_ean_rejected boolean := false;
   v_recorded jsonb;
   v_benchmark_pages integer;
+  v_selected_variant_gtin text;
+  v_variant_exclusions integer;
+  v_variant_metric_rows integer;
 BEGIN
   v_prepared := public.prepare_ean_reference_shadow_collection(300);
   v_total := (v_prepared->>'total')::integer;
@@ -256,16 +259,54 @@ BEGIN
     RAISE EXCEPTION 'Collector accepted a non-EAN strategy payload';
   END IF;
 
+  -- Simulate a Shopify-like product page: the selected option is Black,
+  -- but the independent reference label belongs to the Red variant.
+  v_selected_variant_gtin := CASE
+    WHEN lpad(v_job.reference_ean,14,'0') = lpad('7798135512385',14,'0')
+      THEN '7798135512408'
+    ELSE '7798135512385'
+  END;
+
   v_recorded := public.record_ean_reference_shadow_result(
-    v_job.id,v_job.lease_token,'succeeded',200,NULL,v_job.reference_ean,true,
-    'visible_labelled_barcode',
-    jsonb_build_array(jsonb_build_object(
-      'field','ean','strategy_id','ean:visible_labelled_barcode','strategy_kind','visible_dom',
-      'attempted',true,'candidate_found',true,'candidate_count',1,'valid_candidate_count',1,
-      'selected',false,'candidate_values',jsonb_build_array(jsonb_build_object(
-        'value',v_job.reference_ean,'valid',true,'selected',false,'corroborated',true,'reason',null
-      ))
-    )),
+    v_job.id,v_job.lease_token,'succeeded',200,NULL,v_selected_variant_gtin,true,
+    'visible_variant_labelled_gtin',
+    jsonb_build_array(
+      jsonb_build_object(
+        'field','ean',
+        'strategy_id','ean:visible_variant_labelled_gtin',
+        'strategy_kind','visible_dom',
+        'attempted',true,
+        'candidate_found',true,
+        'candidate_count',2,
+        'valid_candidate_count',2,
+        'selected',true,
+        'selected_variant_label','Black',
+        'candidate_values',jsonb_build_array(
+          jsonb_build_object(
+            'value',v_selected_variant_gtin,'valid',true,'selected',true,
+            'corroborated',false,'reason',null,'variant_label','Black'
+          ),
+          jsonb_build_object(
+            'value',v_job.reference_ean,'valid',true,'selected',false,
+            'corroborated',false,'reason',null,'variant_label','Red'
+          )
+        )
+      ),
+      jsonb_build_object(
+        'field','ean',
+        'strategy_id','ean:script_variable',
+        'strategy_kind','embedded_script',
+        'attempted',true,
+        'candidate_found',true,
+        'candidate_count',1,
+        'valid_candidate_count',1,
+        'selected',false,
+        'candidate_values',jsonb_build_array(jsonb_build_object(
+          'value',v_job.reference_ean,'valid',true,'selected',false,
+          'corroborated',false,'reason',null
+        ))
+      )
+    ),
     repeat('a',64),125
   );
 
@@ -279,15 +320,45 @@ BEGIN
   WHERE normalized_url = (
     SELECT normalized_url FROM private.ean_shadow_reference_captures WHERE id = v_job.id
   )
-    AND jsonb_array_length(ean_strategy_trials) = 1;
+    AND jsonb_array_length(ean_strategy_trials) = 2
+    AND selected_ean_method = 'visible_variant_labelled_gtin';
 
   IF v_benchmark_pages <> 1 THEN
-    RAISE EXCEPTION 'Successful EAN capture did not join the independent benchmark view';
+    RAISE EXCEPTION 'Successful EAN capture did not join the benchmark with both variant-labelled trials';
+  END IF;
+
+  SELECT count(*)
+  INTO v_variant_exclusions
+  FROM private.ean_shadow_ground_truth_variant_scope_exclusions
+  WHERE normalized_url = (
+    SELECT normalized_url FROM private.ean_shadow_reference_captures WHERE id = v_job.id
+  )
+    AND scope = 'global'
+    AND partition_name = 'holdout'
+    AND exclusion_reason = 'reference_gtin_maps_to_nonselected_variant';
+
+  IF v_variant_exclusions <> 1 THEN
+    RAISE EXCEPTION 'Variant-mismatched reference was not reported in the diagnostic view; got %',
+      v_variant_exclusions;
+  END IF;
+
+  SELECT count(*)
+  INTO v_variant_metric_rows
+  FROM private.ean_shadow_ground_truth_method_stats
+  WHERE scope = 'domain'
+    AND scope_key = v_job.reference_domain
+    AND partition_name = 'holdout'
+    AND strategy_id IN ('ean:visible_variant_labelled_gtin','ean:script_variable');
+
+  IF v_variant_metric_rows <> 0 THEN
+    RAISE EXCEPTION 'Variant-mismatched page leaked into method accuracy metrics; rows=%',
+      v_variant_metric_rows;
   END IF;
 
   IF has_table_privilege('anon','private.ean_shadow_reference_captures','INSERT')
      OR has_table_privilege('authenticated','private.ean_shadow_reference_captures','UPDATE')
-     OR NOT has_table_privilege('service_role','private.ean_shadow_ground_truth_pages','SELECT') THEN
+     OR NOT has_table_privilege('service_role','private.ean_shadow_ground_truth_pages','SELECT')
+     OR NOT has_table_privilege('service_role','private.ean_shadow_ground_truth_variant_scope_exclusions','SELECT') THEN
     RAISE EXCEPTION 'Shadow capture access boundary changed';
   END IF;
 END;
