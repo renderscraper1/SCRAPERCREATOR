@@ -139,3 +139,79 @@ REVOKE ALL ON FUNCTION public.reserve_scraper_cluster_origin_request(text, integ
   FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.reserve_scraper_cluster_origin_request(text, integer, jsonb)
   TO service_role;
+
+
+CREATE OR REPLACE FUNCTION public.defer_scraper_cluster_product_task(
+  p_task_id uuid,
+  p_domain text,
+  p_url text,
+  p_shard_id text,
+  p_retry_after_seconds integer
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = 'pg_catalog', 'public'
+SET lock_timeout = '1500ms'
+SET statement_timeout = '3s'
+AS $function$
+DECLARE
+  v_domain text;
+  v_owner_shard text;
+  v_route_status text;
+  v_next_attempt timestamptz;
+BEGIN
+  v_domain := lower(regexp_replace(btrim(coalesce(p_domain, '')), '^www[.]', ''));
+  IF p_task_id IS NULL OR p_shard_id IS NULL OR length(p_shard_id) > 48
+     OR p_url IS NULL OR length(p_url) > 2048
+     OR v_domain !~ '^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$'
+     OR v_domain LIKE '%..%' THEN
+    RAISE EXCEPTION 'cluster_product_defer_identity_invalid';
+  END IF;
+  IF p_retry_after_seconds IS NULL OR p_retry_after_seconds < 1 OR p_retry_after_seconds > 86400 THEN
+    RAISE EXCEPTION 'cluster_product_defer_delay_out_of_range';
+  END IF;
+
+  SELECT shard_id, status INTO v_owner_shard, v_route_status
+  FROM public.scraper_cluster_domain_routes
+  WHERE domain = v_domain
+  FOR SHARE;
+
+  IF NOT FOUND OR v_route_status <> 'active' OR v_owner_shard <> p_shard_id THEN
+    RAISE EXCEPTION 'cluster_product_defer_shard_does_not_own_domain';
+  END IF;
+
+  UPDATE public.product_extraction_queue q
+  SET status = 'pending',
+      locked_at = NULL,
+      last_error = 'origin_rate_limited_deferred',
+      next_attempt_at = clock_timestamp() + make_interval(secs => p_retry_after_seconds),
+      updated_at = clock_timestamp()
+  WHERE q.id = p_task_id
+    AND q.url = p_url
+    AND q.status = 'processing'
+    AND public.product_extraction_queue_domain(q.url) = v_domain
+  RETURNING q.next_attempt_at INTO v_next_attempt;
+
+  IF v_next_attempt IS NULL THEN
+    RAISE EXCEPTION 'cluster_product_defer_task_not_processing_or_identity_mismatch';
+  END IF;
+
+  RETURN jsonb_build_object(
+    'deferred', true,
+    'task_id', p_task_id,
+    'domain', v_domain,
+    'retry_after_seconds', p_retry_after_seconds,
+    'next_attempt_at', v_next_attempt,
+    'attempt_count_preserved', true
+  );
+END;
+$function$;
+
+COMMENT ON FUNCTION public.defer_scraper_cluster_product_task(uuid, text, text, text, integer) IS
+  'Returns a distributed extraction task to pending without consuming a product attempt when the shared origin request budget says to wait. Only the sticky domain owner shard may defer it.';
+
+REVOKE ALL ON FUNCTION public.defer_scraper_cluster_product_task(uuid, text, text, text, integer)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.defer_scraper_cluster_product_task(uuid, text, text, text, integer)
+  TO service_role;
