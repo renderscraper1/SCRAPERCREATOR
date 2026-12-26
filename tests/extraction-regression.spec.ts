@@ -1013,7 +1013,7 @@ test("rejects a product EAN field with multiple distinct GTINs even when the scr
     <dl><dt>SKU</dt><dd>8034382</dd><dt>EAN</dt><dd>${first}, ${reference}</dd></dl>
     <script>window.product={name:"Dove Acondicionador Nutricion Micelar 200 ml",ean:"${first}"};</script>
   </body></html>`;
-  const result=extractData(html,new URL("https://fixture.example/product/dove-acondicionador-micelar-200ml"));
+  const result=extractData(html,new URL("https://fixture.example/product/dove-acondicionador-micelar-200ml"),{forceStrategyShadow:true});
   expect(result.fields.ean).toBe("");
   expect(result.evidence.ean).toBeUndefined();
   expect(result.evidence._quality?.rejected_candidates).toEqual(expect.arrayContaining([
@@ -1039,7 +1039,7 @@ test("deduplicates a repeated code in one labelled EAN field instead of treating
     <section>${"Additional product detail. ".repeat(70)}</section>
     <p>EAN: ${value}, ${value}</p>
   </body></html>`;
-  const result=extractData(html,new URL("https://fixture.example/product/dove-acondicionador-micelar-200ml"));
+  const result=extractData(html,new URL("https://fixture.example/product/dove-acondicionador-micelar-200ml"),{forceStrategyShadow:true});
   expect(result.fields.ean).toBe(value);
   expect(result.evidence._quality?.rejected_candidates||[]).not.toEqual(expect.arrayContaining([
     expect.objectContaining({reason:"ambiguous_multiple_gtins_in_labelled_identifier_field"}),
@@ -1060,7 +1060,7 @@ test("selects the EAN belonging to the explicitly selected colour variant and re
       <p><strong>EAN Red:</strong> ${red}</p>
     </section>
   </body></html>`;
-  const result=extractData(html,new URL("https://fixture.example/products/portable-bluetooth-speaker-mo-l2077bt-v2"));
+  const result=extractData(html,new URL("https://fixture.example/products/portable-bluetooth-speaker-mo-l2077bt-v2"),{forceStrategyShadow:true});
   expect(result.fields.ean).toBe(black);
   expect(result.evidence.ean).toMatchObject({method:"visible_variant_labelled_gtin"});
   const trial=result.evidence._strategy_trials.trials.find((item:any)=>
@@ -1086,14 +1086,14 @@ test("keeps variant-labelled EANs unresolved when the page does not identify its
       <p><strong>EAN Red:</strong> ${red}</p>
     </section>
   </body></html>`;
-  const result=extractData(html,new URL("https://fixture.example/products/portable-bluetooth-speaker-mo-l2077bt-v2"));
+  const result=extractData(html,new URL("https://fixture.example/products/portable-bluetooth-speaker-mo-l2077bt-v2"),{forceStrategyShadow:true});
   expect(result.fields.ean).toBe("");
   expect(result.evidence.ean).toBeUndefined();
   expect(result.evidence._quality?.rejected_candidates).toEqual(expect.arrayContaining([
     expect.objectContaining({
       field:"ean",
       method:"visible_variant_labelled_gtin",
-      reason:"multiple_variant_gtins_without_selected_variant",
+      reason:"variant_gtin_without_selected_variant",
     }),
   ]));
   const trial=result.evidence._strategy_trials.trials.find((item:any)=>
@@ -1112,7 +1112,7 @@ test("does not infer a single variant-labelled EAN when the active variant is un
     <script>window.product={name:"MOONKI MO-L2077BT-V2",ean:"7798135512392"};</script>
     <p><strong>EAN Red:</strong> 7798135512392</p>
   </body></html>`;
-  const result=extractData(html,new URL("https://fixture.example/products/portable-bluetooth-speaker-mo-l2077bt-v2"));
+  const result=extractData(html,new URL("https://fixture.example/products/portable-bluetooth-speaker-mo-l2077bt-v2"),{forceStrategyShadow:true});
   expect(result.fields.ean).toBe("");
   expect(result.evidence.ean).toBeUndefined();
   expect(result.evidence._quality?.rejected_candidates).toEqual(expect.arrayContaining([
@@ -1131,7 +1131,7 @@ test("does not select a variant-labelled EAN when its label differs from the act
     <script>window.product={name:"MOONKI MO-L2077BT-V2",ean:"7798135512392"};</script>
     <p><strong>EAN Red:</strong> 7798135512392</p>
   </body></html>`;
-  const result=extractData(html,new URL("https://fixture.example/products/portable-bluetooth-speaker-mo-l2077bt-v2"));
+  const result=extractData(html,new URL("https://fixture.example/products/portable-bluetooth-speaker-mo-l2077bt-v2"),{forceStrategyShadow:true});
   expect(result.fields.ean).toBe("");
   expect(result.evidence.ean).toBeUndefined();
   expect(result.evidence._quality?.rejected_candidates).toEqual(expect.arrayContaining([
