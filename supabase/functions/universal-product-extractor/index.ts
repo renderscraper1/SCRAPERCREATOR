@@ -78,7 +78,7 @@ async function reserveOriginRequestSlot(
   policy: Awaited<ReturnType<typeof robotsPolicyForUrl>>,
   identity: OriginBudgetIdentity,
 ): Promise<void> {
-  const domain = url.hostname.toLowerCase().replace(/\\.$/, "").replace(/^www\\./, "");
+  const domain = url.hostname.toLowerCase().replace(/\.$/, "").replace(/^www\./, "");
   const crawlDelayMs = policy.crawlDelaySeconds === null
     ? 0
     : Math.ceil(policy.crawlDelaySeconds * 1_000);
@@ -140,7 +140,9 @@ async function reserveOriginRequestSlot(
 async function fetchHtml(start: URL, budgetIdentity: OriginBudgetIdentity = null): Promise<{ html: string; finalUrl: URL; status: number; contentType: string }> {
   let current = start;
   for (let hop = 0; hop <= 4; hop++) {
-    const robotsPolicy = await robotsPolicyForUrl(current, ROBOTS_USER_AGENT);\n    if (!robotsPolicy.allowed) throw new Error("robots_disallow");\n    await reserveOriginRequestSlot(current, robotsPolicy, budgetIdentity);
+    const robotsPolicy = await robotsPolicyForUrl(current, ROBOTS_USER_AGENT);
+    if (!robotsPolicy.allowed) throw new Error("robots_disallow");
+    await reserveOriginRequestSlot(current, robotsPolicy, budgetIdentity);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 12_000);
     let response: Response;
@@ -948,8 +950,8 @@ async function persistUrlFallback(inputUrl: string, errorCode: string): Promise<
 async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcerpt = false, catalogContext: Dict | null = null, budgetIdentity: OriginBudgetIdentity = null): Promise<Dict> {
   const started = Date.now();
   const startUrl = validateUrl(inputUrl);
-  const fetched = await fetchHtml(startUrl, budgetIdentity);
-  const finalUrl = fetched.finalUrl;
+  const resolvedBudgetIdentity = budgetIdentity ?? (isCoordinatorProject() ? null : await loadWorkerResultOutboxConfig());
+  const fetched = await fetchHtml(startUrl, resolvedBudgetIdentity);
   const host = finalUrl.hostname.toLowerCase().replace(/^www\./, "");
   const profileGuidanceSampled = isStrategyShadowSample(finalUrl.toString());
   const profileLoad = await loadSiteProfile(host, profileGuidanceSampled);
@@ -1870,7 +1872,7 @@ async function processQueue(
     const code = extractionError instanceof Error
       ? extractionError.message.slice(0, 120)
       : "unknown_error";
-    const rateLimit = /^origin_rate_limited_retry_after_(\\d+)$/.exec(code);
+    const rateLimit = /^origin_rate_limited_retry_after_(\d+)$/.exec(code);
     if (rateLimit) {
       const retrySeconds = Math.max(1, Math.min(86_400, Number(rateLimit[1])));
       const nextAttemptAt = new Date(Date.now() + retrySeconds * 1_000).toISOString();
