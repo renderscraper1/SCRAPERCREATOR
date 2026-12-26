@@ -1002,3 +1002,143 @@ test("maps aborted body streams to fetch_timeout and preserves non-timeout body 
   expect(fetchBodyReadErrorCode(new Error("socket reset"),openController.signal)).toBe("fetch_body_failed");
   expect(fetchBodyReadErrorCode(new DOMException("Aborted","AbortError"),openController.signal)).toBe("fetch_timeout");
 });
+
+
+test("rejects a product EAN field with multiple distinct GTINs even when the script parser selected the first",()=>{
+  const first="7891150082687";
+  const reference="7891150055209";
+  const html=`<!doctype html><html><body>
+    <h1>Dove Acondicionador Nutricion Micelar 200 ml</h1>
+    <section class="product-description">${"Additional product detail. ".repeat(70)}</section>
+    <dl><dt>SKU</dt><dd>8034382</dd><dt>EAN</dt><dd>${first}, ${reference}</dd></dl>
+    <script>window.product={name:"Dove Acondicionador Nutricion Micelar 200 ml",ean:"${first}"};</script>
+  </body></html>`;
+  const result=extractData(html,new URL("https://fixture.example/product/dove-acondicionador-micelar-200ml"),{forceStrategyShadow:true});
+  expect(result.fields.ean).toBe("");
+  expect(result.evidence.ean).toBeUndefined();
+  expect(result.evidence._quality?.rejected_candidates).toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      field:"ean",
+      method:"visible_labelled_gtin_field",
+      reason:"ambiguous_multiple_gtins_in_labelled_identifier_field",
+    }),
+  ]));
+  const trial=result.evidence._strategy_trials.trials.find((item:any)=>
+    item.strategy_id==="ean:visible_labelled_gtin_field");
+  expect(trial).toMatchObject({attempted:true,candidate_found:true,valid_candidate_count:2,selected:false});
+  expect(trial.candidate_values).toEqual(expect.arrayContaining([
+    expect.objectContaining({value:first,valid:true}),
+    expect.objectContaining({value:reference,valid:true}),
+  ]));
+});
+
+test("deduplicates a repeated code in one labelled EAN field instead of treating it as ambiguous",()=>{
+  const value="7891150082687";
+  const html=`<!doctype html><html><body>
+    <h1>Dove Acondicionador Nutricion Micelar 200 ml</h1>
+    <section>${"Additional product detail. ".repeat(70)}</section>
+    <p>EAN: ${value}, ${value}</p>
+  </body></html>`;
+  const result=extractData(html,new URL("https://fixture.example/product/dove-acondicionador-micelar-200ml"),{forceStrategyShadow:true});
+  expect(result.fields.ean).toBe(value);
+  expect(result.evidence._quality?.rejected_candidates||[]).not.toEqual(expect.arrayContaining([
+    expect.objectContaining({reason:"ambiguous_multiple_gtins_in_labelled_identifier_field"}),
+  ]));
+});
+
+test("selects the EAN belonging to the explicitly selected colour variant and records all variant GTINs",()=>{
+  const black="7798135512385";
+  const blue="7798135512408";
+  const red="7798135512392";
+  const html=`<!doctype html><html><body>
+    <h1>MOONKI MO-L2077BT-V2</h1>
+    <variant-option-value>Black</variant-option-value>
+    <script>window.product={name:"MOONKI MO-L2077BT-V2",ean:"7798135512392"};</script>
+    <section class="product-specifications">
+      <p><strong>EAN Black:</strong> ${black}</p>
+      <p><strong>EAN Blue:</strong> ${blue}</p>
+      <p><strong>EAN Red:</strong> ${red}</p>
+    </section>
+  </body></html>`;
+  const result=extractData(html,new URL("https://fixture.example/products/portable-bluetooth-speaker-mo-l2077bt-v2"),{forceStrategyShadow:true});
+  expect(result.fields.ean).toBe(black);
+  expect(result.evidence.ean).toMatchObject({method:"visible_variant_labelled_gtin"});
+  const trial=result.evidence._strategy_trials.trials.find((item:any)=>
+    item.strategy_id==="ean:visible_variant_labelled_gtin");
+  expect(trial).toMatchObject({attempted:true,candidate_found:true,valid_candidate_count:3,selected:true});
+  expect(trial.candidate_values).toEqual(expect.arrayContaining([
+    expect.objectContaining({value:black,variant_label:"Black",valid:true,selected:true}),
+    expect.objectContaining({value:blue,variant_label:"Blue",valid:true,selected:false}),
+    expect.objectContaining({value:red,variant_label:"Red",valid:true,selected:false}),
+  ]));
+});
+
+test("keeps variant-labelled EANs unresolved when the page does not identify its selected variant",()=>{
+  const black="7798135512385";
+  const blue="7798135512408";
+  const red="7798135512392";
+  const html=`<!doctype html><html><body>
+    <h1>MOONKI MO-L2077BT-V2</h1>
+    <script>window.product={name:"MOONKI MO-L2077BT-V2",ean:"7798135512392"};</script>
+    <section class="product-specifications">
+      <p><strong>EAN Black:</strong> ${black}</p>
+      <p><strong>EAN Blue:</strong> ${blue}</p>
+      <p><strong>EAN Red:</strong> ${red}</p>
+    </section>
+  </body></html>`;
+  const result=extractData(html,new URL("https://fixture.example/products/portable-bluetooth-speaker-mo-l2077bt-v2"),{forceStrategyShadow:true});
+  expect(result.fields.ean).toBe("");
+  expect(result.evidence.ean).toBeUndefined();
+  expect(result.evidence._quality?.rejected_candidates).toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      field:"ean",
+      method:"visible_variant_labelled_gtin",
+      reason:"variant_gtin_without_selected_variant",
+    }),
+  ]));
+  const trial=result.evidence._strategy_trials.trials.find((item:any)=>
+    item.strategy_id==="ean:visible_variant_labelled_gtin");
+  expect(trial.candidate_values).toEqual(expect.arrayContaining([
+    expect.objectContaining({value:black,variant_label:"Black",valid:true}),
+    expect.objectContaining({value:blue,variant_label:"Blue",valid:true}),
+    expect.objectContaining({value:red,variant_label:"Red",valid:true}),
+  ]));
+});
+
+
+test("does not infer a single variant-labelled EAN when the active variant is unknown",()=>{
+  const html=`<!doctype html><html><body>
+    <h1>MOONKI MO-L2077BT-V2</h1>
+    <script>window.product={name:"MOONKI MO-L2077BT-V2",ean:"7798135512392"};</script>
+    <p><strong>EAN Red:</strong> 7798135512392</p>
+  </body></html>`;
+  const result=extractData(html,new URL("https://fixture.example/products/portable-bluetooth-speaker-mo-l2077bt-v2"),{forceStrategyShadow:true});
+  expect(result.fields.ean).toBe("");
+  expect(result.evidence.ean).toBeUndefined();
+  expect(result.evidence._quality?.rejected_candidates).toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      field:"ean",
+      method:"visible_variant_labelled_gtin",
+      reason:"variant_gtin_without_selected_variant",
+    }),
+  ]));
+});
+
+test("does not select a variant-labelled EAN when its label differs from the active option",()=>{
+  const html=`<!doctype html><html><body>
+    <h1>MOONKI MO-L2077BT-V2</h1>
+    <variant-option-value>Black</variant-option-value>
+    <script>window.product={name:"MOONKI MO-L2077BT-V2",ean:"7798135512392"};</script>
+    <p><strong>EAN Red:</strong> 7798135512392</p>
+  </body></html>`;
+  const result=extractData(html,new URL("https://fixture.example/products/portable-bluetooth-speaker-mo-l2077bt-v2"),{forceStrategyShadow:true});
+  expect(result.fields.ean).toBe("");
+  expect(result.evidence.ean).toBeUndefined();
+  expect(result.evidence._quality?.rejected_candidates).toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      field:"ean",
+      method:"visible_variant_labelled_gtin",
+      reason:"selected_variant_has_no_matching_labelled_gtin",
+    }),
+  ]));
+});

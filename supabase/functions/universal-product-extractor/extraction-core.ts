@@ -199,6 +199,64 @@ function findUniqueVisibleProductGtinNearHeading(
   return { value: candidate.value, candidateCount: 1 };
 }
 
+type VariantLabelledGtin = { variant_label: string; value: string };
+
+function normalizeProductVariantLabel(value: string): string {
+  return cleanText(value).normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLocaleLowerCase("es-AR")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .replace(/\s+/g, " ");
+}
+
+/**
+ * Collect explicit EAN/GTIN values from the bounded current-product text.
+ * Generic labels may contain multiple values (ambiguous unless a selected
+ * variant maps one of them). Variant-qualified labels retain their option
+ * value so the active variant can be resolved without guessing.
+ */
+function findProductLabelledGtinCandidates(text: string): {
+  generic_values: string[];
+  variant_values: VariantLabelledGtin[];
+} {
+  const generic = new Map<string, string>();
+  const variants = new Map<string, VariantLabelledGtin>();
+  const genericPattern = /\b(?:EAN(?:[-\s]?(?:8|12|13|14))?|GTIN(?:[-\s]?(?:8|12|13|14))?|barcode|código\s+de\s+barras)\s*[:#]?\s*((?:\d{14}|\d{13}|\d{12}|\d{8})(?:[\s,;|/]+(?:\d{14}|\d{13}|\d{12}|\d{8}))*)/gi;
+  for (const match of text.matchAll(genericPattern)) {
+    const rawValues = match[1] || "";
+    for (const raw of rawValues.matchAll(/(?<!\d)(\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/g)) {
+      const value = validGtin(raw[1]);
+      if (value) generic.set(value.padStart(14, "0"), value);
+    }
+  }
+
+  const variantPattern = /\b(?:EAN|GTIN|barcode|código\s+de\s+barras)(?:[-\s]?(?:8|12|13|14))?\s+([A-Za-zÀ-ÿ0-9][A-Za-zÀ-ÿ0-9 /_-]{0,31}?)\s*[:#]\s*(\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/gi;
+  for (const match of text.matchAll(variantPattern)) {
+    const label = cleanText(match[1] || "");
+    const value = validGtin(match[2]);
+    if (!label || !value) continue;
+    const key = normalizeProductVariantLabel(label) + "|" + value.padStart(14, "0");
+    variants.set(key, { variant_label: label, value });
+  }
+
+  return {
+    generic_values: [...generic.values()],
+    variant_values: [...variants.values()],
+  };
+}
+
+/** Read the storefront's explicit currently selected product-option value. */
+function findSelectedProductVariantLabel(html: string): string {
+  const customValue = /<variant-option-value\b[^>]*>([\s\S]*?)<\/variant-option-value\s*>/i.exec(html);
+  if (customValue?.[1]) return cleanText(customValue[1]);
+
+  // Standard Shopify-style option selectors are supported only when their
+  // select name/id explicitly identifies a product option or variant.
+  const selectedOption = /<select\b(?=[^>]*(?:name|id)\s*=\s*["'][^"']*(?:option|variant|color|colour)[^"']*["'])[^>]*>[\s\S]{0,1800}?<option\b(?=[^>]*\bselected\b)[^>]*>([\s\S]*?)<\/option\s*>/i.exec(html);
+  return selectedOption?.[1] ? cleanText(selectedOption[1]) : "";
+}
+
 /** Validate ISBN-10 / ISBN-13 and return its equivalent verified GTIN-13. */
 export function validIsbn(value: unknown): string {
   const isbn = String(value ?? "").toUpperCase().replace(/[\s-]/g, "");
@@ -892,11 +950,11 @@ export function extractData(
   };
   const evidence: Dict = {};
   const qualityRejections: Array<{field:string;value:string;method:string;reason:string}> = [];
-  const rejectQuality = (field:string, value:unknown, reason:string) => {
+  const rejectQuality = (field:string, value:unknown, reason:string, methodOverride?:string) => {
     const cleanValue = cleanText(value);
     if (!cleanValue) return;
     qualityRejections.push({field,value:cleanValue.slice(0,120),
-      method:String(evidence[field]?.method||"unknown"),reason});
+      method:methodOverride||String(evidence[field]?.method||"unknown"),reason});
   };
   for (const product of products) {
     const mapped = fromProductObject(product);
@@ -1058,14 +1116,74 @@ export function extractData(
     delete evidence.ean;
   }
 
+  const productHeadingForIsbn = html.search(/<h1\b/i);
+  const isbnHtmlWindow = productHeadingForIsbn >= 0
+    ? html.slice(Math.max(0, productHeadingForIsbn - 3_000), productHeadingForIsbn + 35_000)
+    : html;
+  const visibleIsbnRegion = isbnHtmlWindow.replace(/<script\b[\s\S]*?<\/script\s*>/gi, " ")
+    .replace(/<style\b[\s\S]*?<\/style\s*>/gi, " ")
+    .replace(/<[^>]+>/g, " ");
+  const labelledGtinCandidates = findProductLabelledGtinCandidates(decodeEntities(visibleIsbnRegion));
+  const selectedVariantLabel = findSelectedProductVariantLabel(html);
+  const normalizedSelectedVariant = normalizeProductVariantLabel(selectedVariantLabel);
+  const selectedVariantEntries = normalizedSelectedVariant
+    ? labelledGtinCandidates.variant_values.filter((entry) =>
+      normalizeProductVariantLabel(entry.variant_label) === normalizedSelectedVariant)
+    : [];
+  let labelledGtinFieldAmbiguous = false;
+  let selectedVariantGtinResolved = false;
+
+  if (labelledGtinCandidates.variant_values.length > 0) {
+    if (normalizedSelectedVariant && selectedVariantEntries.length === 1) {
+      const selectedVariantGtin = selectedVariantEntries[0].value;
+      if (fields.ean && fields.ean !== selectedVariantGtin) {
+        rejectQuality("ean", fields.ean, "gtin_conflicts_with_selected_product_variant");
+      }
+      fields.ean = selectedVariantGtin;
+      evidence.ean = { method: "visible_variant_labelled_gtin", confidence: 0.92 };
+      selectedVariantGtinResolved = true;
+      // The short H1 scan reports multiple visible values before variant
+      // labels are considered. The selected option disambiguates that set,
+      // so remove only that superseded ambiguity diagnostic.
+      for (let index = qualityRejections.length - 1; index >= 0; index--) {
+        const rejected = qualityRejections[index];
+        if (rejected.field === "ean" &&
+            rejected.method === "visible_product_gtin_near_heading" &&
+            rejected.reason === "ambiguous_multiple_gtins_near_product_heading") {
+          qualityRejections.splice(index, 1);
+        }
+      }
+    } else {
+      const reason = !normalizedSelectedVariant
+        ? "variant_gtin_without_selected_variant"
+        : selectedVariantEntries.length > 1
+          ? "multiple_gtins_for_selected_product_variant"
+          : "selected_variant_has_no_matching_labelled_gtin";
+      rejectQuality(
+        "ean",
+        labelledGtinCandidates.variant_values.length + " variant-labelled GTINs without one unique active option match",
+        reason,
+        "visible_variant_labelled_gtin",
+      );
+      fields.ean = "";
+      delete evidence.ean;
+      labelledGtinFieldAmbiguous = true;
+    }
+  }
+
+  if (!selectedVariantGtinResolved && labelledGtinCandidates.generic_values.length > 1) {
+    rejectQuality(
+      "ean",
+      labelledGtinCandidates.generic_values.length + " distinct GTINs in a product-labelled identifier field",
+      "ambiguous_multiple_gtins_in_labelled_identifier_field",
+      "visible_labelled_gtin_field",
+    );
+    fields.ean = "";
+    delete evidence.ean;
+    labelledGtinFieldAmbiguous = true;
+  }
+
   if (!fields.ean) {
-    const productHeadingForIsbn = html.search(/<h1\b/i);
-    const isbnHtmlWindow = productHeadingForIsbn >= 0
-      ? html.slice(Math.max(0, productHeadingForIsbn - 3_000), productHeadingForIsbn + 35_000)
-      : html;
-    const visibleIsbnRegion = isbnHtmlWindow.replace(/<script\b[\s\S]*?<\/script\s*>/gi, " ")
-      .replace(/<style\b[\s\S]*?<\/style\s*>/gi, " ")
-      .replace(/<[^>]+>/g, " ");
     const labelledIsbn = /\bISBN(?:[-\s]?(?:10|13))?\s*[:#]?\s*([0-9Xx][0-9Xx\s-]{8,16}[0-9Xx])/i.exec(decodeEntities(visibleIsbnRegion));
     const isbn = validIsbn(labelledIsbn?.[1]);
     if (isbn) {
@@ -1074,8 +1192,8 @@ export function extractData(
     } else {
       // Visible identifiers must come from the bounded product region around
       // the current H1, never from recommendations, footer text or the whole page.
-      const labelled = nearbyVisibleGtinAmbiguous ? null :
-        /(?:EAN(?:[-\s]?(?:8|12|13|14))?|GTIN(?:[-\s]?(?:8|12|13|14))?|c[oó]digo\s+de\s+barras|barcode)\D{0,45}(\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/i.exec(
+      const labelled = (nearbyVisibleGtinAmbiguous || labelledGtinFieldAmbiguous) ? null :
+        /(?:EAN(?:[-\s]?(?:8|12|13|14))?|GTIN(?:[-\s]?(?:8|12|13|14))?|código\s+de\s+barras|barcode)\D{0,45}(\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/i.exec(
           productHeadingForIsbn >= 0 ? decodeEntities(visibleIsbnRegion) : ""
         );
       const ean = validGtin(labelled?.[1]);
@@ -1092,7 +1210,7 @@ export function extractData(
   const pathCodes = [...baseUrl.pathname.matchAll(/(?:^|[^0-9])(\d{14}|\d{13}|\d{12}|\d{8})(?=$|[^0-9])/g)]
     .map((match) => validGtin(match[1])).filter(Boolean);
   const pathGtin = pathCodes.at(-1) || "";
-  const pathGtinCanImprove = Boolean(pathGtin) &&
+  const pathGtinCanImprove = !labelledGtinFieldAmbiguous && Boolean(pathGtin) &&
     (!fields.ean || (fields.ean.length === 8 && pathGtin.length > 8 && pathGtin.startsWith(fields.ean)));
   if (pathGtinCanImprove) {
     fields.ean = pathGtin;
@@ -1348,7 +1466,7 @@ export function extractData(
   // Shadow strategy lab: execute the same reusable source families independently
   // of the legacy winner, so the engine learns which methods discover valid fields
   // across domains. This telemetry never changes the selected extraction result.
-  type StrategyCandidate = { value: string; normalized: string; valid: boolean };
+  type StrategyCandidate = { value: string; normalized: string; valid: boolean; variant_label?: string };
   type StrategyTrial = {
     field: string;
     strategy_id: string;
@@ -1358,12 +1476,13 @@ export function extractData(
     candidate_count: number;
     valid_candidate_count: number;
     selected: boolean;
-    candidate_values: Array<{value:string;valid:boolean;selected:boolean;corroborated:boolean;reason:string|null}>;
+    candidate_values: Array<{value:string;valid:boolean;selected:boolean;corroborated:boolean;reason:string|null;variant_label?:string}>;
   };
   const trialMethods: Record<string,string[]> = {
     ean: ["json_ld_or_embedded_product","json_ld_isbn","product_meta_identifier","microdata_gtin",
       "book_isbn_metadata","script_variable","script_or_attribute_isbn","html_attribute_identifier",
-      "visible_labelled_isbn","visible_labelled_barcode","visible_labelled_sku_gtin",
+      "visible_labelled_isbn","visible_labelled_barcode","visible_labelled_gtin_field",
+      "visible_variant_labelled_gtin","visible_labelled_sku_gtin",
       "visible_product_gtin_near_heading","product_url_gtin"],
     name: ["json_ld_or_embedded_product","microdata_name","open_graph_title","visible_h1"],
     brand: ["json_ld_or_embedded_product","json_ld_publisher","product_meta_or_microdata",
@@ -1419,7 +1538,7 @@ export function extractData(
     }
     return{valid:true,reason:null};
   };
-  const addTrialCandidate=(field:string,method:string,value:unknown)=>{
+  const addTrialCandidate=(field:string,method:string,value:unknown,variantLabel?:string)=>{
     touchTrial(field,method);
     if(value==null)return;
     const cleaned=cleanText(value);
@@ -1427,9 +1546,14 @@ export function extractData(
     const normalized=normalizeTrialValue(cleaned);
     if(!normalized)return;
     const trial=trialMap.get(trialKey(field,method))!;
-    if(trial.candidates.some(item=>item.normalized===normalized))return;
+    if(trial.candidates.some(item=>item.normalized===normalized&&item.variant_label===variantLabel))return;
     const check=trialValidity(field,cleaned);
-    trial.candidates.push({value:cleaned.slice(0,160),normalized,valid:check.valid});
+    trial.candidates.push({
+      value:cleaned.slice(0,160),
+      normalized,
+      valid:check.valid,
+      ...(variantLabel?{variant_label:cleanText(variantLabel).slice(0,48)}:{}),
+    });
   };
   const strategyKind=(method:string)=>{
     if(/breadcrumb|category_meta/i.test(method))return"taxonomy_path";
@@ -1535,6 +1659,18 @@ export function extractData(
   const shadowVisibleSkuOrBarcode=/(?:^|\s)(?:EAN(?:[-\s]?(?:8|12|13|14))?|GTIN(?:[-\s]?(?:8|12|13|14))?|SKU|c[oó]digo(?:\s+de\s+barras?)?)\s*[:#]\s*(\d{8}|\d{12}|\d{13}|\d{14})(?!\d)/i.exec(productRegionText);
   addTrialCandidate("ean","visible_labelled_sku_gtin",shadowVisibleSkuOrBarcode?.[1]);
 
+  for(const value of labelledGtinCandidates.generic_values.slice(0,3)){
+    addTrialCandidate("ean","visible_labelled_gtin_field",value);
+  }
+  const shadowVariantEntries=[...labelledGtinCandidates.variant_values];
+  if(normalizedSelectedVariant){
+    shadowVariantEntries.sort((left,right)=>
+      Number(normalizeProductVariantLabel(right.variant_label)===normalizedSelectedVariant)-
+      Number(normalizeProductVariantLabel(left.variant_label)===normalizedSelectedVariant));
+  }
+  for(const entry of shadowVariantEntries.slice(0,3)){
+    addTrialCandidate("ean","visible_variant_labelled_gtin",entry.value,entry.variant_label);
+  }
   const shadowVisibleIsbn=/\bISBN(?:[-\s]?(?:10|13))?\s*[:#]?\s*([0-9Xx][0-9Xx\s-]{8,16}[0-9Xx])/i.exec(productMetadataText||productRegionText);
   addTrialCandidate("ean","visible_labelled_isbn",shadowVisibleIsbn?.[1]);
   const shadowVisibleBarcode=/(?:EAN(?:[-\s]?(?:8|12|13|14))?|GTIN(?:[-\s]?(?:8|12|13|14))?|c[oó]digo\s+de\s+barras|barcode)\D{0,45}(\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/i.exec(productRegionText);
@@ -1570,13 +1706,23 @@ export function extractData(
       const selected=selectedMethod===trial.method&&selectedValue===candidate.normalized;
       const corroborated=(strategyValues.get(trial.field+"|"+candidate.normalized)?.size||0)>=2;
       const valid=trialValidity(trial.field,candidate.value);
-      return{value:candidate.value,valid:valid.valid,selected,corroborated,reason:valid.reason};
+      return{
+        value:candidate.value,
+        valid:valid.valid,
+        selected,
+        corroborated,
+        reason:valid.reason,
+        ...(candidate.variant_label?{variant_label:candidate.variant_label}:{}),
+      };
     });
     return{
       field:trial.field,strategy_id:trial.field+":"+trial.method,strategy_kind:strategyKind(trial.method),
       attempted:true as const,candidate_found:trial.candidates.length>0,candidate_count:trial.candidates.length,
       valid_candidate_count:candidateValues.filter(item=>item.valid).length,
       selected:candidateValues.some(item=>item.selected),candidate_values:candidateValues,
+      ...(trial.method==="visible_variant_labelled_gtin" && selectedVariantLabel
+        ? {selected_variant_label:cleanText(selectedVariantLabel).slice(0,48)}
+        : {}),
     };
   });
   evidence._strategy_trials={
