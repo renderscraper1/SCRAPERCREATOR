@@ -33,6 +33,7 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role NOLOGIN BYPASSRLS; END IF;
 END;
 $roles$;
+ALTER ROLE service_role BYPASSRLS;
 SQL
 
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 \
