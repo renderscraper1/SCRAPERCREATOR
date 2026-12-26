@@ -279,6 +279,7 @@ jobs:
           generate_migration ean_reference_platform_round_robin_claims
           generate_migration ean_reference_domain_novelty_claims
           generate_migration ean_reference_variant_scope_benchmark
+          generate_migration ean_reference_consensus_benchmark
       - name: Generate the worker shard bootstrap migration with the Supabase CLI
         shell: bash
         run: |

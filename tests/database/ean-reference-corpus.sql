@@ -34,6 +34,14 @@ SELECT
               'value','7791293045863','valid',true,'selected',false,'corroborated',false,'reason',null
             ))
           ),
+          -- Deliberately repeat the same wrong valid GTIN in a separate parser family.
+          jsonb_build_object(
+            'field','ean','strategy_id','ean:json_ld_or_embedded_product','strategy_kind','structured_product_data',
+            'attempted',true,'candidate_found',true,'candidate_count',1,'valid_candidate_count',1,'selected',false,
+            'candidate_values',jsonb_build_array(jsonb_build_object(
+              'value','7791293045863','valid',true,'selected',false,'corroborated',false,'reason',null
+            ))
+          ),
           jsonb_build_object(
             'field','ean','strategy_id','ean:visible_labelled_barcode','strategy_kind','visible_dom',
             'attempted',true,'candidate_found',true,'candidate_count',1,'valid_candidate_count',1,'selected',false,
