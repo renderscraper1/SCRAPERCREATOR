@@ -43,6 +43,7 @@ DECLARE
   v_claim_count integer;
   v_claim_domains integer;
   v_claim_platforms integer;
+  v_eligible_platforms integer;
   v_claimed_domains text[];
   v_last_attempt_at timestamptz;
   v_job record;
@@ -87,6 +88,33 @@ BEGIN
     RAISE EXCEPTION 'Campaign leaked a shared GTIN from a training domain into holdout';
   END IF;
 
+  SELECT count(DISTINCT capture.reference_platform)
+  INTO v_eligible_platforms
+  FROM private.ean_shadow_reference_captures capture
+  WHERE capture.status='pending'
+    AND capture.next_attempt_at <= clock_timestamp()
+    AND capture.attempts < 2
+    AND NOT EXISTS (
+      SELECT 1
+      FROM private.ean_shadow_reference_captures active
+      WHERE active.reference_domain = capture.reference_domain
+        AND active.status = 'processing'
+        AND active.lease_until > clock_timestamp()
+    )
+    AND NOT EXISTS (
+      SELECT 1
+      FROM private.ean_shadow_reference_captures recent
+      WHERE recent.reference_domain = capture.reference_domain
+        AND recent.last_attempt_at > clock_timestamp() - interval '60 seconds'
+    )
+    AND NOT EXISTS (
+      SELECT 1
+      FROM private.ean_shadow_reference_captures recent_success
+      WHERE recent_success.reference_domain = capture.reference_domain
+        AND recent_success.status = 'succeeded'
+        AND recent_success.captured_at > clock_timestamp() - interval '5 minutes'
+    );
+
   SELECT count(*),count(DISTINCT reference_domain),count(DISTINCT reference_platform),array_agg(reference_domain)
   INTO v_claim_count,v_claim_domains,v_claim_platforms,v_claimed_domains
   FROM public.claim_ean_reference_shadow_jobs(5,120);
@@ -96,8 +124,9 @@ BEGIN
       v_claim_count,v_claim_domains;
   END IF;
 
-  IF v_claim_platforms < 3 THEN
-    RAISE EXCEPTION 'A five-job batch must interleave at least three platforms; got %',v_claim_platforms;
+  IF v_claim_platforms <> least(5,v_eligible_platforms) THEN
+    RAISE EXCEPTION 'A batch must take one job from each eligible platform before a second round; claimed=% eligible=%',
+      v_claim_platforms,v_eligible_platforms;
   END IF;
 
   SELECT *
