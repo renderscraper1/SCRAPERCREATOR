@@ -58,4 +58,5 @@ test("the regular extractor remains 25-percent sampled unless the isolated bench
   expect(source).toContain('addTrialCandidate("ean","visible_labelled_gtin_field"');
   expect(source).toContain('addTrialCandidate("ean","visible_variant_labelled_gtin"');
   expect(source).toContain('variant_label:cleanText(variantLabel).slice(0,48)');
+  expect(source).toContain('selected_variant_label:cleanText(selectedVariantLabel).slice(0,48)');
 });
