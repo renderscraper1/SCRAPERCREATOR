@@ -17,6 +17,8 @@ test("reference shadow collection is a separate, worker-only and on-demand servi
   expect(source).toContain("record_ean_reference_shadow_result");
   expect(source).toContain("claim_ean_reference_shadow_jobs");
   expect(source).toContain("p_batch_size: batchSize");
+  expect(source).toContain("const existingStatus = await campaignStatus()");
+  expect(source).toContain('selection: "existing_campaign"');
   expect(source).toContain("await new Promise((resolve) => setTimeout(resolve, 1_500))");
   expect(source).toContain("max_batch_size: 5");
   expect(source).toContain("successful_domain_cooldown_seconds: 300");

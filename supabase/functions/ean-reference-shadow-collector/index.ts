@@ -270,7 +270,20 @@ async function campaignStatus(): Promise<Dict> {
 }
 
 async function collectBatch(batchSize: number): Promise<Dict> {
-  const prepared = await prepareCampaign();
+  // Preparation scans the independent reference/view join and should happen
+  // only once. Re-running it before every batch repeats an expensive query.
+  const existingStatus = await campaignStatus();
+  const prepared = Number(existingStatus?.total || 0) > 0
+    ? {
+      inserted: 0,
+      total: Number(existingStatus.total || 0),
+      pending: Number(existingStatus.pending || 0),
+      succeeded: Number(existingStatus.succeeded || 0),
+      selection: "existing_campaign",
+      campaign_limit: 300,
+      network_requests_performed: 0,
+    }
+    : await prepareCampaign();
   const jobs = await rpc("claim_ean_reference_shadow_jobs", {
     p_batch_size: batchSize,
     p_lease_seconds: 180,

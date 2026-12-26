@@ -3,6 +3,17 @@
 
 DO $collector_empty$
 BEGIN
+  IF to_regclass('private.ean_reference_corpus_normalized_url_source_idx') IS NULL THEN
+    RAISE EXCEPTION 'The reference corpus must have a leading normalized_url index for shadow joins';
+  END IF;
+
+  IF (SELECT indexdef FROM pg_indexes
+      WHERE schemaname='private'
+        AND indexname='ean_reference_corpus_normalized_url_source_idx')
+     NOT LIKE '%(normalized_url, source_blob_sha)%' THEN
+    RAISE EXCEPTION 'The normalized reference URL index has the wrong key order';
+  END IF;
+
   IF EXISTS (SELECT 1 FROM private.ean_shadow_reference_captures) THEN
     RAISE EXCEPTION 'The campaign must remain dormant until the explicit prepare action is called';
   END IF;
