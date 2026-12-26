@@ -218,7 +218,7 @@ test("does not mistake an unsampled page or an unrecognized method for a strateg
 
 test("keeps profile-guidance RPC restricted to the extraction service role", async () => {
   const migration = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)),
-    "../supabase/migrations/20261226014645_get_site_profile_extraction_guidance.sql"), "utf8");
+    "../supabase/migrations/20261226015600_get_site_profile_extraction_guidance.sql"), "utf8");
   const template = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)),
     "../supabase/migration-templates/get_site_profile_extraction_guidance.sql"), "utf8");
   const indexSource = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)),
