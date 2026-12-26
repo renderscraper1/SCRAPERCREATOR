@@ -938,6 +938,14 @@ export function detectPlatform(html: string, headers: Headers, profilePlatform?:
   return "A medida / Otro";
 }
 
+export function isStrategyShadowSample(url: string): boolean {
+  const hash = [...String(url || "")].reduce(
+    (value, character) => (Math.imul(value ^ character.charCodeAt(0), 16777619) >>> 0),
+    2166136261,
+  );
+  return hash % 4 === 3;
+}
+
 export function extractData(
   html: string,
   baseUrl: URL,
@@ -1481,11 +1489,8 @@ export function extractData(
   }
   // Hash-based 25% sample keeps the cross-domain strategy lab representative
   // while bounding CPU overhead on the production extractor.
-  const strategyShadowHash = [...baseUrl.toString()].reduce(
-    (hash, character) => (Math.imul(hash ^ character.charCodeAt(0), 16777619) >>> 0),
-    2166136261,
-  );
-  const strategyShadowSampled = options.forceStrategyShadow === true || strategyShadowHash % 4 === 3;
+  const strategyShadowSampled = options.forceStrategyShadow === true ||
+    isStrategyShadowSample(baseUrl.toString());
   evidence._strategy_shadow = {
     version: 1,
     mode: "shadow",
@@ -1794,6 +1799,115 @@ export function extractData(
       strategy_trial_count: Number(evidence._strategy_trials?.strategy_count || 0),
       strategy_candidate_count: Number(evidence._strategy_trials?.candidate_count || 0),
     },
+  };
+}
+
+/**
+ * Correlates the store's historical per-field method recommendation with the
+ * current extraction and its independent shadow trials. This is diagnostic
+ * metadata only: it never selects, overwrites, or promotes an extraction method.
+ */
+export function buildProfileStrategyGuidanceShadow(
+  recommendations: unknown,
+  evidence: Dict,
+): Dict {
+  const allowedFields = new Set([
+    "ean", "name", "brand", "category", "subcategory", "price", "currency", "image_url",
+  ]);
+  const entries: Array<[string, Dict]> = [];
+  if (Array.isArray(recommendations)) {
+    for (const item of recommendations) {
+      if (item && typeof item === "object" && !Array.isArray(item)) {
+        const field = cleanText((item as Dict).field);
+        if (field) entries.push([field, item as Dict]);
+      }
+    }
+  } else if (recommendations && typeof recommendations === "object") {
+    for (const [field, item] of Object.entries(recommendations as Dict)) {
+      if (item && typeof item === "object" && !Array.isArray(item)) entries.push([field, item as Dict]);
+    }
+  }
+
+  const shadow = evidence?._strategy_shadow && typeof evidence._strategy_shadow === "object"
+    ? evidence._strategy_shadow as Dict
+    : {};
+  const trialContainer = evidence?._strategy_trials && typeof evidence._strategy_trials === "object"
+    ? evidence._strategy_trials as Dict
+    : {};
+  const trials = Array.isArray(trialContainer.trials) ? trialContainer.trials as Dict[] : [];
+  const sampled = shadow.sampled === true && trials.length > 0;
+  const fields: Dict = {};
+
+  for (const [field, recommendation] of entries) {
+    if (!allowedFields.has(field)) continue;
+    const preferredMethod = cleanText(recommendation.preferred_method).slice(0, 80);
+    if (!/^[a-z0-9_]{2,80}$/i.test(preferredMethod)) continue;
+
+    const rawCount = Number(recommendation.non_ai_observations || 0);
+    const nonAiObservations = Number.isFinite(rawCount) ? Math.max(0, Math.floor(rawCount)) : 0;
+    const rawObservations = Number(recommendation.observations || 0);
+    const observations = Number.isFinite(rawObservations) ? Math.max(0, Math.floor(rawObservations)) : 0;
+    const rawConfidence = Number(recommendation.avg_non_ai_confidence);
+    const avgNonAiConfidence = Number.isFinite(rawConfidence) && rawConfidence >= 0 && rawConfidence <= 1
+      ? Math.round(rawConfidence * 1000) / 1000
+      : null;
+    const rawVerifiedEan = Number(recommendation.verified_ean_observations || 0);
+    const verifiedEanObservations = Number.isFinite(rawVerifiedEan)
+      ? Math.max(0, Math.floor(rawVerifiedEan))
+      : 0;
+
+    const currentEvidence = evidence?.[field] && typeof evidence[field] === "object"
+      ? evidence[field] as Dict
+      : {};
+    const currentMethod = cleanText(currentEvidence.method) || null;
+    const strategyId = field + ":" + preferredMethod;
+    const trial = sampled ? trials.find((item) => item?.strategy_id === strategyId) : null;
+    const candidateValues = trial && Array.isArray(trial.candidate_values)
+      ? trial.candidate_values as Dict[]
+      : [];
+    const corroboratedCandidateCount = candidateValues.filter((item) => item?.corroborated === true).length;
+
+    fields[field] = {
+      historical_method: preferredMethod,
+      observations,
+      non_ai_observations: nonAiObservations,
+      avg_non_ai_confidence: avgNonAiConfidence,
+      ...(field === "ean" ? { checksum_valid_observations: verifiedEanObservations } : {}),
+      historical_support: nonAiObservations >= 20 && avgNonAiConfidence !== null && avgNonAiConfidence >= 0.85
+        ? "repeated_non_ai_observation"
+        : "limited_non_ai_observation",
+      current_method: currentMethod,
+      current_matches_historical_method: currentMethod === preferredMethod,
+      trial_status: !sampled
+        ? "not_sampled"
+        : trial
+          ? "evaluated"
+          : "method_not_in_trial_catalog",
+      ...(trial ? {
+        candidate_found: trial.candidate_found === true,
+        candidate_count: Math.max(0, Math.floor(Number(trial.candidate_count || 0))),
+        valid_candidate_count: Math.max(0, Math.floor(Number(trial.valid_candidate_count || 0))),
+        corroborated_candidate_count: corroboratedCandidateCount,
+        selected_by_legacy_extractor: trial.selected === true,
+      } : {}),
+      evidence_scope: field === "ean"
+        ? "checksum_validity_only_not_product_identity"
+        : "historical_confidence_not_independent_accuracy",
+      promotion_allowed: false,
+    };
+  }
+
+  return {
+    version: 1,
+    mode: "shadow",
+    source: "private.site_field_strategy_recommendations",
+    recommendation_semantics: "most_observed_historical_method_not_proven_accuracy",
+    sampled,
+    field_count: Object.keys(fields).length,
+    fields,
+    selection_changed: false,
+    precedence_changed: false,
+    promotion_allowed: false,
   };
 }
 

@@ -402,10 +402,29 @@ jobs:
           fi
           cp supabase/migration-templates/worker_cluster_result_outbox.sql "$migration_file"
           echo "Generated durable worker result outbox migration through the Supabase CLI: $migration_file"
+      - name: Generate per-store profile guidance migration with the Supabase CLI
+        shell: bash
+        run: |
+          migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_get_site_profile_extraction_guidance.sql' -print -quit)"
+          if [[ -z "$migration_file" ]]; then
+            supabase migration new get_site_profile_extraction_guidance
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_get_site_profile_extraction_guidance.sql' -print -quit)"
+          fi
+          if [[ -z "$migration_file" ]]; then
+            echo "Supabase CLI did not create the expected profile guidance migration" >&2
+            exit 1
+          fi
+          cp supabase/migration-templates/get_site_profile_extraction_guidance.sql "$migration_file"
+          cmp -s "$migration_file" supabase/migration-templates/get_site_profile_extraction_guidance.sql
+          echo "Generated per-store profile guidance migration: $migration_file"
       - name: Install PostgreSQL client
         run: |
           sudo apt-get update
           sudo apt-get install --yes postgresql-client
+      - name: Test per-store profile guidance RPC on isolated PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
+        run: bash scripts/test-profile-guidance-rpc.sh
       - name: Test worker shard bootstrap on isolated PostgreSQL
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
