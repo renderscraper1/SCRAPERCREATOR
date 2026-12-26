@@ -1102,3 +1102,39 @@ test("keeps variant-labelled EANs unresolved when the page does not identify its
     expect.objectContaining({value:red,variant_label:"Red",valid:true}),
   ]));
 });
+
+
+test("does not infer a single variant-labelled EAN when the active variant is unknown",()=>{
+  const html=\`<!doctype html><html><body>
+    <h1>MOONKI MO-L2077BT-V2</h1>
+    <p><strong>EAN Red:</strong> 7798135512392</p>
+  </body></html>\`;
+  const result=extractData(html,new URL("https://fixture.example/products/portable-bluetooth-speaker-mo-l2077bt-v2"));
+  expect(result.fields.ean).toBe("");
+  expect(result.evidence.ean).toBeUndefined();
+  expect(result.evidence._quality?.rejected_candidates).toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      field:"ean",
+      method:"visible_variant_labelled_gtin",
+      reason:"variant_gtin_without_selected_variant",
+    }),
+  ]));
+});
+
+test("does not select a variant-labelled EAN when its label differs from the active option",()=>{
+  const html=\`<!doctype html><html><body>
+    <h1>MOONKI MO-L2077BT-V2</h1>
+    <variant-option-value>Black</variant-option-value>
+    <p><strong>EAN Red:</strong> 7798135512392</p>
+  </body></html>\`;
+  const result=extractData(html,new URL("https://fixture.example/products/portable-bluetooth-speaker-mo-l2077bt-v2"));
+  expect(result.fields.ean).toBe("");
+  expect(result.evidence.ean).toBeUndefined();
+  expect(result.evidence._quality?.rejected_candidates).toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      field:"ean",
+      method:"visible_variant_labelled_gtin",
+      reason:"selected_variant_has_no_matching_labelled_gtin",
+    }),
+  ]));
+});
