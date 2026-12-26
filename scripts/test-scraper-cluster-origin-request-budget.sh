@@ -53,3 +53,24 @@ SQL
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$CONTROL_PLANE"
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$MIGRATION"
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/scraper-cluster-origin-request-budget.sql"
+
+# Exercise concurrent calls from separate PostgreSQL sessions. The row lock
+# must grant exactly one request slot for the same origin.
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -c \
+  "DELETE FROM public.scraper_cluster_origin_request_budgets WHERE domain='origin-budget-concurrency.example'" >/dev/null
+TMP_DIR="$(mktemp -d)"
+cleanup() { rm -rf "$TMP_DIR"; }
+trap cleanup EXIT
+for worker in 1 2 3 4; do
+  psql "$DATABASE_URL" -X -A -t -v ON_ERROR_STOP=1 -c \
+    "SELECT public.reserve_scraper_cluster_origin_request('origin-budget-concurrency.example',5000,'{}'::jsonb)" \
+    > "$TMP_DIR/$worker.json" &
+done
+wait
+granted_count="$(grep -h -o '"granted": true' "$TMP_DIR"/*.json | wc -l | tr -d ' ')"
+if [[ "$granted_count" != "1" ]]; then
+  echo "FAIL: expected exactly one concurrent grant, received $granted_count" >&2
+  cat "$TMP_DIR"/*.json >&2
+  exit 1
+fi
+echo "PASS: concurrent origin reservations grant exactly one request slot"
