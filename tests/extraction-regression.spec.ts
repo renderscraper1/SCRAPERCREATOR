@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
-import { buildProfileStrategyGuidanceShadow, deriveUrlFallbackData, extractData, isSingleLevelCatalogCategoryContext, isStrategyShadowSample, isUsableProductBrand, isUsableProductCategory, normalizeSiteProfileGuidancePayload, parsePriceValue, splitCategory, validGtin, validIsbn, validateUrl } from "../supabase/functions/universal-product-extractor/extraction-core.ts";
+import { buildEanCandidateConsensusShadow, buildProfileStrategyGuidanceShadow, deriveUrlFallbackData, extractData, isSingleLevelCatalogCategoryContext, isStrategyShadowSample, isUsableProductBrand, isUsableProductCategory, normalizeSiteProfileGuidancePayload, parsePriceValue, splitCategory, validGtin, validIsbn, validateUrl } from "../supabase/functions/universal-product-extractor/extraction-core.ts";
 import { isRobotsPathAllowed, parseRobotsText } from "../supabase/functions/_shared/robots-policy.ts";
 import { getBrandFacetKeys, isProductDetailUrl } from "../supabase/functions/_shared/catalog-classification.ts";
 import { normalizeFunctionPath } from "../supabase/functions/_shared/cluster-routing.ts";
@@ -97,6 +97,107 @@ test("samples profile guidance on exactly the deterministic strategy-shadow URL 
   const sampleUrl = new URL(urls[3]);
   const extraction = extractData("<html><body><h1>Sample product</h1></body></html>", sampleUrl);
   expect(extraction.evidence._strategy_shadow.sampled).toBe(isStrategyShadowSample(sampleUrl.toString()));
+});
+
+test("classifies a multi-family EAN candidate separately from uncorroborated alternatives without selecting it", () => {
+  const evidence = {
+    _strategy_trials: {
+      trials: [
+        {
+          field: "ean", strategy_id: "ean:json_ld_or_embedded_product",
+          strategy_kind: "structured_product_data", selected: false,
+          candidate_values: [{ value: "7791130683531", valid: true, selected: false, corroborated: true }],
+        },
+        {
+          field: "ean", strategy_id: "ean:script_variable",
+          strategy_kind: "embedded_script", selected: false,
+          candidate_values: [{ value: "7791130683531", valid: true, selected: false, corroborated: true }],
+        },
+        {
+          field: "ean", strategy_id: "ean:html_attribute_identifier",
+          strategy_kind: "metadata", selected: false,
+          candidate_values: [{ value: "7791130683531", valid: true, selected: false, corroborated: true }],
+        },
+        {
+          field: "ean", strategy_id: "ean:visible_labelled_barcode",
+          strategy_kind: "visible_dom", selected: false,
+          candidate_values: [{ value: "7791130683531", valid: true, selected: false, corroborated: true }],
+        },
+        {
+          field: "ean", strategy_id: "ean:visible_labelled_gtin_field",
+          strategy_kind: "visible_dom", selected: false,
+          candidate_values: [
+            { value: "7798057869413", valid: true, selected: false, corroborated: false },
+            { value: "7798057869420", valid: true, selected: false, corroborated: false },
+            { value: "7798057869437", valid: true, selected: false, corroborated: false },
+          ],
+        },
+      ],
+    },
+  };
+  const original = structuredClone(evidence);
+  const summary = buildEanCandidateConsensusShadow(evidence);
+  expect(evidence).toEqual(original);
+  expect(summary).toMatchObject({
+    classification: "multi_family_consensus_with_single_family_alternatives",
+    valid_candidate_count: 4,
+    high_support_candidate_count: 1,
+    multi_family_candidate_count: 1,
+    single_family_alternative_count: 3,
+    dominant_candidate_method_count: 4,
+    dominant_candidate_family_count: 4,
+    dominant_candidate_families: [
+      "embedded_script", "metadata", "structured_product_data", "visible_dom",
+    ],
+    dominant_candidate_selected_by_legacy_extractor: false,
+    dominant_candidate_corroborated_by_trial_methods: true,
+    dominant_candidate_requires_independent_reference_validation: true,
+    has_multiple_multi_family_candidates: false,
+    selection_changed: false,
+    precedence_changed: false,
+    promotion_allowed: false,
+    raw_candidate_values_in_summary: false,
+  });
+  expect(JSON.stringify(summary)).not.toContain("7791130683531");
+  expect(JSON.stringify(summary)).not.toContain("7798057869413");
+});
+
+test("does not nominate an EAN when multiple values have multi-family support", () => {
+  const summary = buildEanCandidateConsensusShadow({
+    _strategy_trials: {
+      trials: [
+        { field: "ean", strategy_id: "ean:json_ld", strategy_kind: "structured_product_data", candidate_values: [{ value: "7791130683531", valid: true }] },
+        { field: "ean", strategy_id: "ean:script", strategy_kind: "embedded_script", candidate_values: [{ value: "7791130683531", valid: true }] },
+        { field: "ean", strategy_id: "ean:meta", strategy_kind: "metadata", candidate_values: [{ value: "7798057869413", valid: true }] },
+        { field: "ean", strategy_id: "ean:visible", strategy_kind: "visible_dom", candidate_values: [{ value: "7798057869413", valid: true }] },
+      ],
+    },
+  });
+  expect(summary).toMatchObject({
+    classification: "multiple_multi_family_candidates",
+    high_support_candidate_count: 0,
+    multi_family_candidate_count: 2,
+    has_multiple_multi_family_candidates: true,
+    promotion_allowed: false,
+    selection_changed: false,
+  });
+});
+
+test("marks EAN candidates with only one strategy family as insufficient consensus", () => {
+  const summary = buildEanCandidateConsensusShadow({
+    _strategy_trials: {
+      trials: [
+        { field: "ean", strategy_id: "ean:visible_labelled_gtin_field", strategy_kind: "visible_dom",
+          candidate_values: [{ value: "7791130683531", valid: true }] },
+      ],
+    },
+  });
+  expect(summary).toMatchObject({
+    classification: "single_family_only",
+    valid_candidate_count: 1,
+    high_support_candidate_count: 0,
+    promotion_allowed: false,
+  });
 });
 
 test("normalizes single-result profile-guidance RPC payload shapes without choosing arbitrary rows", () => {
@@ -279,6 +380,7 @@ test("keeps profile-guidance RPC restricted to the extraction service role", asy
   expect(indexSource).toContain("legacyFallback: legacyProfile !== null");
   expect(indexSource).toContain("isStrategyShadowSample(finalUrl.toString())");
   expect(indexSource).toContain("evidence._strategy_profile_guidance = {");
+  expect(indexSource).toContain("evidence._ean_candidate_consensus_shadow = buildEanCandidateConsensusShadow(evidence)");
 });
 
 test("treats a verified one-level catalogue category as having no required subcategory", () => {
