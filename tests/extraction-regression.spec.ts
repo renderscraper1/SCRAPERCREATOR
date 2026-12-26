@@ -94,6 +94,9 @@ test("samples profile guidance on exactly the deterministic strategy-shadow URL 
   expect(sampled.every((value) => typeof value === "boolean")).toBe(true);
   expect(sampled.some(Boolean)).toBe(true);
   expect(sampled.some((value) => !value)).toBe(true);
+  const sampleUrl = new URL(urls[3]);
+  const extraction = extractData("<html><body><h1>Sample product</h1></body></html>", sampleUrl);
+  expect(extraction.evidence._strategy_shadow.sampled).toBe(isStrategyShadowSample(sampleUrl.toString()));
 });
 
 test("records store-guided method comparisons as shadow metadata without changing extraction evidence", () => {
@@ -216,15 +219,22 @@ test("does not mistake an unsampled page or an unrecognized method for a strateg
 test("keeps profile-guidance RPC restricted to the extraction service role", async () => {
   const migration = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)),
     "../supabase/migrations/20261226014645_get_site_profile_extraction_guidance.sql"), "utf8");
+  const template = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)),
+    "../supabase/migration-templates/get_site_profile_extraction_guidance.sql"), "utf8");
   const indexSource = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)),
     "../supabase/functions/universal-product-extractor/index.ts"), "utf8");
+  expect(migration).toBe(template);
   expect(migration).toContain("SECURITY DEFINER");
   expect(migration).toContain("private.site_field_strategy_recommendations");
-  expect(migration).toContain("REVOKE ALL ON FUNCTION public.get_site_profile_extraction_guidance(text)");
+  expect(migration).toContain("p_include_guidance boolean");
+  expect(migration).toContain("WHEN COALESCE(p_include_guidance, false) THEN");
+  expect(migration).toContain("REVOKE ALL ON FUNCTION public.get_site_profile_extraction_guidance(text, boolean)");
   expect(migration).toContain("FROM PUBLIC, anon, authenticated");
-  expect(migration).toContain("GRANT EXECUTE ON FUNCTION public.get_site_profile_extraction_guidance(text)");
+  expect(migration).toContain("GRANT EXECUTE ON FUNCTION public.get_site_profile_extraction_guidance(text, boolean)");
   expect(migration).toContain("TO service_role");
   expect(indexSource).toContain('dbFetch("rpc/get_site_profile_extraction_guidance"');
+  expect(indexSource).toContain("p_include_guidance: includeStrategyGuidance");
+  expect(indexSource).toContain("isStrategyShadowSample(finalUrl.toString())");
   expect(indexSource).toContain("evidence._strategy_profile_guidance = profileGuidanceShadow");
 });
 
