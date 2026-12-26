@@ -24,7 +24,8 @@ with source_products as (
     pe.currency,
     pe.image_url
   from public.product_extractions pe
-  where pe.fetched_at >= now() - interval '24 hours'
+  where pe.status in ('complete', 'partial')
+    and pe.fetched_at >= now() - interval '24 hours'
     and jsonb_typeof(pe.evidence) = 'object'
     and pe.evidence ? '_strategy_trials'
     and pe.evidence->'_strategy_trials'->>'mode' = 'shadow'
