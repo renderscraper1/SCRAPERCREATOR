@@ -81,3 +81,22 @@ Deno.test("robots.txt redirects to a homepage fail closed", async () => {
     globalThis.fetch = originalFetch;
   }
 });
+Deno.test("robots.txt HTML and anti-bot challenge responses fail closed", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(
+    "<!doctype html><html><body>Verify you are human</body></html>",
+    { status: 200, headers: { "content-type": "text/html; charset=utf-8" } },
+  );
+  try {
+    let rejected = false;
+    try {
+      await robotsPolicyForUrl(new URL("https://html-challenge-test.example/products/1"), "UniversalProductExtractor");
+    } catch (error) {
+      rejected = error instanceof Error && error.message === "robots_unavailable";
+    }
+    assert(rejected, "HTML challenge pages must not be interpreted as empty robots policies");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
