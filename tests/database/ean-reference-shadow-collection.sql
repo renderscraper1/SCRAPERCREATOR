@@ -178,7 +178,7 @@ BEGIN
       v_repeat_domain,v_repeat_platform;
   END IF;
 
-  IF NOT v_repeat_platform = ANY(v_claimed_platforms) THEN
+  IF NOT (v_repeat_platform = ANY(v_claimed_platforms)) THEN
     RAISE EXCEPTION 'Expected the platform with an unseen-domain choice to be included in the round-robin batch';
   END IF;
 
