@@ -368,6 +368,7 @@ async function reserveOriginBudget(shard: ShardRow, body: Dict): Promise<Respons
     p_domain: domain,
     p_min_interval_ms: intervalMs,
     p_policy_metadata: policyMetadata,
+    p_shard_id: shard.shard_id,
   }) as Dict;
   if (!result || typeof result !== "object" || typeof result.granted !== "boolean") {
     return json({ error: "origin_budget_reservation_invalid_response" }, 502);
