@@ -13,10 +13,11 @@ PLATFORM_FAIR_CLAIMS_MIGRATION="$(find "$ROOT_DIR/supabase/migrations" -maxdepth
 ROUND_ROBIN_CLAIMS_MIGRATION="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_ean_reference_platform_round_robin_claims.sql' -print -quit)"
 DOMAIN_NOVELTY_MIGRATION="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_ean_reference_domain_novelty_claims.sql' -print -quit)"
 VARIANT_SCOPE_MIGRATION="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_ean_reference_variant_scope_benchmark.sql' -print -quit)"
+CONSENSUS_MIGRATION="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_ean_reference_consensus_benchmark.sql' -print -quit)"
 TEST_DATABASE="ean_reference_corpus_test"
 TEST_DATABASE_URL="${DATABASE_URL%/*}/${TEST_DATABASE}"
 
-if [[ ! -f "$BASELINE_SCHEMA" || ${#CORPUS_MIGRATIONS[@]} -ne 4 || -z "$SPLIT_MIGRATION" || -z "$COLLECTOR_MIGRATION" || -z "$PERFORMANCE_MIGRATION" || -z "$PLATFORM_FAIR_CLAIMS_MIGRATION" || -z "$ROUND_ROBIN_CLAIMS_MIGRATION" || -z "$DOMAIN_NOVELTY_MIGRATION" || -z "$VARIANT_SCOPE_MIGRATION" ]]; then
+if [[ ! -f "$BASELINE_SCHEMA" || ${#CORPUS_MIGRATIONS[@]} -ne 4 || -z "$SPLIT_MIGRATION" || -z "$COLLECTOR_MIGRATION" || -z "$PERFORMANCE_MIGRATION" || -z "$PLATFORM_FAIR_CLAIMS_MIGRATION" || -z "$ROUND_ROBIN_CLAIMS_MIGRATION" || -z "$DOMAIN_NOVELTY_MIGRATION" || -z "$VARIANT_SCOPE_MIGRATION" || -z "$CONSENSUS_MIGRATION" ]]; then
   echo "FAIL: GTIN fixture schema and both EAN reference migrations are required" >&2
   exit 1
 fi
@@ -70,5 +71,7 @@ psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$PLATFORM_FAIR_CLAIMS_MIGRAT
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROUND_ROBIN_CLAIMS_MIGRATION"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$DOMAIN_NOVELTY_MIGRATION"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$VARIANT_SCOPE_MIGRATION"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$CONSENSUS_MIGRATION"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/ean-reference-corpus.sql"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/ean-reference-shadow-collection.sql"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/ean-reference-consensus.sql"
