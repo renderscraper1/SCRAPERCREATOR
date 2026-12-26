@@ -293,14 +293,14 @@ SELECT
       THEN 'excluded_product_overlap_to_prevent_leakage'
     WHEN partition_name <> 'holdout'
       THEN 'training_only'
-    WHEN incomplete_preview_pages > 0
-      THEN 'incomplete_candidate_preview'
     WHEN scope = 'domain' AND attempts < 20
       THEN 'insufficient_reference_overlap'
     WHEN scope = 'platform' AND (attempts < 60 OR distinct_domains < 3)
       THEN 'insufficient_reference_overlap'
     WHEN scope = 'global' AND (attempts < 150 OR distinct_domains < 8)
       THEN 'insufficient_reference_overlap'
+    WHEN incomplete_preview_pages > 0
+      THEN 'incomplete_candidate_preview'
     WHEN pages_with_supported_candidate < 10
       THEN 'insufficient_candidate_coverage'
     WHEN false_candidate_values > 0 OR coalesce(candidate_page_precision,0) < 0.98
