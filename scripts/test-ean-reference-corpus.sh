@@ -8,10 +8,11 @@ BASELINE_SCHEMA="$ROOT_DIR/tests/database/gtin-identity-verification-schema.sql"
 mapfile -t CORPUS_MIGRATIONS < <(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_ean_reference_corpus*.sql' -print | sort)
 SPLIT_MIGRATION="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_ean_reference_ground_truth_splits.sql' -print -quit)"
 COLLECTOR_MIGRATION="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_ean_reference_shadow_collection.sql' -print -quit)"
+PERFORMANCE_MIGRATION="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_ean_reference_shadow_collection_performance.sql' -print -quit)"
 TEST_DATABASE="ean_reference_corpus_test"
 TEST_DATABASE_URL="${DATABASE_URL%/*}/${TEST_DATABASE}"
 
-if [[ ! -f "$BASELINE_SCHEMA" || ${#CORPUS_MIGRATIONS[@]} -ne 4 || -z "$SPLIT_MIGRATION" || -z "$COLLECTOR_MIGRATION" ]]; then
+if [[ ! -f "$BASELINE_SCHEMA" || ${#CORPUS_MIGRATIONS[@]} -ne 4 || -z "$SPLIT_MIGRATION" || -z "$COLLECTOR_MIGRATION" || -z "$PERFORMANCE_MIGRATION" ]]; then
   echo "FAIL: GTIN fixture schema and both EAN reference migrations are required" >&2
   exit 1
 fi
@@ -60,5 +61,6 @@ for migration in "${CORPUS_MIGRATIONS[@]}"; do
 done
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$SPLIT_MIGRATION"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$COLLECTOR_MIGRATION"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$PERFORMANCE_MIGRATION"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/ean-reference-corpus.sql"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/ean-reference-shadow-collection.sql"
