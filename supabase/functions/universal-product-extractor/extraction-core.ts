@@ -1813,6 +1813,102 @@ export function extractData(
  * known single-result shapes; never pick an arbitrary row from a multi-row
  * response.
  */
+/**
+ * Describes EAN/GTIN candidates that are repeated across independent parser
+ * strategy families while keeping the legacy selected value untouched.
+ *
+ * A strong cross-family candidate is only marked for independent reference
+ * validation. This helper never returns candidate values and never promotes
+ * or writes an EAN.
+ */
+export function buildEanCandidateConsensusShadow(evidence: Dict): Dict {
+  const trialsContainer = evidence?._strategy_trials && typeof evidence._strategy_trials === "object"
+    ? evidence._strategy_trials as Dict
+    : {};
+  const trials = Array.isArray(trialsContainer.trials) ? trialsContainer.trials as Dict[] : [];
+  const grouped = new Map<string, {
+    methods: Set<string>;
+    families: Set<string>;
+    selected: boolean;
+    corroborated: boolean;
+  }>();
+
+  for (const trial of trials) {
+    if (cleanText(trial?.field).toLowerCase() !== "ean") continue;
+    const strategyId = cleanText(trial?.strategy_id).slice(0, 120);
+    const family = cleanText(trial?.strategy_kind).slice(0, 60);
+    const candidates = Array.isArray(trial?.candidate_values) ? trial.candidate_values as Dict[] : [];
+    for (const candidate of candidates) {
+      if (candidate?.valid !== true) continue;
+      const normalized = cleanText(candidate?.value).replace(/\s+/g, "").toUpperCase();
+      if (!normalized) continue;
+      let item = grouped.get(normalized);
+      if (!item) {
+        item = { methods: new Set<string>(), families: new Set<string>(), selected: false, corroborated: false };
+        grouped.set(normalized, item);
+      }
+      if (strategyId) item.methods.add(strategyId);
+      if (family) item.families.add(family);
+      item.selected ||= candidate?.selected === true || trial?.selected === true;
+      item.corroborated ||= candidate?.corroborated === true;
+    }
+  }
+
+  const candidates = [...grouped.values()].map((item) => ({
+    methodCount: item.methods.size,
+    familyCount: item.families.size,
+    families: [...item.families].sort(),
+    selected: item.selected,
+    corroborated: item.corroborated,
+  })).sort((a, b) =>
+    b.familyCount - a.familyCount ||
+    b.methodCount - a.methodCount ||
+    Number(b.selected) - Number(a.selected)
+  );
+
+  const dominant = candidates[0] || null;
+  const highSupport = candidates.filter((item) => item.methodCount >= 3 && item.familyCount >= 3);
+  const multiFamily = candidates.filter((item) => item.familyCount >= 2);
+  const singleFamilyAlternatives = candidates.filter((item) => item.familyCount === 1);
+  const hasMultipleMultiFamilyCandidates = multiFamily.length > 1;
+
+  let classification = "no_valid_candidates";
+  if (candidates.length > 0) {
+    if (hasMultipleMultiFamilyCandidates || highSupport.length > 1) {
+      classification = "multiple_multi_family_candidates";
+    } else if (highSupport.length === 1 && singleFamilyAlternatives.length > 0) {
+      classification = "multi_family_consensus_with_single_family_alternatives";
+    } else if (highSupport.length === 1) {
+      classification = "single_multi_family_candidate";
+    } else if (multiFamily.length > 0) {
+      classification = "limited_multi_family_support";
+    } else {
+      classification = "single_family_only";
+    }
+  }
+
+  return {
+    version: 1,
+    mode: "shadow",
+    classification,
+    valid_candidate_count: candidates.length,
+    high_support_candidate_count: highSupport.length,
+    multi_family_candidate_count: multiFamily.length,
+    single_family_alternative_count: singleFamilyAlternatives.length,
+    dominant_candidate_method_count: dominant?.methodCount || 0,
+    dominant_candidate_family_count: dominant?.familyCount || 0,
+    dominant_candidate_families: dominant?.families || [],
+    dominant_candidate_selected_by_legacy_extractor: dominant?.selected || false,
+    dominant_candidate_corroborated_by_trial_methods: dominant?.corroborated || false,
+    dominant_candidate_requires_independent_reference_validation: highSupport.length === 1 && !dominant?.selected,
+    has_multiple_multi_family_candidates: hasMultipleMultiFamilyCandidates,
+    selection_changed: false,
+    precedence_changed: false,
+    promotion_allowed: false,
+    raw_candidate_values_in_summary: false,
+  };
+}
+
 export function normalizeSiteProfileGuidancePayload(payload: unknown): Dict | null {
   let candidate: unknown = payload;
   for (let depth = 0; depth < 4; depth++) {
