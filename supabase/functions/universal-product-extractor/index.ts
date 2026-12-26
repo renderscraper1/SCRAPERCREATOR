@@ -1,4 +1,4 @@
-import { robotsAllowed as sharedRobotsAllowed } from "../_shared/robots-policy.ts";
+import { robotsPolicyForUrl } from "../_shared/robots-policy.ts";
 import { emptyResponseErrorCode, isEmptyResponseErrorCode, readLimitedResponseBody } from "../_shared/fetch-diagnostics.ts";
 import { buildEvidenceAwareEnrichmentContext, estimateGeminiInputTokenReservation, missingProductFields } from "../_shared/enrichment-planning.ts";
 import { shouldWriteExtractionRun, type ExtractionRunOrigin } from "../_shared/extraction-run-policy.ts";
@@ -67,10 +67,80 @@ function publishableKey(): string {
     parseKeyBag(env("SUPABASE_PUBLISHABLE_KEYS"), "default");
 }
 
-async function fetchHtml(start: URL): Promise<{ html: string; finalUrl: URL; status: number; contentType: string }> {
+type OriginBudgetIdentity = {
+  shard_id?: string;
+  coordinator_project_ref?: string;
+  coordinator_token?: string | null;
+} | null;
+
+async function reserveOriginRequestSlot(
+  url: URL,
+  policy: Awaited<ReturnType<typeof robotsPolicyForUrl>>,
+  identity: OriginBudgetIdentity,
+): Promise<void> {
+  const domain = url.hostname.toLowerCase().replace(/\\.$/, "").replace(/^www\\./, "");
+  const crawlDelayMs = policy.crawlDelaySeconds === null
+    ? 0
+    : Math.ceil(policy.crawlDelaySeconds * 1_000);
+  const requestRateMs = policy.requestRate
+    ? Math.ceil(policy.requestRate.seconds * 1_000 / policy.requestRate.requests)
+    : 0;
+  const minIntervalMs = Math.max(1_000, crawlDelayMs, requestRateMs);
+  const policyMetadata = {
+    crawl_delay_seconds: policy.crawlDelaySeconds,
+    request_rate: policy.requestRate,
+    visit_time: policy.visitTimes,
+    content_signals: policy.contentSignals,
+    pacing_interval_ms: minIntervalMs,
+  };
+
+  let result: Dict;
+  if (identity?.shard_id && identity.coordinator_project_ref && identity.coordinator_token) {
+    const endpoint = "https://" + identity.coordinator_project_ref +
+      ".supabase.co/functions/v1/scraper-cluster-coordinator/v1/origin-budget/reserve";
+    const response = await fetchCoordinatorWithRetry(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-shard-id": identity.shard_id,
+        "x-shard-token": identity.coordinator_token,
+      },
+      body: JSON.stringify({
+        domain,
+        min_interval_ms: minIntervalMs,
+        policy_metadata: policyMetadata,
+      }),
+    }, 10_000, 1);
+    if (!response.ok) throw new Error("origin_request_budget_http_" + response.status);
+    result = await response.json() as Dict;
+  } else if (isCoordinatorProject()) {
+    const response = await dbFetch("rpc/reserve_scraper_cluster_origin_request", {
+      method: "POST",
+      body: JSON.stringify({
+        p_domain: domain,
+        p_min_interval_ms: minIntervalMs,
+        p_policy_metadata: policyMetadata,
+      }),
+    });
+    if (!response.ok) throw new Error("origin_request_budget_rpc_" + response.status);
+    result = await response.json() as Dict;
+  } else {
+    throw new Error("origin_request_budget_identity_unavailable");
+  }
+
+  if (result.granted !== true) {
+    const waitSeconds = Math.max(
+      1,
+      Math.min(86_400, Math.ceil(Number(result.retry_after_ms || 1_000) / 1_000)),
+    );
+    throw new Error("origin_rate_limited_retry_after_" + waitSeconds);
+  }
+}
+
+async function fetchHtml(start: URL, budgetIdentity: OriginBudgetIdentity = null): Promise<{ html: string; finalUrl: URL; status: number; contentType: string }> {
   let current = start;
   for (let hop = 0; hop <= 4; hop++) {
-    if (!(await sharedRobotsAllowed(current, ROBOTS_USER_AGENT))) throw new Error("robots_disallow");
+    const robotsPolicy = await robotsPolicyForUrl(current, ROBOTS_USER_AGENT);\n    if (!robotsPolicy.allowed) throw new Error("robots_disallow");\n    await reserveOriginRequestSlot(current, robotsPolicy, budgetIdentity);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 12_000);
     let response: Response;
@@ -875,10 +945,10 @@ async function persistUrlFallback(inputUrl: string, errorCode: string): Promise<
   return await saveExtraction(record, run, "url_fallback");
 }
 
-async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcerpt = false, catalogContext: Dict | null = null): Promise<Dict> {
+async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcerpt = false, catalogContext: Dict | null = null, budgetIdentity: OriginBudgetIdentity = null): Promise<Dict> {
   const started = Date.now();
   const startUrl = validateUrl(inputUrl);
-  const fetched = await fetchHtml(startUrl);
+  const fetched = await fetchHtml(startUrl, budgetIdentity);
   const finalUrl = fetched.finalUrl;
   const host = finalUrl.hostname.toLowerCase().replace(/^www\./, "");
   const profileGuidanceSampled = isStrategyShadowSample(finalUrl.toString());
@@ -1711,7 +1781,7 @@ async function processQueue(
         workerResultDomain(String(job.url)),
       );
       const catalogContext = distributedCatalogContext || localCatalogContext;
-      data = await extractOne(String(job.url), false, true, catalogContext);
+      data = await extractOne(String(job.url), false, true, catalogContext, outboxConfig);
       if (data.persisted !== true) throw new Error("product_extraction_not_persisted");
     } catch (error) {
       extractionError = error;
@@ -1800,6 +1870,79 @@ async function processQueue(
     const code = extractionError instanceof Error
       ? extractionError.message.slice(0, 120)
       : "unknown_error";
+    const rateLimit = /^origin_rate_limited_retry_after_(\\d+)$/.exec(code);
+    if (rateLimit) {
+      const retrySeconds = Math.max(1, Math.min(86_400, Number(rateLimit[1])));
+      const nextAttemptAt = new Date(Date.now() + retrySeconds * 1_000).toISOString();
+      const currentAttempts = Math.max(0, Number(job.attempts || 1));
+      const localPatch = await dbFetch(
+        "product_extraction_queue?id=eq." + encodeURIComponent(String(job.id)),
+        {
+          method: "PATCH",
+          body: JSON.stringify({
+            status: "pending",
+            attempts: Math.max(0, currentAttempts - 1),
+            locked_at: null,
+            last_error: "origin_rate_limit_deferred",
+            next_attempt_at: nextAttemptAt,
+            updated_at: new Date().toISOString(),
+          }),
+        },
+      );
+      if (!localPatch.ok) {
+        results.push({
+          id: job.id,
+          status: "defer_pending_recovery",
+          url: job.url,
+          error: "origin_rate_limit_local_defer_failed_" + localPatch.status,
+        });
+        continue;
+      }
+
+      if (outboxConfig?.shard_id && outboxConfig.coordinator_project_ref && outboxConfig.coordinator_token) {
+        const endpoint = "https://" + outboxConfig.coordinator_project_ref +
+          ".supabase.co/functions/v1/scraper-cluster-coordinator/v1/product/defer";
+        try {
+          const response = await fetchCoordinatorWithRetry(endpoint, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-shard-id": outboxConfig.shard_id,
+              "x-shard-token": outboxConfig.coordinator_token,
+            },
+            body: JSON.stringify({
+              task_id: job.id,
+              url: job.url,
+              retry_after_seconds: retrySeconds,
+            }),
+          }, 10_000, 1);
+          if (!response.ok) {
+            throw new Error("coordinator_task_defer_http_" + response.status);
+          }
+        } catch (error) {
+          // The central processing lease is recovered by the dispatcher if this
+          // authenticated deferral cannot be confirmed. The local row is safe.
+          results.push({
+            id: job.id,
+            status: "deferred_local_central_recovery_pending",
+            url: job.url,
+            retry_after_seconds: retrySeconds,
+            error: error instanceof Error ? error.message.slice(0, 120) : "coordinator_task_defer_failed",
+          });
+          continue;
+        }
+      }
+
+      results.push({
+        id: job.id,
+        status: "deferred",
+        url: job.url,
+        retry_after_seconds: retrySeconds,
+        attempt_consumed: false,
+      });
+      continue;
+    }
+
     try { await persistUrlFallback(String(job.url), code); } catch { /* keep retry state as the source of truth */ }
     let failedDomain = "";
     try { failedDomain = new URL(String(job.url)).hostname.toLowerCase().replace(/^www\./, ""); }
