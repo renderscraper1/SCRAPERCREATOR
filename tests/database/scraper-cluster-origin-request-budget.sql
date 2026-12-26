@@ -25,18 +25,18 @@ BEGIN
   END IF;
 
   first_result := public.reserve_scraper_cluster_origin_request(
-    'www.fixture-shop.example', 5000,
+    'www.origin-budget-fixture.example', 5000,
     '{"crawl_delay_seconds":5,"request_rate":{"requests":1,"seconds":5},"content_signals":["ai-train=no"]}'::jsonb
   );
   IF first_result->>'granted' IS DISTINCT FROM 'true' THEN
     RAISE EXCEPTION 'first origin request slot should be granted: %', first_result;
   END IF;
-  IF first_result->>'domain' IS DISTINCT FROM 'fixture-shop.example' THEN
+  IF first_result->>'domain' IS DISTINCT FROM 'origin-budget-fixture.example' THEN
     RAISE EXCEPTION 'origin domain normalization failed: %', first_result;
   END IF;
 
   second_result := public.reserve_scraper_cluster_origin_request(
-    'fixture-shop.example', 5000,
+    'origin-budget-fixture.example', 5000,
     '{"crawl_delay_seconds":5}'::jsonb
   );
   IF second_result->>'granted' IS DISTINCT FROM 'false'
@@ -52,7 +52,7 @@ BEGIN
   END IF;
 
   stricter_result := public.reserve_scraper_cluster_origin_request(
-    'fixture-shop.example', 10000, '{"crawl_delay_seconds":10}'::jsonb
+    'origin-budget-fixture.example', 10000, '{"crawl_delay_seconds":10}'::jsonb
   );
   IF stricter_result->>'granted' IS DISTINCT FROM 'false'
      OR (stricter_result->>'min_interval_ms')::integer <> 10000 THEN
@@ -66,20 +66,20 @@ BEGIN
     'test','healthy',1,'test',1,repeat('d',64)
   );
   INSERT INTO public.scraper_cluster_domain_routes(domain,shard_id)
-  VALUES ('fixture-shop.example','worker_budget');
+  VALUES ('origin-budget-fixture.example','worker_budget');
 
   INSERT INTO public.product_extraction_queue(
     id,url,status,attempts,max_attempts,next_attempt_at,locked_at,created_at,updated_at
   ) VALUES (
     'f6fbd3f9-4e94-47c6-81a2-8d9f5192c2b7',
-    'https://fixture-shop.example/products/42','processing',2,5,now(),
-    now(),'test',now()
+    'https://origin-budget-fixture.example/products/42','processing',2,5,now(),
+    now(),now(),now()
   );
 
   deferred_result := public.defer_scraper_cluster_product_task(
     'f6fbd3f9-4e94-47c6-81a2-8d9f5192c2b7',
-    'fixture-shop.example',
-    'https://fixture-shop.example/products/42',
+    'origin-budget-fixture.example',
+    'https://origin-budget-fixture.example/products/42',
     'worker_budget',
     45
   );
@@ -99,8 +99,8 @@ BEGIN
   BEGIN
     PERFORM public.defer_scraper_cluster_product_task(
       'f6fbd3f9-4e94-47c6-81a2-8d9f5192c2b7',
-      'fixture-shop.example',
-      'https://fixture-shop.example/products/42',
+      'origin-budget-fixture.example',
+      'https://origin-budget-fixture.example/products/42',
       'worker_other',
       45
     );
