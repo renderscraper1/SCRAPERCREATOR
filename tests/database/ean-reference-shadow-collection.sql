@@ -45,6 +45,10 @@ DECLARE
   v_claim_platforms integer;
   v_eligible_platforms integer;
   v_claimed_domains text[];
+  v_claimed_platforms text[];
+  v_repeat_domain text;
+  v_repeat_platform text;
+  v_repeat_capture_id uuid;
   v_last_attempt_at timestamptz;
   v_job record;
   v_wrong_lease_rejected boolean := false;
@@ -115,8 +119,48 @@ BEGIN
         AND recent_success.captured_at > clock_timestamp() - interval '5 minutes'
     );
 
-  SELECT count(*),count(DISTINCT reference_domain),count(DISTINCT reference_platform),array_agg(reference_domain)
-  INTO v_claim_count,v_claim_domains,v_claim_platforms,v_claimed_domains
+  -- Simulate an older attempt in a domain while leaving another domain on
+  -- the same platform untouched. The claim must prefer the untouched domain.
+  SELECT repeat_capture.reference_domain,repeat_capture.reference_platform,repeat_capture.id
+  INTO v_repeat_domain,v_repeat_platform,v_repeat_capture_id
+  FROM private.ean_shadow_reference_captures repeat_capture
+  WHERE repeat_capture.status='pending'
+    AND repeat_capture.next_attempt_at <= clock_timestamp()
+    AND repeat_capture.attempts=0
+    AND NOT EXISTS (
+      SELECT 1 FROM private.ean_shadow_reference_captures prior
+      WHERE prior.reference_domain=repeat_capture.reference_domain
+        AND prior.last_attempt_at IS NOT NULL
+    )
+    AND EXISTS (
+      SELECT 1 FROM private.ean_shadow_reference_captures fresh
+      WHERE fresh.reference_platform=repeat_capture.reference_platform
+        AND fresh.reference_domain<>repeat_capture.reference_domain
+        AND fresh.status='pending'
+        AND fresh.next_attempt_at <= clock_timestamp()
+        AND fresh.attempts=0
+        AND NOT EXISTS (
+          SELECT 1 FROM private.ean_shadow_reference_captures fresh_prior
+          WHERE fresh_prior.reference_domain=fresh.reference_domain
+            AND fresh_prior.last_attempt_at IS NOT NULL
+        )
+    )
+  ORDER BY repeat_capture.reference_platform,repeat_capture.reference_domain,repeat_capture.id
+  LIMIT 1;
+
+  IF v_repeat_capture_id IS NULL THEN
+    RAISE EXCEPTION 'Expected two never-attempted domains on at least one eligible platform';
+  END IF;
+
+  UPDATE private.ean_shadow_reference_captures
+  SET attempts=1,
+      last_attempt_at=clock_timestamp()-interval '10 minutes',
+      updated_at=clock_timestamp()
+  WHERE id=v_repeat_capture_id;
+
+  SELECT count(*),count(DISTINCT reference_domain),count(DISTINCT reference_platform),
+         array_agg(reference_domain),array_agg(reference_platform)
+  INTO v_claim_count,v_claim_domains,v_claim_platforms,v_claimed_domains,v_claimed_platforms
   FROM public.claim_ean_reference_shadow_jobs(5,120);
 
   IF v_claim_count <> 5 OR v_claim_domains <> 5 THEN
@@ -127,6 +171,15 @@ BEGIN
   IF v_claim_platforms <> least(5,v_eligible_platforms) THEN
     RAISE EXCEPTION 'A batch must take one job from each eligible platform before a second round; claimed=% eligible=%',
       v_claim_platforms,v_eligible_platforms;
+  END IF;
+
+  IF v_repeat_domain = ANY(v_claimed_domains) THEN
+    RAISE EXCEPTION 'Claim repeated domain % while an unseen domain on platform % was available',
+      v_repeat_domain,v_repeat_platform;
+  END IF;
+
+  IF NOT v_repeat_platform = ANY(v_claimed_platforms) THEN
+    RAISE EXCEPTION 'Expected the platform with an unseen-domain choice to be included in the round-robin batch';
   END IF;
 
   SELECT *
