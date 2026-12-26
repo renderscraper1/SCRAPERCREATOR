@@ -418,10 +418,30 @@ jobs:
           cp supabase/migration-templates/get_site_profile_extraction_guidance.sql "$migration_file"
           cmp -s "$migration_file" supabase/migration-templates/get_site_profile_extraction_guidance.sql
           echo "Generated per-store profile guidance migration: $migration_file"
+      
+      - name: Generate strategy outcome diagnostics migration through the Supabase CLI
+        shell: bash
+        run: |
+          migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_strategy_outcome_diagnostics.sql' -print -quit)"
+          if [[ -z "$migration_file" ]]; then
+            supabase migration new strategy_outcome_diagnostics
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_strategy_outcome_diagnostics.sql' -print -quit)"
+          fi
+          if [[ -z "$migration_file" ]]; then
+            echo "Supabase CLI did not create the strategy outcome diagnostics migration" >&2
+            exit 1
+          fi
+          cp supabase/migration-templates/strategy_outcome_diagnostics.sql "$migration_file"
+          cmp -s "$migration_file" supabase/migration-templates/strategy_outcome_diagnostics.sql
+          echo "Generated strategy outcome diagnostics migration: $migration_file"
       - name: Install PostgreSQL client
         run: |
           sudo apt-get update
           sudo apt-get install --yes postgresql-client
+      - name: Test strategy outcome diagnostics on isolated PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
+        run: bash scripts/test-strategy-outcome-diagnostics.sh
       - name: Test per-store profile guidance RPC on isolated PostgreSQL
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
