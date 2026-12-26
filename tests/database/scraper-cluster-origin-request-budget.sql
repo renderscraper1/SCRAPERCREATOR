@@ -1,3 +1,16 @@
+DO $cleanup$
+BEGIN
+  DELETE FROM public.scraper_cluster_origin_request_budgets
+  WHERE domain IN ('origin-budget-fixture.example','another-shop.example');
+  DELETE FROM public.product_extraction_queue
+  WHERE id='f6fbd3f9-4e94-47c6-81a2-8d9f5192c2b7';
+  DELETE FROM public.scraper_cluster_domain_routes
+  WHERE domain='origin-budget-fixture.example';
+  DELETE FROM public.scraper_cluster_shards
+  WHERE shard_id='worker_budget';
+END;
+$cleanup$;
+
 DO $test$
 DECLARE
   first_result jsonb;
