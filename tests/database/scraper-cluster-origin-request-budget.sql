@@ -1,11 +1,11 @@
 DO $cleanup$
 BEGIN
   DELETE FROM public.scraper_cluster_origin_request_budgets
-  WHERE domain IN ('origin-budget-fixture.example','another-shop.example');
+  WHERE domain IN ('origin-budget-fixture.example','another-shop.example','origin-budget-owner.example');
   DELETE FROM public.product_extraction_queue
   WHERE id='f6fbd3f9-4e94-47c6-81a2-8d9f5192c2b7';
   DELETE FROM public.scraper_cluster_domain_routes
-  WHERE domain='origin-budget-fixture.example';
+  WHERE domain IN ('origin-budget-fixture.example','origin-budget-owner.example');
   DELETE FROM public.scraper_cluster_shards
   WHERE shard_id='worker_budget';
 END;
@@ -18,6 +18,9 @@ DECLARE
   other_domain_result jsonb;
   stricter_result jsonb;
   deferred_result jsonb;
+  owner_result jsonb;
+  owner_rejected boolean := false;
+  wrong_owner_rejected boolean := false;
   next_attempt timestamptz;
   attempt_count_value integer;
   queue_status text;
@@ -25,11 +28,11 @@ DECLARE
 BEGIN
   IF has_table_privilege('anon','public.scraper_cluster_origin_request_budgets','SELECT')
      OR has_table_privilege('authenticated','public.scraper_cluster_origin_request_budgets','SELECT')
-     OR has_function_privilege('anon','public.reserve_scraper_cluster_origin_request(text,integer,jsonb)','EXECUTE')
-     OR has_function_privilege('authenticated','public.reserve_scraper_cluster_origin_request(text,integer,jsonb)','EXECUTE') THEN
+     OR has_function_privilege('anon','public.reserve_scraper_cluster_origin_request(text,integer,jsonb,text)','EXECUTE')
+     OR has_function_privilege('authenticated','public.reserve_scraper_cluster_origin_request(text,integer,jsonb,text)','EXECUTE') THEN
     RAISE EXCEPTION 'public roles must not access origin budget state or reservation RPC';
   END IF;
-  IF NOT has_function_privilege('service_role','public.reserve_scraper_cluster_origin_request(text,integer,jsonb)','EXECUTE')
+  IF NOT has_function_privilege('service_role','public.reserve_scraper_cluster_origin_request(text,integer,jsonb,text)','EXECUTE')
      OR NOT has_function_privilege('service_role','public.defer_scraper_cluster_product_task(uuid,text,text,text,integer)','EXECUTE') THEN
     RAISE EXCEPTION 'service_role is missing origin budget RPC privileges';
   END IF;
@@ -79,7 +82,38 @@ BEGIN
     'test','healthy',1,'test',1,repeat('d',64)
   );
   INSERT INTO public.scraper_cluster_domain_routes(domain,shard_id)
-  VALUES ('origin-budget-fixture.example','worker_budget');
+  VALUES
+    ('origin-budget-fixture.example','worker_budget'),
+    ('origin-budget-owner.example','worker_budget');
+
+  owner_result := public.reserve_scraper_cluster_origin_request(
+    'origin-budget-owner.example', 1000, '{}'::jsonb, 'worker_budget'
+  );
+  IF owner_result->>'granted' IS DISTINCT FROM 'true' THEN
+    RAISE EXCEPTION 'active domain owner failed to reserve its own origin budget: %', owner_result;
+  END IF;
+
+  BEGIN
+    PERFORM public.reserve_scraper_cluster_origin_request(
+      'origin-budget-owner.example', 1000, '{}'::jsonb, NULL
+    );
+  EXCEPTION WHEN raise_exception THEN
+    owner_rejected := true;
+  END;
+  IF NOT owner_rejected THEN
+    RAISE EXCEPTION 'coordinator-local reservation must fail closed for an actively routed domain';
+  END IF;
+
+  BEGIN
+    PERFORM public.reserve_scraper_cluster_origin_request(
+      'origin-budget-owner.example', 1000, '{}'::jsonb, 'worker_other'
+    );
+  EXCEPTION WHEN raise_exception THEN
+    wrong_owner_rejected := true;
+  END;
+  IF NOT wrong_owner_rejected THEN
+    RAISE EXCEPTION 'a non-owner shard must not reserve a routed domain';
+  END IF;
 
   INSERT INTO public.product_extraction_queue(
     id,url,status,attempts,max_attempts,next_attempt_at,locked_at,created_at,updated_at
