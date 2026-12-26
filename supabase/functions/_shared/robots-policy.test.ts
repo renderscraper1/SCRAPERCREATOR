@@ -1,0 +1,83 @@
+import { parseRobotsPolicyText, isRobotsPathAllowed, robotsPolicyForUrl } from "./robots-policy.ts";
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+Deno.test("parses crawl pacing, visit-time and content-signal directives", () => {
+  const parsed = parseRobotsPolicyText(`
+User-agent: *
+Disallow: /private
+Crawl-delay: 2
+Request-rate: 3/60
+Visit-time: 0100-0500
+Content-Signal: search=yes, ai-train=no
+`, "UniversalProductExtractor");
+
+  assert(parsed.crawlDelaySeconds === 2, "Crawl-delay was not parsed");
+  assert(parsed.requestRate?.requests === 3, "Request-rate request count was not parsed");
+  assert(parsed.requestRate?.seconds === 60, "Request-rate window was not parsed");
+  assert(parsed.visitTimes[0] === "0100-0500", "Visit-time was not retained");
+  assert(parsed.contentSignals.includes("ai-train=no"), "ai-train=no was not retained");
+  assert(parsed.contentSignals.includes("search=yes"), "search=yes was not retained");
+  assert(!isRobotsPathAllowed("/private/item", parsed.rules), "Disallowed path was allowed");
+  assert(isRobotsPathAllowed("/products/1", parsed.rules), "Unmatched public path was denied");
+});
+
+Deno.test("the most specific matching user-agent group is selected", () => {
+  const parsed = parseRobotsPolicyText(`
+User-agent: *
+Disallow: /all
+Crawl-delay: 1
+
+User-agent: UniversalProductExtractor
+Allow: /all
+Crawl-delay: 5
+Request-rate: 1/30
+`, "UniversalProductExtractor");
+
+  assert(isRobotsPathAllowed("/all", parsed.rules), "Specific agent Allow did not override wildcard Disallow");
+  assert(parsed.crawlDelaySeconds === 5, "Specific agent pacing did not override wildcard pacing");
+  assert(parsed.requestRate?.requests === 1 && parsed.requestRate.seconds === 30,
+    "Specific agent Request-rate was not selected");
+});
+
+Deno.test("longest path rule wins and Allow wins equal-specificity ties", () => {
+  const parsed = parseRobotsPolicyText(`
+User-agent: *
+Disallow: /catalog
+Allow: /catalog/public
+Disallow: /catalog/public
+`, "UniversalProductExtractor");
+  assert(!isRobotsPathAllowed("/catalog/private", parsed.rules), "Longer Disallow did not win");
+  assert(isRobotsPathAllowed("/catalog/public", parsed.rules), "Allow did not win an equal-specificity tie");
+});
+
+Deno.test("malformed Request-rate values are ignored rather than trusted", () => {
+  const parsed = parseRobotsPolicyText(`
+User-agent: *
+Request-rate: 0/60
+Request-rate: 4/0
+Request-rate: many
+`, "UniversalProductExtractor");
+  assert(parsed.requestRate === null, "Malformed Request-rate must not create a pacing value");
+});
+
+Deno.test("robots.txt redirects to a homepage fail closed", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(null, {
+    status: 302,
+    headers: { location: "/" },
+  });
+  try {
+    let rejected = false;
+    try {
+      await robotsPolicyForUrl(new URL("https://redirect-test.example/products/1"), "UniversalProductExtractor");
+    } catch (error) {
+      rejected = error instanceof Error && error.message === "robots_unavailable";
+    }
+    assert(rejected, "A redirect from robots.txt to the homepage must not be treated as an empty allow policy");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
