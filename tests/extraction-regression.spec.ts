@@ -1007,12 +1007,12 @@ test("maps aborted body streams to fetch_timeout and preserves non-timeout body 
 test("rejects a product EAN field with multiple distinct GTINs even when the script parser selected the first",()=>{
   const first="7891150082687";
   const reference="7891150055209";
-  const html=\`<!doctype html><html><body>
+  const html=`<!doctype html><html><body>
     <h1>Dove Acondicionador Nutricion Micelar 200 ml</h1>
-    <section class="product-description">\${"Additional product detail. ".repeat(70)}</section>
-    <dl><dt>SKU</dt><dd>8034382</dd><dt>EAN</dt><dd>\${first}, \${reference}</dd></dl>
-    <script>window.product={name:"Dove Acondicionador Nutricion Micelar 200 ml",ean:"\${first}"};</script>
-  </body></html>\`;
+    <section class="product-description">${"Additional product detail. ".repeat(70)}</section>
+    <dl><dt>SKU</dt><dd>8034382</dd><dt>EAN</dt><dd>${first}, ${reference}</dd></dl>
+    <script>window.product={name:"Dove Acondicionador Nutricion Micelar 200 ml",ean:"${first}"};</script>
+  </body></html>`;
   const result=extractData(html,new URL("https://fixture.example/product/dove-acondicionador-micelar-200ml"));
   expect(result.fields.ean).toBe("");
   expect(result.evidence.ean).toBeUndefined();
@@ -1034,11 +1034,11 @@ test("rejects a product EAN field with multiple distinct GTINs even when the scr
 
 test("deduplicates a repeated code in one labelled EAN field instead of treating it as ambiguous",()=>{
   const value="7891150082687";
-  const html=\`<!doctype html><html><body>
+  const html=`<!doctype html><html><body>
     <h1>Dove Acondicionador Nutricion Micelar 200 ml</h1>
-    <section>\${"Additional product detail. ".repeat(70)}</section>
-    <p>EAN: \${value}, \${value}</p>
-  </body></html>\`;
+    <section>${"Additional product detail. ".repeat(70)}</section>
+    <p>EAN: ${value}, ${value}</p>
+  </body></html>`;
   const result=extractData(html,new URL("https://fixture.example/product/dove-acondicionador-micelar-200ml"));
   expect(result.fields.ean).toBe(value);
   expect(result.evidence._quality?.rejected_candidates||[]).not.toEqual(expect.arrayContaining([
@@ -1050,15 +1050,15 @@ test("selects the EAN belonging to the explicitly selected colour variant and re
   const black="7798135512385";
   const blue="7798135512408";
   const red="7798135512392";
-  const html=\`<!doctype html><html><body>
+  const html=`<!doctype html><html><body>
     <h1>MOONKI MO-L2077BT-V2</h1>
     <variant-option-value>Black</variant-option-value>
     <section class="product-specifications">
-      <p><strong>EAN Black:</strong> \${black}</p>
-      <p><strong>EAN Blue:</strong> \${blue}</p>
-      <p><strong>EAN Red:</strong> \${red}</p>
+      <p><strong>EAN Black:</strong> ${black}</p>
+      <p><strong>EAN Blue:</strong> ${blue}</p>
+      <p><strong>EAN Red:</strong> ${red}</p>
     </section>
-  </body></html>\`;
+  </body></html>`;
   const result=extractData(html,new URL("https://fixture.example/products/portable-bluetooth-speaker-mo-l2077bt-v2"));
   expect(result.fields.ean).toBe(black);
   expect(result.evidence.ean).toMatchObject({method:"visible_variant_labelled_gtin"});
@@ -1076,14 +1076,14 @@ test("keeps variant-labelled EANs unresolved when the page does not identify its
   const black="7798135512385";
   const blue="7798135512408";
   const red="7798135512392";
-  const html=\`<!doctype html><html><body>
+  const html=`<!doctype html><html><body>
     <h1>MOONKI MO-L2077BT-V2</h1>
     <section class="product-specifications">
-      <p><strong>EAN Black:</strong> \${black}</p>
-      <p><strong>EAN Blue:</strong> \${blue}</p>
-      <p><strong>EAN Red:</strong> \${red}</p>
+      <p><strong>EAN Black:</strong> ${black}</p>
+      <p><strong>EAN Blue:</strong> ${blue}</p>
+      <p><strong>EAN Red:</strong> ${red}</p>
     </section>
-  </body></html>\`;
+  </body></html>`;
   const result=extractData(html,new URL("https://fixture.example/products/portable-bluetooth-speaker-mo-l2077bt-v2"));
   expect(result.fields.ean).toBe("");
   expect(result.evidence.ean).toBeUndefined();
