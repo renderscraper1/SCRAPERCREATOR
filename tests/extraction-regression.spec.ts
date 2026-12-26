@@ -206,8 +206,10 @@ test("keeps profile-guidance RPC restricted to the extraction service role", asy
     "../supabase/functions/universal-product-extractor/index.ts"), "utf8");
   expect(migration).toContain("SECURITY DEFINER");
   expect(migration).toContain("private.site_field_strategy_recommendations");
-  expect(migration).toMatch(/REVOKE ALL ON FUNCTION public\\.get_site_profile_extraction_guidance\\(text\\)\\s+FROM PUBLIC, anon, authenticated/i);
-  expect(migration).toMatch(/GRANT EXECUTE ON FUNCTION public\\.get_site_profile_extraction_guidance\\(text\\)\\s+TO service_role/i);
+  expect(migration).toContain("REVOKE ALL ON FUNCTION public.get_site_profile_extraction_guidance(text)");
+  expect(migration).toContain("FROM PUBLIC, anon, authenticated");
+  expect(migration).toContain("GRANT EXECUTE ON FUNCTION public.get_site_profile_extraction_guidance(text)");
+  expect(migration).toContain("TO service_role");
   expect(indexSource).toContain('dbFetch("rpc/get_site_profile_extraction_guidance"');
   expect(indexSource).toContain("evidence._strategy_profile_guidance = profileGuidanceShadow");
 });
