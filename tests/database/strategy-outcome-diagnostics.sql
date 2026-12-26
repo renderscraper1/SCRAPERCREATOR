@@ -14,7 +14,8 @@ insert into public.product_extractions (
       jsonb_build_object('field','ean','strategy_id','ean:invalid_only','strategy_kind','visible_dom','attempted',true,'candidate_found',true,'selected',false,'candidate_count',1,'valid_candidate_count',0,'candidate_values',jsonb_build_array(jsonb_build_object('valid',false,'selected',false,'reason','invalid'))),
       jsonb_build_object('field','category','strategy_id','category:valid_not_selected','strategy_kind','structured_product_data','attempted',true,'candidate_found',true,'selected',false,'candidate_count',1,'valid_candidate_count',1,'candidate_values',jsonb_build_array(jsonb_build_object('valid',true,'selected',false,'value','Cleaning'))),
       jsonb_build_object('field','price','strategy_id','price:selected_but_missing','strategy_kind','structured_product_data','attempted',true,'candidate_found',true,'selected',true,'candidate_count',1,'valid_candidate_count',1,'candidate_values',jsonb_build_array(jsonb_build_object('valid',true,'selected',true,'value',10))),
-      jsonb_build_object('field','image_url','strategy_id','image:incomplete_preview','strategy_kind','metadata','attempted',true,'candidate_found',true,'selected',false,'candidate_count',2,'valid_candidate_count',1,'candidate_values',jsonb_build_array(jsonb_build_object('valid',true,'selected',false)))
+      jsonb_build_object('field','image_url','strategy_id','image:incomplete_preview','strategy_kind','metadata','attempted',true,'candidate_found',true,'selected',false,'candidate_count',2,'valid_candidate_count',1,'candidate_values',jsonb_build_array(jsonb_build_object('valid',true,'selected',false))),
+      jsonb_build_object('field','currency','strategy_id','currency:not_present','strategy_kind','metadata','attempted',true,'candidate_found',false,'selected',false,'candidate_count',0,'valid_candidate_count',0,'candidate_values','[]'::jsonb)
     ))
   ),
   null, 'Fixture name', null, 'Cleaning', null, null, null, null
@@ -120,8 +121,10 @@ begin
   where domain = 'diagnostic-store.test'
     and field = 'currency'
     and strategy_id = 'currency:not_present';
-  if found then
-    raise exception 'currency fixture unexpectedly generated a strategy row';
+  if not found
+    or r.final_field_missing_trials <> 0
+    or r.final_field_not_applicable_trials <> 1 then
+    raise exception 'currency without price must be not-applicable: %', row_to_json(r);
   end if;
 end
 $$;
