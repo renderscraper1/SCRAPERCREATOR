@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
-import { deriveUrlFallbackData, extractData, isSingleLevelCatalogCategoryContext, isUsableProductBrand, isUsableProductCategory, parsePriceValue, splitCategory, validGtin, validIsbn, validateUrl } from "../supabase/functions/universal-product-extractor/extraction-core.ts";
+import { buildProfileStrategyGuidanceShadow, deriveUrlFallbackData, extractData, isSingleLevelCatalogCategoryContext, isUsableProductBrand, isUsableProductCategory, parsePriceValue, splitCategory, validGtin, validIsbn, validateUrl } from "../supabase/functions/universal-product-extractor/extraction-core.ts";
 import { isRobotsPathAllowed, parseRobotsText } from "../supabase/functions/_shared/robots-policy.ts";
 import { getBrandFacetKeys, isProductDetailUrl } from "../supabase/functions/_shared/catalog-classification.ts";
 import { normalizeFunctionPath } from "../supabase/functions/_shared/cluster-routing.ts";
@@ -80,6 +80,124 @@ test("rejects promotional, seasonal and navigation labels as product categories"
   expect(isUsableProductCategory("Almacén")).toBe(true);
   expect(isUsableProductCategory("Cuidado personal")).toBe(true);
   expect(isUsableProductCategory("Decoración navideña")).toBe(false);
+});
+
+test("records store-guided method comparisons as shadow metadata without changing extraction evidence", () => {
+  const evidence = {
+    ean: { method: "script_variable", confidence: 0.90 },
+    brand: { method: "json_ld_or_embedded_product", confidence: 0.98 },
+    _strategy_shadow: { version: 1, mode: "shadow", sampled: true, selection_changed: false },
+    _strategy_trials: {
+      version: 1,
+      mode: "shadow",
+      selection_changed: false,
+      trials: [
+        {
+          field: "ean",
+          strategy_id: "ean:product_url_gtin",
+          attempted: true,
+          candidate_found: true,
+          candidate_count: 1,
+          valid_candidate_count: 1,
+          selected: false,
+          candidate_values: [
+            { value: "7791234567890", valid: true, selected: false, corroborated: true },
+          ],
+        },
+      ],
+    },
+  };
+  const original = structuredClone(evidence);
+  const guidance = buildProfileStrategyGuidanceShadow({
+    ean: {
+      preferred_method: "product_url_gtin",
+      observations: 41,
+      non_ai_observations: 34,
+      avg_non_ai_confidence: 0.91,
+      verified_ean_observations: 41,
+    },
+    brand: {
+      preferred_method: "json_ld_or_embedded_product",
+      observations: 30,
+      non_ai_observations: 28,
+      avg_non_ai_confidence: 0.98,
+    },
+  }, evidence);
+
+  expect(evidence).toEqual(original);
+  expect(guidance).toMatchObject({
+    version: 1,
+    mode: "shadow",
+    sampled: true,
+    selection_changed: false,
+    precedence_changed: false,
+    promotion_allowed: false,
+    field_count: 2,
+  });
+  expect(guidance.fields.ean).toMatchObject({
+    historical_method: "product_url_gtin",
+    historical_support: "repeated_non_ai_observation",
+    current_method: "script_variable",
+    current_matches_historical_method: false,
+    trial_status: "evaluated",
+    candidate_found: true,
+    valid_candidate_count: 1,
+    corroborated_candidate_count: 1,
+    selected_by_legacy_extractor: false,
+    evidence_scope: "checksum_validity_only_not_product_identity",
+    promotion_allowed: false,
+  });
+  expect(guidance.fields.brand).toMatchObject({
+    historical_method: "json_ld_or_embedded_product",
+    current_matches_historical_method: true,
+    trial_status: "evaluated",
+    evidence_scope: "historical_confidence_not_independent_accuracy",
+    promotion_allowed: false,
+  });
+  expect(JSON.stringify(guidance)).not.toContain("7791234567890");
+});
+
+test("does not mistake an unsampled page or an unrecognized method for a strategy result", () => {
+  const guidance = buildProfileStrategyGuidanceShadow({
+    ean: {
+      preferred_method: "script_variable",
+      observations: 10,
+      non_ai_observations: 9,
+      avg_non_ai_confidence: 0.90,
+      verified_ean_observations: 9,
+    },
+    unknown: {
+      preferred_method: "drop_table",
+      observations: 100,
+      non_ai_observations: 100,
+      avg_non_ai_confidence: 1,
+    },
+  }, {
+    _strategy_shadow: { sampled: false, selection_changed: false },
+  });
+
+  expect(guidance.field_count).toBe(1);
+  expect(guidance.fields.ean).toMatchObject({
+    historical_method: "script_variable",
+    historical_support: "limited_non_ai_observation",
+    trial_status: "not_sampled",
+    promotion_allowed: false,
+  });
+  expect(guidance.fields.unknown).toBeUndefined();
+  expect(guidance.selection_changed).toBe(false);
+});
+
+test("keeps profile-guidance RPC restricted to the extraction service role", async () => {
+  const migration = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)),
+    "../supabase/migrations/20261226014645_get_site_profile_extraction_guidance.sql"), "utf8");
+  const indexSource = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)),
+    "../supabase/functions/universal-product-extractor/index.ts"), "utf8");
+  expect(migration).toContain("SECURITY DEFINER");
+  expect(migration).toContain("private.site_field_strategy_recommendations");
+  expect(migration).toContain("REVOKE ALL ON FUNCTION public.get_site_profile_extraction_guidance(text) FROM PUBLIC, anon, authenticated");
+  expect(migration).toContain("GRANT EXECUTE ON FUNCTION public.get_site_profile_extraction_guidance(text) TO service_role");
+  expect(indexSource).toContain('dbFetch("rpc/get_site_profile_extraction_guidance"');
+  expect(indexSource).toContain("evidence._strategy_profile_guidance = profileGuidanceShadow");
 });
 
 test("treats a verified one-level catalogue category as having no required subcategory", () => {
