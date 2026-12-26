@@ -1362,8 +1362,9 @@ export function extractData(
   };
   const trialMethods: Record<string,string[]> = {
     ean: ["json_ld_or_embedded_product","json_ld_isbn","product_meta_identifier","microdata_gtin",
-      "book_isbn_metadata","script_variable","script_or_attribute_isbn","visible_labelled_isbn",
-      "visible_labelled_barcode","visible_product_gtin_near_heading","product_url_gtin"],
+      "book_isbn_metadata","script_variable","script_or_attribute_isbn","html_attribute_identifier",
+      "visible_labelled_isbn","visible_labelled_barcode","visible_labelled_sku_gtin",
+      "visible_product_gtin_near_heading","product_url_gtin"],
     name: ["json_ld_or_embedded_product","microdata_name","open_graph_title","visible_h1"],
     brand: ["json_ld_or_embedded_product","json_ld_publisher","product_meta_or_microdata",
       "microdata_publisher","visible_labelled_brand","visible_labelled_publisher"],
@@ -1436,7 +1437,7 @@ export function extractData(
     if(/url/i.test(method))return"url_pattern";
     if(/magento/i.test(method))return"platform_markup";
     if(/visible/i.test(method))return"visible_dom";
-    if(/meta|microdata|itemprop/i.test(method))return"metadata";
+    if(/meta|microdata|itemprop|attribute/i.test(method))return"metadata";
     return"structured_product_data";
   };
 
@@ -1513,6 +1514,27 @@ export function extractData(
   const shadowScriptIdentifier=findScopedScriptIdentifier(scriptChunks,shadowNameHint);
   addTrialCandidate("ean",shadowScriptIdentifier?.isIsbn?"script_or_attribute_isbn":"script_variable",
     shadowScriptIdentifier?.value);
+
+  // The legacy winner inspects identifier attributes only when no EAN was
+  // selected from script data. Shadow mode evaluates those attributes
+  // independently so a shadow method is not invisible when it loses precedence.
+  const shadowIdentifierAttributes=[...html.matchAll(
+    /<[^>]+\b(?:isbn(?:10|13)?|gtin(?:8|12|13|14)?|ean(?:8|12|13|14)?|barcode|bar_code)\b[^>]*>/gi
+  )].map(match=>match[0]).join(" ");
+  const shadowAttributeIdentifierMatch=/\b(isbn(?:10|13)?|gtin(?:8|12|13|14)?|ean(?:8|12|13|14)?|barcode|bar_code)\s*["']?\s*[:=]\s*["']?([0-9Xx][0-9Xx\s-]{8,16}[0-9Xx]|\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/i.exec(shadowIdentifierAttributes);
+  if(shadowAttributeIdentifierMatch){
+    if(/^isbn/i.test(shadowAttributeIdentifierMatch[1])){
+      addTrialCandidate("ean","script_or_attribute_isbn",shadowAttributeIdentifierMatch[2]);
+    }else{
+      addTrialCandidate("ean","html_attribute_identifier",shadowAttributeIdentifierMatch[2]);
+    }
+  }
+
+  // Independently record the product-scoped visible SKU/GTIN strategy used by
+  // the selected extraction chain; validGtin filtering remains in trialValidity.
+  const shadowVisibleSkuOrBarcode=/(?:^|\s)(?:EAN(?:[-\s]?(?:8|12|13|14))?|GTIN(?:[-\s]?(?:8|12|13|14))?|SKU|c[oó]digo(?:\s+de\s+barras?)?)\s*[:#]\s*(\d{8}|\d{12}|\d{13}|\d{14})(?!\d)/i.exec(productRegionText);
+  addTrialCandidate("ean","visible_labelled_sku_gtin",shadowVisibleSkuOrBarcode?.[1]);
+
   const shadowVisibleIsbn=/\bISBN(?:[-\s]?(?:10|13))?\s*[:#]?\s*([0-9Xx][0-9Xx\s-]{8,16}[0-9Xx])/i.exec(productMetadataText||productRegionText);
   addTrialCandidate("ean","visible_labelled_isbn",shadowVisibleIsbn?.[1]);
   const shadowVisibleBarcode=/(?:EAN(?:[-\s]?(?:8|12|13|14))?|GTIN(?:[-\s]?(?:8|12|13|14))?|c[oó]digo\s+de\s+barras|barcode)\D{0,45}(\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/i.exec(productRegionText);

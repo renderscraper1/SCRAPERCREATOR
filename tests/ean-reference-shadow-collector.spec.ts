@@ -43,4 +43,12 @@ test("the regular extractor remains 25-percent sampled unless the isolated bench
   expect(source).toContain("options.forceStrategyShadow === true || strategyShadowHash % 4 === 3");
   expect(source).toContain('options.forceStrategyShadow === true ? 1 : 0.25');
   expect(source).toContain('"deterministic_25_percent"');
+  expect(source).toContain('"html_attribute_identifier"');
+  expect(source).toContain('"visible_labelled_sku_gtin"');
+  expect(source).toContain('addTrialCandidate("ean","html_attribute_identifier"');
+  expect(source).toContain('addTrialCandidate("ean","visible_labelled_sku_gtin"');
+  expect(source).toContain('const shadowIdentifierAttributes=[...html.matchAll(');
+  expect(source).toContain('const shadowAttributeIdentifierMatch=/\\b(isbn');
+  expect(source).not.toContain('const shadowAttributeIdentifierMatch=/\\\\b(isbn');
+  expect(source).toContain('const shadowVisibleSkuOrBarcode=/(?:^|\\s)');
 });
