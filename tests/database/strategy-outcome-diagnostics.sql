@@ -110,7 +110,7 @@ begin
     and field = 'subcategory'
     and strategy_id = 'subcategory:no_candidate';
   if not found
-    or r.final_field_missing_trials <> 1
+    or r.final_field_missing_trials <> 2
     or r.final_field_not_applicable_trials <> 1
     or r.products_with_field_not_applicable <> 1 then
     raise exception 'subcategory not-applicable exclusion failed: %', row_to_json(r);
