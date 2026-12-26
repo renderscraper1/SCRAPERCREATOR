@@ -938,6 +938,14 @@ export function detectPlatform(html: string, headers: Headers, profilePlatform?:
   return "A medida / Otro";
 }
 
+export function isStrategyShadowSample(url: string): boolean {
+  const hash = [...String(url || "")].reduce(
+    (value, character) => (Math.imul(value ^ character.charCodeAt(0), 16777619) >>> 0),
+    2166136261,
+  );
+  return hash % 4 === 3;
+}
+
 export function extractData(
   html: string,
   baseUrl: URL,
@@ -1481,11 +1489,8 @@ export function extractData(
   }
   // Hash-based 25% sample keeps the cross-domain strategy lab representative
   // while bounding CPU overhead on the production extractor.
-  const strategyShadowHash = [...baseUrl.toString()].reduce(
-    (hash, character) => (Math.imul(hash ^ character.charCodeAt(0), 16777619) >>> 0),
-    2166136261,
-  );
-  const strategyShadowSampled = options.forceStrategyShadow === true || strategyShadowHash % 4 === 3;
+  const strategyShadowSampled = options.forceStrategyShadow === true ||
+    isStrategyShadowSample(baseUrl.toString());
   evidence._strategy_shadow = {
     version: 1,
     mode: "shadow",
