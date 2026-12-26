@@ -145,7 +145,11 @@ BEGIN
             AND fresh_prior.last_attempt_at IS NOT NULL
         )
     )
-  ORDER BY repeat_capture.reference_platform,repeat_capture.reference_domain,repeat_capture.id
+  ORDER BY
+    md5('ean-shadow-platform-round-robin-v1|' || repeat_capture.reference_platform),
+    repeat_capture.reference_platform,
+    repeat_capture.reference_domain,
+    repeat_capture.id
   LIMIT 1;
 
   IF v_repeat_capture_id IS NULL THEN
