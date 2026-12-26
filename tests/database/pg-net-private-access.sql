@@ -37,5 +37,27 @@ BEGIN
      OR NOT has_function_privilege('postgres', 'net.http_post(text,jsonb,jsonb,jsonb,integer)', 'EXECUTE') THEN
     RAISE EXCEPTION 'postgres must retain the existing pg_cron worker access';
   END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_class relation, aclexplode(relation.relacl) privilege
+    WHERE relation.oid = 'net.http_request_queue'::regclass
+      AND privilege.grantee = 'postgres'::regrole
+      AND privilege.privilege_type = 'INSERT'
+  ) OR NOT EXISTS (
+    SELECT 1
+    FROM pg_class relation, aclexplode(relation.relacl) privilege
+    WHERE relation.oid = 'net._http_response'::regclass
+      AND privilege.grantee = 'postgres'::regrole
+      AND privilege.privilege_type = 'SELECT'
+  ) OR NOT EXISTS (
+    SELECT 1
+    FROM pg_class relation, aclexplode(relation.relacl) privilege
+    WHERE relation.oid = 'net.http_request_queue_id_seq'::regclass
+      AND privilege.grantee = 'postgres'::regrole
+      AND privilege.privilege_type = 'USAGE'
+  ) THEN
+    RAISE EXCEPTION 'postgres cron-worker privileges must be explicit, not inherited from PUBLIC';
+  END IF;
 END;
 $pg_net_private_access$;
