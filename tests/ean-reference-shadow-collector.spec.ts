@@ -51,4 +51,11 @@ test("the regular extractor remains 25-percent sampled unless the isolated bench
   expect(source).toContain('const shadowAttributeIdentifierMatch=/\\b(isbn');
   expect(source).not.toContain('const shadowAttributeIdentifierMatch=/\\\\b(isbn');
   expect(source).toContain('const shadowVisibleSkuOrBarcode=/(?:^|\\s)');
+  expect(source).toContain('"visible_labelled_gtin_field"');
+  expect(source).toContain('"visible_variant_labelled_gtin"');
+  expect(source).toContain('function findProductLabelledGtinCandidates(text: string)');
+  expect(source).toContain('function findSelectedProductVariantLabel(html: string)');
+  expect(source).toContain('addTrialCandidate("ean","visible_labelled_gtin_field"');
+  expect(source).toContain('addTrialCandidate("ean","visible_variant_labelled_gtin"');
+  expect(source).toContain('variant_label:cleanText(variantLabel).slice(0,48)');
 });
