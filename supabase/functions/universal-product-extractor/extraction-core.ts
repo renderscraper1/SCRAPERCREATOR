@@ -950,11 +950,11 @@ export function extractData(
   };
   const evidence: Dict = {};
   const qualityRejections: Array<{field:string;value:string;method:string;reason:string}> = [];
-  const rejectQuality = (field:string, value:unknown, reason:string) => {
+  const rejectQuality = (field:string, value:unknown, reason:string, methodOverride?:string) => {
     const cleanValue = cleanText(value);
     if (!cleanValue) return;
     qualityRejections.push({field,value:cleanValue.slice(0,120),
-      method:String(evidence[field]?.method||"unknown"),reason});
+      method:methodOverride||String(evidence[field]?.method||"unknown"),reason});
   };
   for (const product of products) {
     const mapped = fromProductObject(product);
@@ -1149,8 +1149,8 @@ export function extractData(
       rejectQuality(
         "ean",
         labelledGtinCandidates.variant_values.length + " variant-labelled GTINs without one unique active option match",
-        "visible_variant_labelled_gtin",
         reason,
+        "visible_variant_labelled_gtin",
       );
       fields.ean = "";
       delete evidence.ean;
@@ -1162,8 +1162,8 @@ export function extractData(
     rejectQuality(
       "ean",
       labelledGtinCandidates.generic_values.length + " distinct GTINs in a product-labelled identifier field",
-      "visible_labelled_gtin_field",
       "ambiguous_multiple_gtins_in_labelled_identifier_field",
+      "visible_labelled_gtin_field",
     );
     fields.ean = "";
     delete evidence.ean;
