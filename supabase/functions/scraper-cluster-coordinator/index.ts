@@ -394,6 +394,10 @@ async function deferProductTask(shard: ShardRow, body: Dict): Promise<Response> 
   try { domain = normalizeDomain(parsed.hostname); } catch {
     return json({ error: "product_task_defer_domain_invalid" }, 400);
   }
+  const config = await getConfig();
+  if (!isClusterDomainEnabled(config, domain)) {
+    return json({ error: "distributed_mode_disabled_for_domain", domain }, 409);
+  }
 
   const routes = await readRows<{ shard_id: string; status: string }>(
     "scraper_cluster_domain_routes?domain=eq." + encodeURIComponent(domain) +
