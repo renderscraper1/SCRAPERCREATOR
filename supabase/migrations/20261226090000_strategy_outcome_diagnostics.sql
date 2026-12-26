@@ -148,7 +148,9 @@ select
   c.strategy_id,
   c.strategy_kind,
   24::integer as window_hours,
-  count(distinct c.extraction_id)::bigint as sampled_products,
+  -- The extractor builds trials from a per-page Map keyed by field|method,
+  -- so each extraction contributes at most one row to each strategy group.
+  count(*)::bigint as sampled_products,
   count(*)::bigint as strategy_trials,
   count(*) filter (where c.attempted)::bigint as attempted_trials,
   count(*) filter (where not c.attempted)::bigint as not_attempted_trials,
