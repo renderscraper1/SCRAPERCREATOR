@@ -10,11 +10,11 @@ SECURITY DEFINER
 SET search_path = ''
 AS $function$
   WITH normalized AS (
-    SELECT pg_catalog.regexp_replace(
-      pg_catalog.lower(pg_catalog.btrim(COALESCE(p_domain, ''))),
-      '^www\\.',
-      ''
-    ) AS domain
+    SELECT CASE
+      WHEN pg_catalog.left(pg_catalog.lower(pg_catalog.btrim(COALESCE(p_domain, ''))), 4) = 'www.'
+        THEN pg_catalog.substr(pg_catalog.lower(pg_catalog.btrim(COALESCE(p_domain, ''))), 5)
+      ELSE pg_catalog.lower(pg_catalog.btrim(COALESCE(p_domain, '')))
+    END AS domain
   )
   SELECT CASE
     WHEN normalized.domain = '' THEN NULL
