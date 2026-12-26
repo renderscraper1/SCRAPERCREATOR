@@ -1519,9 +1519,9 @@ export function extractData(
   // selected from script data. Shadow mode evaluates those attributes
   // independently so a shadow method is not invisible when it loses precedence.
   const shadowIdentifierAttributes=[...html.matchAll(
-    /<[^>]+\\b(?:isbn(?:10|13)?|gtin(?:8|12|13|14)?|ean(?:8|12|13|14)?|barcode|bar_code)\\b[^>]*>/gi
+    /<[^>]+\b(?:isbn(?:10|13)?|gtin(?:8|12|13|14)?|ean(?:8|12|13|14)?|barcode|bar_code)\b[^>]*>/gi
   )].map(match=>match[0]).join(" ");
-  const shadowAttributeIdentifierMatch=/\\b(isbn(?:10|13)?|gtin(?:8|12|13|14)?|ean(?:8|12|13|14)?|barcode|bar_code)\\s*[\\"']?\\s*[:=]\\s*[\\"']?([0-9Xx][0-9Xx\\s-]{8,16}[0-9Xx]|\\d{14}|\\d{13}|\\d{12}|\\d{8})(?!\\d)/i.exec(shadowIdentifierAttributes);
+  const shadowAttributeIdentifierMatch=/\b(isbn(?:10|13)?|gtin(?:8|12|13|14)?|ean(?:8|12|13|14)?|barcode|bar_code)\s*["']?\s*[:=]\s*["']?([0-9Xx][0-9Xx\s-]{8,16}[0-9Xx]|\d{14}|\d{13}|\d{12}|\d{8})(?!\d)/i.exec(shadowIdentifierAttributes);
   if(shadowAttributeIdentifierMatch){
     if(/^isbn/i.test(shadowAttributeIdentifierMatch[1])){
       addTrialCandidate("ean","script_or_attribute_isbn",shadowAttributeIdentifierMatch[2]);
@@ -1532,7 +1532,7 @@ export function extractData(
 
   // Independently record the product-scoped visible SKU/GTIN strategy used by
   // the selected extraction chain; validGtin filtering remains in trialValidity.
-  const shadowVisibleSkuOrBarcode=/(?:^|\\s)(?:EAN(?:[-\\s]?(?:8|12|13|14))?|GTIN(?:[-\\s]?(?:8|12|13|14))?|SKU|c[oó]digo(?:\\s+de\\s+barras?)?)\\s*[:#]\\s*(\\d{8}|\\d{12}|\\d{13}|\\d{14})(?!\\d)/i.exec(productRegionText);
+  const shadowVisibleSkuOrBarcode=/(?:^|\s)(?:EAN(?:[-\s]?(?:8|12|13|14))?|GTIN(?:[-\s]?(?:8|12|13|14))?|SKU|c[oó]digo(?:\s+de\s+barras?)?)\s*[:#]\s*(\d{8}|\d{12}|\d{13}|\d{14})(?!\d)/i.exec(productRegionText);
   addTrialCandidate("ean","visible_labelled_sku_gtin",shadowVisibleSkuOrBarcode?.[1]);
 
   const shadowVisibleIsbn=/\bISBN(?:[-\s]?(?:10|13))?\s*[:#]?\s*([0-9Xx][0-9Xx\s-]{8,16}[0-9Xx])/i.exec(productMetadataText||productRegionText);
