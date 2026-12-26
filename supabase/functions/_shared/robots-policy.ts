@@ -3,10 +3,36 @@ export type RobotsRule = {
   allow: boolean;
 };
 
+export type RobotsRequestRate = {
+  requests: number;
+  seconds: number;
+};
+
+export type RobotsPolicyDecision = {
+  allowed: boolean;
+  crawlDelaySeconds: number | null;
+  requestRate: RobotsRequestRate | null;
+  visitTimes: string[];
+  contentSignals: string[];
+};
+
 type RobotsPolicy = {
   rules: RobotsRule[];
   denyAll: boolean;
   temporaryFailure: boolean;
+  crawlDelaySeconds: number | null;
+  requestRate: RobotsRequestRate | null;
+  visitTimes: string[];
+  contentSignals: string[];
+};
+
+type RobotsGroup = {
+  agents: string[];
+  rules: RobotsRule[];
+  crawlDelays: number[];
+  requestRates: RobotsRequestRate[];
+  visitTimes: string[];
+  contentSignals: string[];
 };
 
 type CachedPolicy = {
@@ -21,6 +47,18 @@ const MAX_ROBOTS_BYTES = 512 * 1024;
 const MAX_CACHE_ENTRIES = 2_000;
 const robotsCache = new Map<string, CachedPolicy>();
 const robotsInFlight = new Map<string, Promise<RobotsPolicy>>();
+
+function emptyPolicy(temporaryFailure = false, denyAll = false): RobotsPolicy {
+  return {
+    rules: [],
+    denyAll,
+    temporaryFailure,
+    crawlDelaySeconds: null,
+    requestRate: null,
+    visitTimes: [],
+    contentSignals: [],
+  };
+}
 
 function escapeRegex(value: string): string {
   return [...value].map((character) =>
@@ -45,17 +83,38 @@ function robotsPatternMatches(path: string, pattern: string): boolean {
   }
 }
 
-/** Parses robots.txt and selects the most specific matching user-agent groups. */
-export function parseRobotsText(raw: string, userAgent: string): RobotsRule[] {
-  const groups: Array<{ agents: string[]; rules: RobotsRule[] }> = [];
+function parseRequestRate(value: string): RobotsRequestRate | null {
+  const match = /^(\d+)\s*\/\s*(\d+(?:\.\d+)?)$/.exec(value.trim());
+  if (!match) return null;
+  const requests = Number(match[1]);
+  const seconds = Number(match[2]);
+  if (!Number.isFinite(requests) || !Number.isFinite(seconds) ||
+      requests < 1 || requests > 100_000 || seconds <= 0 || seconds > 86_400) {
+    return null;
+  }
+  return { requests, seconds };
+}
+
+function selectRobotsGroups(raw: string, userAgent: string): RobotsGroup[] {
+  const groups: RobotsGroup[] = [];
   let agents: string[] = [];
   let rules: RobotsRule[] = [];
+  let crawlDelays: number[] = [];
+  let requestRates: RobotsRequestRate[] = [];
+  let visitTimes: string[] = [];
+  let contentSignals: string[] = [];
   let hasDirectives = false;
 
   const flush = () => {
-    if (agents.length) groups.push({ agents, rules });
+    if (agents.length) {
+      groups.push({ agents, rules, crawlDelays, requestRates, visitTimes, contentSignals });
+    }
     agents = [];
     rules = [];
+    crawlDelays = [];
+    requestRates = [];
+    visitTimes = [];
+    contentSignals = [];
     hasDirectives = false;
   };
 
@@ -66,20 +125,38 @@ export function parseRobotsText(raw: string, userAgent: string): RobotsRule[] {
       if (agents.length && !hasDirectives) flush();
       continue;
     }
+
     const separator = line.indexOf(":");
     if (separator < 0) continue;
-
     const directive = line.slice(0, separator).trim().toLowerCase();
     const value = line.slice(separator + 1).trim();
+
     if (directive === "user-agent") {
       if (hasDirectives) flush();
       if (value) agents.push(value.toLowerCase());
       continue;
     }
 
-    if ((directive === "allow" || directive === "disallow") && agents.length) {
-      hasDirectives = true;
-      if (value) rules.push({ path: value, allow: directive === "allow" });
+    if (!agents.length) continue;
+    hasDirectives = true;
+
+    if ((directive === "allow" || directive === "disallow") && value) {
+      rules.push({ path: value, allow: directive === "allow" });
+    } else if (directive === "crawl-delay") {
+      const seconds = Number(value);
+      if (Number.isFinite(seconds) && seconds >= 0 && seconds <= 86_400) {
+        crawlDelays.push(seconds);
+      }
+    } else if (directive === "request-rate") {
+      const rate = parseRequestRate(value);
+      if (rate) requestRates.push(rate);
+    } else if (directive === "visit-time" && value) {
+      visitTimes.push(value);
+    } else if (directive === "content-signal" && value) {
+      for (const signal of value.split(/[,;]/)) {
+        const normalized = signal.trim().toLowerCase();
+        if (normalized) contentSignals.push(normalized);
+      }
     }
   }
   flush();
@@ -88,19 +165,52 @@ export function parseRobotsText(raw: string, userAgent: string): RobotsRule[] {
   const specificMatches = groups.flatMap((group) =>
     group.agents
       .filter((agent) => agent !== "*" && token.includes(agent))
-      .map((agent) => ({ specificity: agent.length, rules: group.rules }))
+      .map((agent) => ({ specificity: agent.length, group }))
   );
 
   if (specificMatches.length) {
     const bestAgentSpecificity = Math.max(...specificMatches.map((match) => match.specificity));
     return specificMatches
       .filter((match) => match.specificity === bestAgentSpecificity)
-      .flatMap((match) => match.rules);
+      .map((match) => match.group);
   }
 
-  return groups
-    .filter((group) => group.agents.includes("*"))
-    .flatMap((group) => group.rules);
+  return groups.filter((group) => group.agents.includes("*"));
+}
+
+/**
+ * Parses path and request-pacing directives for the most specific matching
+ * user-agent groups. Request-rate is converted to a conservative minimum
+ * inter-request interval by the caller; Visit-time and Content-Signal are
+ * returned as metadata rather than silently discarded.
+ */
+export function parseRobotsPolicyText(
+  raw: string,
+  userAgent: string,
+): Omit<RobotsPolicy, "denyAll" | "temporaryFailure"> {
+  const groups = selectRobotsGroups(raw, userAgent);
+  const rules = groups.flatMap((group) => group.rules);
+  const delays = groups.flatMap((group) => group.crawlDelays);
+  const rates = groups.flatMap((group) => group.requestRates);
+  const visitTimes = [...new Set(groups.flatMap((group) => group.visitTimes))];
+  const contentSignals = [...new Set(groups.flatMap((group) => group.contentSignals))];
+
+  const requestRate = rates.sort((left, right) =>
+    (right.seconds / right.requests) - (left.seconds / left.requests)
+  )[0] ?? null;
+
+  return {
+    rules,
+    crawlDelaySeconds: delays.length ? Math.max(...delays) : null,
+    requestRate,
+    visitTimes,
+    contentSignals,
+  };
+}
+
+/** Backwards-compatible path-only parser. */
+export function parseRobotsText(raw: string, userAgent: string): RobotsRule[] {
+  return parseRobotsPolicyText(raw, userAgent).rules;
 }
 
 /** Longest matching path wins; Allow wins when two rules have equal specificity. */
@@ -158,56 +268,56 @@ async function fetchRobotsPolicy(origin: string, userAgent: string): Promise<Rob
       });
     } catch {
       clearTimeout(timer);
-      return { rules: [], denyAll: false, temporaryFailure: true };
+      return emptyPolicy(true);
     }
 
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       clearTimeout(timer);
       const location = response.headers.get("location");
-      if (!location || hop === 5) {
-        return { rules: [], denyAll: false, temporaryFailure: true };
-      }
+      if (!location || hop === 5) return emptyPolicy(true);
       try {
         const next = new URL(location, current);
-        if (!["http:", "https:"].includes(next.protocol) || next.origin !== origin ||
-            next.username || next.password) {
-          return { rules: [], denyAll: false, temporaryFailure: true };
+        if (!["http:", "https:"].includes(next.protocol) ||
+            next.origin !== origin || next.pathname !== "/robots.txt" ||
+            next.search || next.hash || next.username || next.password) {
+          return emptyPolicy(true);
         }
         current = next;
         continue;
       } catch {
-        return { rules: [], denyAll: false, temporaryFailure: true };
+        return emptyPolicy(true);
       }
     }
 
     if (response.status === 401 || response.status === 403) {
       clearTimeout(timer);
-      return { rules: [], denyAll: true, temporaryFailure: false };
+      return emptyPolicy(false, true);
     }
     if (response.status === 429 || response.status === 408 || response.status >= 500) {
       clearTimeout(timer);
-      return { rules: [], denyAll: false, temporaryFailure: true };
+      return emptyPolicy(true);
     }
     if (response.status >= 400 && response.status < 500) {
       clearTimeout(timer);
-      return { rules: [], denyAll: false, temporaryFailure: false };
+      return emptyPolicy(false);
     }
     if (!response.ok) {
       clearTimeout(timer);
-      return { rules: [], denyAll: false, temporaryFailure: true };
+      return emptyPolicy(true);
     }
 
     try {
       const raw = await readRobotsBody(response);
       clearTimeout(timer);
-      if (raw === null) return { rules: [], denyAll: false, temporaryFailure: true };
-      return { rules: parseRobotsText(raw, userAgent), denyAll: false, temporaryFailure: false };
+      if (raw === null) return emptyPolicy(true);
+      const parsed = parseRobotsPolicyText(raw, userAgent);
+      return { ...parsed, denyAll: false, temporaryFailure: false };
     } catch {
       clearTimeout(timer);
-      return { rules: [], denyAll: false, temporaryFailure: true };
+      return emptyPolicy(true);
     }
   }
-  return { rules: [], denyAll: false, temporaryFailure: true };
+  return emptyPolicy(true);
 }
 
 async function getRobotsPolicy(origin: string, userAgent: string): Promise<RobotsPolicy> {
@@ -237,12 +347,27 @@ async function getRobotsPolicy(origin: string, userAgent: string): Promise<Robot
 }
 
 /**
- * False means an explicit denial. Temporary robots fetch failures throw
- * "robots_unavailable", allowing the queue to retry without fetching the page.
+ * Returns path eligibility plus the directives needed by the shared request
+ * budget. Invalid robots redirects and transient errors throw so queue work is
+ * retried without fetching the product page.
  */
-export async function robotsAllowed(url: URL, userAgent: string): Promise<boolean> {
+export async function robotsPolicyForUrl(
+  url: URL,
+  userAgent: string,
+): Promise<RobotsPolicyDecision> {
   const policy = await getRobotsPolicy(url.origin, userAgent);
   if (policy.temporaryFailure) throw new Error("robots_unavailable");
-  if (policy.denyAll) return false;
-  return isRobotsPathAllowed(url.pathname + url.search, policy.rules);
+  return {
+    allowed: !policy.denyAll && isRobotsPathAllowed(url.pathname + url.search, policy.rules),
+    crawlDelaySeconds: policy.crawlDelaySeconds,
+    requestRate: policy.requestRate,
+    visitTimes: [...policy.visitTimes],
+    contentSignals: [...policy.contentSignals],
+  };
+}
+
+/** False means an explicit path denial; temporary failures throw. */
+export async function robotsAllowed(url: URL, userAgent: string): Promise<boolean> {
+  const result = await robotsPolicyForUrl(url, userAgent);
+  return result.allowed;
 }
