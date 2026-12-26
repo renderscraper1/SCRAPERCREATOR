@@ -40,7 +40,9 @@ test("the regular extractor remains 25-percent sampled unless the isolated bench
     "utf8",
   );
   expect(source).toContain("options: { forceStrategyShadow?: boolean } = {}");
-  expect(source).toContain("options.forceStrategyShadow === true || strategyShadowHash % 4 === 3");
+  expect(source).toContain("export function isStrategyShadowSample(url: string): boolean");
+  expect(source).toContain("isStrategyShadowSample(baseUrl.toString())");
+  expect(source).toContain("options.forceStrategyShadow === true ||");
   expect(source).toContain('options.forceStrategyShadow === true ? 1 : 0.25');
   expect(source).toContain('"deterministic_25_percent"');
   expect(source).toContain('"html_attribute_identifier"');
