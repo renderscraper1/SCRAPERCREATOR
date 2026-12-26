@@ -20,6 +20,7 @@ create table public.product_extractions (
   domain text not null,
   platform text,
   fetched_at timestamptz not null default now(),
+  status text not null default 'partial',
   evidence jsonb not null default '{}'::jsonb,
   ean text,
   name text,
