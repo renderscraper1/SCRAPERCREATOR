@@ -95,8 +95,16 @@ function parseRequestRate(value: string): RobotsRequestRate | null {
   return { requests, seconds };
 }
 
-function selectRobotsGroups(raw: string, userAgent: string): RobotsGroup[] {
+function parseContentSignalValues(value: string): string[] {
+  return value.split(/[,;]/).map((signal) => signal.trim().toLowerCase()).filter(Boolean);
+}
+
+function selectRobotsGroups(
+  raw: string,
+  userAgent: string,
+): { groups: RobotsGroup[]; globalContentSignals: string[] } {
   const groups: RobotsGroup[] = [];
+  const globalContentSignals: string[] = [];
   let agents: string[] = [];
   let rules: RobotsRule[] = [];
   let crawlDelays: number[] = [];
@@ -122,7 +130,7 @@ function selectRobotsGroups(raw: string, userAgent: string): RobotsGroup[] {
     const commentAt = sourceLine.indexOf("#");
     const line = (commentAt >= 0 ? sourceLine.slice(0, commentAt) : sourceLine).trim();
     if (!line) {
-      if (agents.length && !hasDirectives) flush();
+      if (agents.length) flush();
       continue;
     }
 
@@ -137,7 +145,12 @@ function selectRobotsGroups(raw: string, userAgent: string): RobotsGroup[] {
       continue;
     }
 
-    if (!agents.length) continue;
+    if (!agents.length) {
+      if (directive === "content-signal" && value) {
+        globalContentSignals.push(...parseContentSignalValues(value));
+      }
+      continue;
+    }
     hasDirectives = true;
 
     if ((directive === "allow" || directive === "disallow") && value) {
@@ -153,10 +166,7 @@ function selectRobotsGroups(raw: string, userAgent: string): RobotsGroup[] {
     } else if (directive === "visit-time" && value) {
       visitTimes.push(value);
     } else if (directive === "content-signal" && value) {
-      for (const signal of value.split(/[,;]/)) {
-        const normalized = signal.trim().toLowerCase();
-        if (normalized) contentSignals.push(normalized);
-      }
+      contentSignals.push(...parseContentSignalValues(value));
     }
   }
   flush();
@@ -170,14 +180,19 @@ function selectRobotsGroups(raw: string, userAgent: string): RobotsGroup[] {
 
   if (specificMatches.length) {
     const bestAgentSpecificity = Math.max(...specificMatches.map((match) => match.specificity));
-    return specificMatches
-      .filter((match) => match.specificity === bestAgentSpecificity)
-      .map((match) => match.group);
+    return {
+      groups: specificMatches
+        .filter((match) => match.specificity === bestAgentSpecificity)
+        .map((match) => match.group),
+      globalContentSignals,
+    };
   }
 
-  return groups.filter((group) => group.agents.includes("*"));
+  return {
+    groups: groups.filter((group) => group.agents.includes("*")),
+    globalContentSignals,
+  };
 }
-
 /**
  * Parses path and request-pacing directives for the most specific matching
  * user-agent groups. Request-rate is converted to a conservative minimum
@@ -188,12 +203,16 @@ export function parseRobotsPolicyText(
   raw: string,
   userAgent: string,
 ): Omit<RobotsPolicy, "denyAll" | "temporaryFailure"> {
-  const groups = selectRobotsGroups(raw, userAgent);
+  const selected = selectRobotsGroups(raw, userAgent);
+  const groups = selected.groups;
   const rules = groups.flatMap((group) => group.rules);
   const delays = groups.flatMap((group) => group.crawlDelays);
   const rates = groups.flatMap((group) => group.requestRates);
   const visitTimes = [...new Set(groups.flatMap((group) => group.visitTimes))];
-  const contentSignals = [...new Set(groups.flatMap((group) => group.contentSignals))];
+  const contentSignals = [...new Set([
+    ...selected.globalContentSignals,
+    ...groups.flatMap((group) => group.contentSignals),
+  ])];
 
   const requestRate = rates.sort((left, right) =>
     (right.seconds / right.requests) - (left.seconds / left.requests)
