@@ -100,3 +100,14 @@ Deno.test("robots.txt HTML and anti-bot challenge responses fail closed", async 
   }
 });
 
+
+Deno.test("global content signals apply outside user-agent groups", () => {
+  const parsed = parseRobotsPolicyText(`
+Content-Signal: ai-train=no, ai-input=no
+
+User-agent: *
+Allow: /
+`, "UniversalProductExtractor");
+  assert(parsed.contentSignals.includes("ai-train=no"), "Global ai-train=no was ignored");
+  assert(parsed.contentSignals.includes("ai-input=no"), "Global ai-input=no was ignored");
+});
