@@ -137,7 +137,7 @@ async function reserveOriginRequestSlot(
   }
 }
 
-async function fetchHtml(start: URL, budgetIdentity: OriginBudgetIdentity = null): Promise<{ html: string; finalUrl: URL; status: number; contentType: string }> {
+async function fetchHtml(start: URL, budgetIdentity: OriginBudgetIdentity = null): Promise<{ html: string; finalUrl: URL; status: number; contentType: string; policy: Awaited<ReturnType<typeof robotsPolicyForUrl>> }> {
   let current = start;
   for (let hop = 0; hop <= 4; hop++) {
     const robotsPolicy = await robotsPolicyForUrl(current, ROBOTS_USER_AGENT);
@@ -187,7 +187,7 @@ async function fetchHtml(start: URL, budgetIdentity: OriginBudgetIdentity = null
     if (merged.byteLength === 0) throw new Error(emptyResponseErrorCode("zero_bytes", response.status, contentType));
     const html = new TextDecoder("utf-8", { fatal: false }).decode(merged);
     if (!html.trim()) throw new Error(emptyResponseErrorCode("whitespace_only", response.status, contentType));
-    return { html, finalUrl: current, status: response.status, contentType };
+    return { html, finalUrl: current, status: response.status, contentType, policy: robotsPolicy };
   }
   throw new Error("redirect_limit");
 }
@@ -1027,14 +1027,19 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
   const required = ["ean","name","brand","category", ...(subcategoryNotApplicable ? [] : ["subcategory"])];
   const excerpt = visibleText(fetched.html);
   const needsAi = required.some((key) => !fields[key]);
-  const ai = useAi && needsAi
+  const ai = useAi && needsAi && aiInputAllowed
     ? await geminiFallback(
       finalUrl.toString(),
       fields,
       excerpt,
       subcategoryNotApplicable ? ["subcategory"] : [],
     )
-    : { used: false, error: null, input_tokens: 0, output_tokens: 0 };
+    : {
+      used: false,
+      error: useAi && needsAi && !aiInputAllowed ? "robots_content_signal_ai_input_denied" : null,
+      input_tokens: 0,
+      output_tokens: 0,
+    };
 
   if (ai.credential_id) {
     evidence._gemini_usage = { credential_id: ai.credential_id, project_id: ai.project_id, model: ai.model, telemetry_recorded: ai.telemetry_recorded !== false };
@@ -1130,7 +1135,7 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
     ai_error: ai.error || null,
     persisted,
     diagnostics: extracted.platformHints,
-    ...(includeEnrichmentExcerpt ? { enrichment_excerpt: excerpt } : {}),
+    ...(includeEnrichmentExcerpt && aiInputAllowed ? { enrichment_excerpt: excerpt } : {}),
   };
 }
 
