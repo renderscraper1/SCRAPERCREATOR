@@ -26,7 +26,8 @@ GRANT SELECT, INSERT, UPDATE ON TABLE public.scraper_cluster_origin_request_budg
 CREATE OR REPLACE FUNCTION public.reserve_scraper_cluster_origin_request(
   p_domain text,
   p_min_interval_ms integer DEFAULT 1000,
-  p_policy_metadata jsonb DEFAULT '{}'::jsonb
+  p_policy_metadata jsonb DEFAULT '{}'::jsonb,
+  p_shard_id text DEFAULT NULL
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -43,6 +44,8 @@ DECLARE
   v_last_reserved timestamptz;
   v_next_allowed timestamptz;
   v_retry_ms bigint;
+  v_route_shard_id text;
+  v_route_status text;
 BEGIN
   v_domain := lower(btrim(coalesce(p_domain, '')));
   v_domain := regexp_replace(v_domain, '^www[.]', '');
@@ -66,6 +69,25 @@ BEGIN
   IF jsonb_typeof(coalesce(p_policy_metadata, '{}'::jsonb)) <> 'object'
      OR pg_column_size(coalesce(p_policy_metadata, '{}'::jsonb)) > 4096 THEN
     RAISE EXCEPTION 'origin_request_budget_policy_metadata_invalid';
+  END IF;
+
+  -- Ownership is validated inside this same transaction as the budget
+  -- reservation. A worker cannot reserve a domain owned by a different shard,
+  -- and a coordinator-local call cannot race a routed domain's worker.
+  SELECT shard_id, status
+    INTO v_route_shard_id, v_route_status
+  FROM public.scraper_cluster_domain_routes
+  WHERE domain = v_domain
+  FOR SHARE;
+
+  IF FOUND THEN
+    IF v_route_status <> 'active'
+       OR p_shard_id IS NULL
+       OR v_route_shard_id IS DISTINCT FROM p_shard_id THEN
+      RAISE EXCEPTION 'origin_request_budget_shard_does_not_own_domain';
+    END IF;
+  ELSIF p_shard_id IS NOT NULL THEN
+    RAISE EXCEPTION 'origin_request_budget_domain_route_missing';
   END IF;
 
   v_interval := p_min_interval_ms;
@@ -132,12 +154,12 @@ BEGIN
 END;
 $function$;
 
-COMMENT ON FUNCTION public.reserve_scraper_cluster_origin_request(text, integer, jsonb) IS
+COMMENT ON FUNCTION public.reserve_scraper_cluster_origin_request(text, integer, jsonb, text) IS
   'Atomically reserves one request slot per normalized domain across coordinator and all shards. The largest of the default 1-second gap, Crawl-delay and Request-rate-derived gap is applied. Visit-time and Content-Signal are retained as policy metadata.';
 
-REVOKE ALL ON FUNCTION public.reserve_scraper_cluster_origin_request(text, integer, jsonb)
+REVOKE ALL ON FUNCTION public.reserve_scraper_cluster_origin_request(text, integer, jsonb, text)
   FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.reserve_scraper_cluster_origin_request(text, integer, jsonb)
+GRANT EXECUTE ON FUNCTION public.reserve_scraper_cluster_origin_request(text, integer, jsonb, text)
   TO service_role;
 
 
