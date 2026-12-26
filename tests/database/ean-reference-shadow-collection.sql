@@ -42,6 +42,7 @@ DECLARE
   v_domains integer;
   v_claim_count integer;
   v_claim_domains integer;
+  v_claim_platforms integer;
   v_claimed_domains text[];
   v_last_attempt_at timestamptz;
   v_job record;
@@ -86,13 +87,17 @@ BEGIN
     RAISE EXCEPTION 'Campaign leaked a shared GTIN from a training domain into holdout';
   END IF;
 
-  SELECT count(*),count(DISTINCT reference_domain),array_agg(reference_domain)
-  INTO v_claim_count,v_claim_domains,v_claimed_domains
+  SELECT count(*),count(DISTINCT reference_domain),count(DISTINCT reference_platform),array_agg(reference_domain)
+  INTO v_claim_count,v_claim_domains,v_claim_platforms,v_claimed_domains
   FROM public.claim_ean_reference_shadow_jobs(5,120);
 
   IF v_claim_count <> 5 OR v_claim_domains <> 5 THEN
     RAISE EXCEPTION 'Claim must return five jobs from five distinct domains; rows=% domains=%',
       v_claim_count,v_claim_domains;
+  END IF;
+
+  IF v_claim_platforms < 3 THEN
+    RAISE EXCEPTION 'A five-job batch must interleave at least three platforms; got %',v_claim_platforms;
   END IF;
 
   SELECT *
