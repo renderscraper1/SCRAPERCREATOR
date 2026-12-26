@@ -104,6 +104,18 @@ test("records store-guided method comparisons as shadow metadata without changin
             { value: "7791234567890", valid: true, selected: false, corroborated: true },
           ],
         },
+        {
+          field: "brand",
+          strategy_id: "brand:json_ld_or_embedded_product",
+          attempted: true,
+          candidate_found: true,
+          candidate_count: 1,
+          valid_candidate_count: 1,
+          selected: true,
+          candidate_values: [
+            { value: "ACME", valid: true, selected: true, corroborated: true },
+          ],
+        },
       ],
     },
   };
@@ -194,8 +206,8 @@ test("keeps profile-guidance RPC restricted to the extraction service role", asy
     "../supabase/functions/universal-product-extractor/index.ts"), "utf8");
   expect(migration).toContain("SECURITY DEFINER");
   expect(migration).toContain("private.site_field_strategy_recommendations");
-  expect(migration).toContain("REVOKE ALL ON FUNCTION public.get_site_profile_extraction_guidance(text) FROM PUBLIC, anon, authenticated");
-  expect(migration).toContain("GRANT EXECUTE ON FUNCTION public.get_site_profile_extraction_guidance(text) TO service_role");
+  expect(migration).toMatch(/REVOKE ALL ON FUNCTION public\\.get_site_profile_extraction_guidance\\(text\\)\\s+FROM PUBLIC, anon, authenticated/i);
+  expect(migration).toMatch(/GRANT EXECUTE ON FUNCTION public\\.get_site_profile_extraction_guidance\\(text\\)\\s+TO service_role/i);
   expect(indexSource).toContain('dbFetch("rpc/get_site_profile_extraction_guidance"');
   expect(indexSource).toContain("evidence._strategy_profile_guidance = profileGuidanceShadow");
 });
