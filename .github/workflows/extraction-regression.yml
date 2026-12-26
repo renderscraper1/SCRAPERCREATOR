@@ -434,14 +434,14 @@ jobs:
           cp supabase/migration-templates/strategy_outcome_diagnostics.sql "$migration_file"
           cmp -s "$migration_file" supabase/migration-templates/strategy_outcome_diagnostics.sql
           echo "Generated strategy outcome diagnostics migration: $migration_file"
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes postgresql-client
       - name: Test strategy outcome diagnostics on isolated PostgreSQL
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
         run: bash scripts/test-strategy-outcome-diagnostics.sh
-- name: Install PostgreSQL client
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes postgresql-client
       - name: Test per-store profile guidance RPC on isolated PostgreSQL
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
