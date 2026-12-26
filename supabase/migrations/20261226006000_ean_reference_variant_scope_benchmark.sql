@@ -159,15 +159,11 @@ WITH trial_rows AS (
         AND (
           (
             (
-        length(coalesce(variant_trial.value->>'candidate_count','')) BETWEEN 1 AND 3
-        AND coalesce(variant_trial.value->>'candidate_count','') !~ '[^0-9]'
-      )
-            AND (
               CASE
                 WHEN (
-        length(coalesce(variant_trial.value->>'candidate_count','')) BETWEEN 1 AND 3
-        AND coalesce(variant_trial.value->>'candidate_count','') !~ '[^0-9]'
-      )
+                  length(coalesce(variant_trial.value->>'candidate_count','')) BETWEEN 1 AND 3
+                  AND coalesce(variant_trial.value->>'candidate_count','') !~ '[^0-9]'
+                )
                   THEN (variant_trial.value->>'candidate_count')::integer
                 ELSE jsonb_array_length(
                   CASE
