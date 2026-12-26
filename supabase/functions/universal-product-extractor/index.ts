@@ -11,7 +11,7 @@ import {
   splitCategory, detectPlatform, extractData, visibleText, confidenceScore,
   isUsableProductBrand, isUsableProductCategory, isSingleLevelCatalogCategoryContext,
   buildProfileStrategyGuidanceShadow, isStrategyShadowSample,
-  normalizeSiteProfileGuidancePayload,
+  buildEanCandidateConsensusShadow, normalizeSiteProfileGuidancePayload,
 } from "./extraction-core.ts";
 
 // Universal Product Extractor — Supabase Edge Function
@@ -990,6 +990,7 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
       legacy_profile_fallback: profileLoad.legacyFallback,
       recommendation_count: profileGuidanceShadow.field_count,
     };
+    evidence._ean_candidate_consensus_shadow = buildEanCandidateConsensusShadow(evidence);
   }
 
   const missing = required.filter((key) => !fields[key]);
