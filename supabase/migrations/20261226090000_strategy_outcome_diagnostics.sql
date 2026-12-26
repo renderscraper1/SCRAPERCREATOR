@@ -1,13 +1,48 @@
 -- Read-only diagnosis of strategy outcomes by store/platform/field/method.
--- The view is deliberately restricted to recent shadow trials. It never expands or
--- exposes candidate_values, URLs, product identifiers, or raw extracted values.
--- Subcategory is not applicable when the parent category is absent; currency is
--- not applicable when there is no product price. Those cases are excluded from
--- final-field-missing counts rather than reported as extraction failures.
+-- The rolling 24-hour source filter uses the existing partial fetched_at index.
+-- JSONB array cardinality is underestimated by the planner, which can cause an
+-- external merge sort. The stable SECURITY INVOKER function disables sort only
+-- within its execution so PostgreSQL uses an in-memory HashAggregate instead.
+-- No candidate_values, URLs, product IDs, or raw extracted values are returned.
+-- Subcategory without a parent category and currency without a price are N/A.
 
-create or replace view private.site_strategy_outcome_diagnostics
-with (security_invoker = true)
-as
+create or replace function private.site_strategy_outcome_diagnostics_data()
+returns table (
+  domain text,
+  platform text,
+  field text,
+  strategy_id text,
+  strategy_kind text,
+  window_hours integer,
+  sampled_products bigint,
+  strategy_trials bigint,
+  attempted_trials bigint,
+  not_attempted_trials bigint,
+  candidate_found_trials bigint,
+  no_candidate_trials bigint,
+  invalid_only_trials bigint,
+  valid_candidate_trials bigint,
+  candidate_found_not_selected_trials bigint,
+  valid_candidate_not_selected_trials bigint,
+  selected_trials bigint,
+  selected_final_present_trials bigint,
+  selected_final_missing_trials bigint,
+  incomplete_preview_trials bigint,
+  final_field_present_trials bigint,
+  final_field_missing_trials bigint,
+  final_field_not_applicable_trials bigint,
+  products_with_final_field_missing bigint,
+  products_with_field_not_applicable bigint,
+  reported_candidate_count bigint,
+  reported_valid_candidate_count bigint,
+  last_observed_at timestamptz,
+  first_observed_at timestamptz
+)
+language sql
+stable
+security invoker
+set enable_sort = off
+as $function$
 with source_products as (
   select
     pe.id as extraction_id,
@@ -107,63 +142,74 @@ classified_trials as (
   from normalized_trials nt
 )
 select
-  domain,
-  platform,
-  field,
-  strategy_id,
-  strategy_kind,
+  c.domain,
+  c.platform,
+  c.field,
+  c.strategy_id,
+  c.strategy_kind,
   24::integer as window_hours,
-  count(distinct extraction_id)::bigint as sampled_products,
+  count(distinct c.extraction_id)::bigint as sampled_products,
   count(*)::bigint as strategy_trials,
-  count(*) filter (where attempted)::bigint as attempted_trials,
-  count(*) filter (where not attempted)::bigint as not_attempted_trials,
-  count(*) filter (where candidate_found)::bigint as candidate_found_trials,
+  count(*) filter (where c.attempted)::bigint as attempted_trials,
+  count(*) filter (where not c.attempted)::bigint as not_attempted_trials,
+  count(*) filter (where c.candidate_found)::bigint as candidate_found_trials,
   count(*) filter (
-    where attempted and not candidate_found and coalesce(candidate_count, 0) = 0
+    where c.attempted and not c.candidate_found and coalesce(c.candidate_count, 0) = 0
   )::bigint as no_candidate_trials,
   count(*) filter (
-    where candidate_found
-      and coalesce(valid_candidate_count, 0) = 0
-      and candidate_preview_complete
+    where c.candidate_found
+      and coalesce(c.valid_candidate_count, 0) = 0
+      and c.candidate_preview_complete
   )::bigint as invalid_only_trials,
   count(*) filter (
-    where candidate_found and coalesce(valid_candidate_count, 0) > 0
+    where c.candidate_found and coalesce(c.valid_candidate_count, 0) > 0
   )::bigint as valid_candidate_trials,
   count(*) filter (
-    where candidate_found and not selected
+    where c.candidate_found and not c.selected
   )::bigint as candidate_found_not_selected_trials,
   count(*) filter (
-    where coalesce(valid_candidate_count, 0) > 0 and not selected
+    where coalesce(c.valid_candidate_count, 0) > 0 and not c.selected
   )::bigint as valid_candidate_not_selected_trials,
-  count(*) filter (where selected)::bigint as selected_trials,
+  count(*) filter (where c.selected)::bigint as selected_trials,
   count(*) filter (
-    where selected and final_field_status = 'present'
+    where c.selected and c.final_field_status = 'present'
   )::bigint as selected_final_present_trials,
   count(*) filter (
-    where selected and final_field_status = 'missing'
+    where c.selected and c.final_field_status = 'missing'
   )::bigint as selected_final_missing_trials,
   count(*) filter (
-    where attempted and candidate_found and not candidate_preview_complete
+    where c.attempted and c.candidate_found and not c.candidate_preview_complete
   )::bigint as incomplete_preview_trials,
-  count(*) filter (where final_field_status = 'present')::bigint as final_field_present_trials,
-  count(*) filter (where final_field_status = 'missing')::bigint as final_field_missing_trials,
-  count(*) filter (where final_field_status = 'not_applicable')::bigint as final_field_not_applicable_trials,
-  count(distinct extraction_id) filter (
-    where final_field_status = 'missing'
+  count(*) filter (where c.final_field_status = 'present')::bigint as final_field_present_trials,
+  count(*) filter (where c.final_field_status = 'missing')::bigint as final_field_missing_trials,
+  count(*) filter (where c.final_field_status = 'not_applicable')::bigint as final_field_not_applicable_trials,
+  count(distinct c.extraction_id) filter (
+    where c.final_field_status = 'missing'
   )::bigint as products_with_final_field_missing,
-  count(distinct extraction_id) filter (
-    where final_field_status = 'not_applicable'
+  count(distinct c.extraction_id) filter (
+    where c.final_field_status = 'not_applicable'
   )::bigint as products_with_field_not_applicable,
-  sum(coalesce(candidate_count, 0))::bigint as reported_candidate_count,
-  sum(coalesce(valid_candidate_count, 0))::bigint as reported_valid_candidate_count,
-  max(fetched_at) as last_observed_at,
-  min(fetched_at) as first_observed_at
-from classified_trials
-group by domain, platform, field, strategy_id, strategy_kind;
+  sum(coalesce(c.candidate_count, 0))::bigint as reported_candidate_count,
+  sum(coalesce(c.valid_candidate_count, 0))::bigint as reported_valid_candidate_count,
+  max(c.fetched_at) as last_observed_at,
+  min(c.fetched_at) as first_observed_at
+from classified_trials c
+group by c.domain, c.platform, c.field, c.strategy_id, c.strategy_kind;
+$function$;
+
+revoke all on function private.site_strategy_outcome_diagnostics_data() from public, anon, authenticated;
+grant usage on schema private to service_role;
+grant execute on function private.site_strategy_outcome_diagnostics_data() to service_role;
+
+create or replace view private.site_strategy_outcome_diagnostics
+with (security_invoker = true)
+as
+select * from private.site_strategy_outcome_diagnostics_data();
 
 revoke all on private.site_strategy_outcome_diagnostics from public, anon, authenticated;
-grant usage on schema private to service_role;
 grant select on private.site_strategy_outcome_diagnostics to service_role;
 
+comment on function private.site_strategy_outcome_diagnostics_data() is
+  'Stable SECURITY INVOKER aggregate for 24-hour strategy outcomes; local enable_sort=off avoids an external merge sort caused by JSONB array cardinality underestimation.';
 comment on view private.site_strategy_outcome_diagnostics is
-  '24-hour read-only strategy outcome diagnostics by domain, platform, field and strategy. Candidate values and URLs are never exposed. Subcategory without a parent category and currency without a price are counted as not applicable, not missing.';
+  '24-hour read-only strategy outcomes by domain, platform, field and strategy. Exposes no URLs, product IDs or candidate values. Subcategory without parent category and currency without price are not applicable rather than missing.';
