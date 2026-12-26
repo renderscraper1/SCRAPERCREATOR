@@ -952,6 +952,7 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
   const startUrl = validateUrl(inputUrl);
   const resolvedBudgetIdentity = budgetIdentity ?? (isCoordinatorProject() ? null : await loadWorkerResultOutboxConfig());
   const fetched = await fetchHtml(startUrl, resolvedBudgetIdentity);
+  const finalUrl = fetched.finalUrl;
   const host = finalUrl.hostname.toLowerCase().replace(/^www\./, "");
   const profileGuidanceSampled = isStrategyShadowSample(finalUrl.toString());
   const profileLoad = await loadSiteProfile(host, profileGuidanceSampled);
