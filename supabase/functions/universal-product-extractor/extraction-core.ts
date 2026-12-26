@@ -1133,7 +1133,7 @@ export function extractData(
   let labelledGtinFieldAmbiguous = false;
   let selectedVariantGtinResolved = false;
 
-  if (labelledGtinCandidates.variant_values.length > 1) {
+  if (labelledGtinCandidates.variant_values.length > 0) {
     if (normalizedSelectedVariant && selectedVariantEntries.length === 1) {
       const selectedVariantGtin = selectedVariantEntries[0].value;
       if (fields.ean && fields.ean !== selectedVariantGtin) {
@@ -1154,9 +1154,11 @@ export function extractData(
         }
       }
     } else {
-      const reason = normalizedSelectedVariant
-        ? "multiple_gtins_for_selected_product_variant"
-        : "multiple_variant_gtins_without_selected_variant";
+      const reason = !normalizedSelectedVariant
+        ? "variant_gtin_without_selected_variant"
+        : selectedVariantEntries.length > 1
+          ? "multiple_gtins_for_selected_product_variant"
+          : "selected_variant_has_no_matching_labelled_gtin";
       rejectQuality(
         "ean",
         labelledGtinCandidates.variant_values.length + " variant-labelled GTINs without one unique active option match",
