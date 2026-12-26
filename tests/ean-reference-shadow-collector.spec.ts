@@ -14,14 +14,6 @@ test("reference shadow collection is a separate, worker-only and on-demand servi
   expect(source).toContain("robotsAllowed(current, ROBOTS_USER_AGENT)");
   expect(source).toContain("cross_domain_redirect");
   expect(source).toContain("forceStrategyShadow: true");
-  expect(source).toContain('"html_attribute_identifier"');
-  expect(source).toContain('"visible_labelled_sku_gtin"');
-  expect(source).toContain('addTrialCandidate("ean","html_attribute_identifier"');
-  expect(source).toContain('addTrialCandidate("ean","visible_labelled_sku_gtin"');
-  expect(source).toContain('const shadowIdentifierAttributes=[...html.matchAll(');
-  expect(source).toContain('const shadowAttributeIdentifierMatch=/\\b(isbn');
-  expect(source).not.toContain('const shadowAttributeIdentifierMatch=/\\\\b(isbn');
-  expect(source).toContain('const shadowVisibleSkuOrBarcode=/(?:^|\\s)');
   expect(source).toContain("record_ean_reference_shadow_result");
   expect(source).toContain("claim_ean_reference_shadow_jobs");
   expect(source).toContain("p_batch_size: batchSize");
@@ -51,4 +43,12 @@ test("the regular extractor remains 25-percent sampled unless the isolated bench
   expect(source).toContain("options.forceStrategyShadow === true || strategyShadowHash % 4 === 3");
   expect(source).toContain('options.forceStrategyShadow === true ? 1 : 0.25');
   expect(source).toContain('"deterministic_25_percent"');
+  expect(source).toContain('"html_attribute_identifier"');
+  expect(source).toContain('"visible_labelled_sku_gtin"');
+  expect(source).toContain('addTrialCandidate("ean","html_attribute_identifier"');
+  expect(source).toContain('addTrialCandidate("ean","visible_labelled_sku_gtin"');
+  expect(source).toContain('const shadowIdentifierAttributes=[...html.matchAll(');
+  expect(source).toContain('const shadowAttributeIdentifierMatch=/\\b(isbn');
+  expect(source).not.toContain('const shadowAttributeIdentifierMatch=/\\\\b(isbn');
+  expect(source).toContain('const shadowVisibleSkuOrBarcode=/(?:^|\\s)');
 });
