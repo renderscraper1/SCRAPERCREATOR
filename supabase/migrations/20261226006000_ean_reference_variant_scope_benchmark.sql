@@ -52,7 +52,7 @@ classified AS (
   SELECT
     variant_rows.*,
     CASE
-      WHEN candidate_count > 1
+      WHEN candidate_count > 0
        AND NOT EXISTS (
          SELECT 1
          FROM jsonb_array_elements(variant_candidates) selected_candidate(value)
@@ -173,7 +173,7 @@ WITH trial_rows AS (
                   END
                 )
               END
-            ) > 1
+            ) > 0
             AND NOT EXISTS (
               SELECT 1
               FROM jsonb_array_elements(
