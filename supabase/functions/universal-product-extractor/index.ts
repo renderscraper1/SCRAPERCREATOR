@@ -10,7 +10,7 @@ import {
   parseScripts, fromProductObject, extractMeta, extractItemprops, breadcrumbPath,
   splitCategory, detectPlatform, extractData, visibleText, confidenceScore,
   isUsableProductBrand, isUsableProductCategory, isSingleLevelCatalogCategoryContext,
-  buildProfileStrategyGuidanceShadow,
+  buildProfileStrategyGuidanceShadow, isStrategyShadowSample,
 } from "./extraction-core.ts";
 
 // Universal Product Extractor — Supabase Edge Function
@@ -130,11 +130,11 @@ async function dbFetch(path: string, options: RequestInit = {}): Promise<Respons
   return await fetch(base + "/rest/v1/" + path, { ...options, headers });
 }
 
-async function loadSiteProfile(domain: string): Promise<Dict | null> {
+async function loadSiteProfile(domain: string, includeStrategyGuidance: boolean): Promise<Dict | null> {
   try {
     const response = await dbFetch("rpc/get_site_profile_extraction_guidance", {
       method: "POST",
-      body: JSON.stringify({ p_domain: domain }),
+      body: JSON.stringify({ p_domain: domain, p_include_guidance: includeStrategyGuidance }),
     });
     if (!response.ok) return null;
     const payload = await response.json();
@@ -828,7 +828,8 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
   const fetched = await fetchHtml(startUrl);
   const finalUrl = fetched.finalUrl;
   const host = finalUrl.hostname.toLowerCase().replace(/^www\./, "");
-  const profile = await loadSiteProfile(host);
+  const profileGuidanceSampled = isStrategyShadowSample(finalUrl.toString());
+  const profile = await loadSiteProfile(host, profileGuidanceSampled);
   const extracted = extractData(fetched.html, finalUrl);
   const fields = extracted.fields;
   const platform = detectPlatform(fetched.html, new Headers(), profile?.platform);
