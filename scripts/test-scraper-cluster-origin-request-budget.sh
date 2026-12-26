@@ -36,10 +36,18 @@ CREATE TABLE IF NOT EXISTS public.product_extraction_queue (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE OR REPLACE FUNCTION public.product_extraction_queue_domain(p_url text)
-RETURNS text LANGUAGE sql IMMUTABLE AS $function$
-  SELECT lower(regexp_replace(split_part(split_part(p_url, '/', 3), ':', 1), '^www[.]', ''))
-$function$;
+DO $helper$
+BEGIN
+  IF to_regprocedure('public.product_extraction_queue_domain(text)') IS NULL THEN
+    EXECUTE $ddl$
+      CREATE FUNCTION public.product_extraction_queue_domain(p_url text)
+      RETURNS text LANGUAGE sql IMMUTABLE AS $function$
+        SELECT lower(regexp_replace(split_part(split_part(p_url, '/', 3), ':', 1), '^www[.]', ''))
+      $function$
+    $ddl$;
+  END IF;
+END;
+$helper$;
 SQL
 
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$CONTROL_PLANE"
