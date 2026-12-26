@@ -101,3 +101,7 @@ The independent-label benchmark has a separate on-demand collector. It is intent
 - No campaign is prepared and no external page is fetched merely by applying the schema migration. Preparation and collection require explicit worker-only invocations.
 
 The eligible unseen-domain / GTIN-disjoint pool was measured at 282 URLs across 105 domains and eight platforms. These are candidates, not successful captures; robots exclusions, redirects and fetch failures reduce actual coverage. Platform/global conclusions remain blocked until the existing gates pass on collected holdout observations.
+
+### Secure pg_net invocation boundary
+
+The pg_net request queue persists request headers. Its namespace and queue tables are therefore restricted by the `pg_net_private_access` migration: `anon` and `authenticated` have no `USAGE` on schema `net`, and request headers are not readable by `service_role`. The trusted `service_role` path retains only the permissions needed to enqueue a request and read its response; existing pg_cron workers execute as `postgres` and retain their owner/superuser path. Never place a worker token in a queue unless this access boundary is present and verified.
