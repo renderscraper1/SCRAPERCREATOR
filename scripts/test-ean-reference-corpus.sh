@@ -10,10 +10,11 @@ SPLIT_MIGRATION="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -nam
 COLLECTOR_MIGRATION="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_ean_reference_shadow_collection.sql' -print -quit)"
 PERFORMANCE_MIGRATION="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_ean_reference_shadow_collection_performance.sql' -print -quit)"
 PLATFORM_FAIR_CLAIMS_MIGRATION="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_ean_reference_shadow_platform_fair_claims.sql' -print -quit)"
+ROUND_ROBIN_CLAIMS_MIGRATION="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_ean_reference_platform_round_robin_claims.sql' -print -quit)"
 TEST_DATABASE="ean_reference_corpus_test"
 TEST_DATABASE_URL="${DATABASE_URL%/*}/${TEST_DATABASE}"
 
-if [[ ! -f "$BASELINE_SCHEMA" || ${#CORPUS_MIGRATIONS[@]} -ne 4 || -z "$SPLIT_MIGRATION" || -z "$COLLECTOR_MIGRATION" || -z "$PERFORMANCE_MIGRATION" || -z "$PLATFORM_FAIR_CLAIMS_MIGRATION" ]]; then
+if [[ ! -f "$BASELINE_SCHEMA" || ${#CORPUS_MIGRATIONS[@]} -ne 4 || -z "$SPLIT_MIGRATION" || -z "$COLLECTOR_MIGRATION" || -z "$PERFORMANCE_MIGRATION" || -z "$PLATFORM_FAIR_CLAIMS_MIGRATION" || -z "$ROUND_ROBIN_CLAIMS_MIGRATION" ]]; then
   echo "FAIL: GTIN fixture schema and both EAN reference migrations are required" >&2
   exit 1
 fi
@@ -64,5 +65,6 @@ psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$SPLIT_MIGRATION"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$COLLECTOR_MIGRATION"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$PERFORMANCE_MIGRATION"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$PLATFORM_FAIR_CLAIMS_MIGRATION"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROUND_ROBIN_CLAIMS_MIGRATION"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/ean-reference-corpus.sql"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/ean-reference-shadow-collection.sql"
