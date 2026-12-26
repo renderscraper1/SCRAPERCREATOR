@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
-import { buildProfileStrategyGuidanceShadow, deriveUrlFallbackData, extractData, isSingleLevelCatalogCategoryContext, isStrategyShadowSample, isUsableProductBrand, isUsableProductCategory, parsePriceValue, splitCategory, validGtin, validIsbn, validateUrl } from "../supabase/functions/universal-product-extractor/extraction-core.ts";
+import { buildProfileStrategyGuidanceShadow, deriveUrlFallbackData, extractData, isSingleLevelCatalogCategoryContext, isStrategyShadowSample, isUsableProductBrand, isUsableProductCategory, normalizeSiteProfileGuidancePayload, parsePriceValue, splitCategory, validGtin, validIsbn, validateUrl } from "../supabase/functions/universal-product-extractor/extraction-core.ts";
 import { isRobotsPathAllowed, parseRobotsText } from "../supabase/functions/_shared/robots-policy.ts";
 import { getBrandFacetKeys, isProductDetailUrl } from "../supabase/functions/_shared/catalog-classification.ts";
 import { normalizeFunctionPath } from "../supabase/functions/_shared/cluster-routing.ts";
@@ -97,6 +97,46 @@ test("samples profile guidance on exactly the deterministic strategy-shadow URL 
   const sampleUrl = new URL(urls[3]);
   const extraction = extractData("<html><body><h1>Sample product</h1></body></html>", sampleUrl);
   expect(extraction.evidence._strategy_shadow.sampled).toBe(isStrategyShadowSample(sampleUrl.toString()));
+});
+
+test("normalizes single-result profile-guidance RPC payload shapes without choosing arbitrary rows", () => {
+  const profile = {
+    domain: "example.com",
+    platform: "Shopify",
+    field_recommendations: {
+      ean: { preferred_method: "json_ld_or_embedded_product" },
+    },
+  };
+  expect(normalizeSiteProfileGuidancePayload(profile)).toEqual(profile);
+  expect(normalizeSiteProfileGuidancePayload([profile])).toEqual(profile);
+  expect(normalizeSiteProfileGuidancePayload({
+    get_site_profile_extraction_guidance: profile,
+  })).toEqual(profile);
+  expect(normalizeSiteProfileGuidancePayload(JSON.stringify(profile))).toEqual(profile);
+  expect(normalizeSiteProfileGuidancePayload([profile, profile])).toBeNull();
+  expect(normalizeSiteProfileGuidancePayload([{ unexpected: true }])).toBeNull();
+  expect(normalizeSiteProfileGuidancePayload("not-json")).toBeNull();
+});
+
+test("keeps sampled guidance metadata visible even when no strategy trial array is available", () => {
+  const guidance = buildProfileStrategyGuidanceShadow({
+    ean: {
+      preferred_method: "json_ld_or_embedded_product",
+      observations: 24,
+      non_ai_observations: 24,
+      avg_non_ai_confidence: 0.98,
+      verified_ean_observations: 24,
+    },
+  }, {
+    _strategy_shadow: { sampled: true, mode: "shadow" },
+  });
+  expect(guidance).toMatchObject({
+    sampled: true,
+    field_count: 1,
+    selection_changed: false,
+    promotion_allowed: false,
+  });
+  expect(guidance.fields.ean.trial_status).toBe("no_current_trials");
 });
 
 test("records store-guided method comparisons as shadow metadata without changing extraction evidence", () => {
@@ -234,8 +274,11 @@ test("keeps profile-guidance RPC restricted to the extraction service role", asy
   expect(migration).toContain("TO service_role");
   expect(indexSource).toContain('dbFetch("rpc/get_site_profile_extraction_guidance"');
   expect(indexSource).toContain("p_include_guidance: includeStrategyGuidance");
+  expect(indexSource).toContain("normalizeSiteProfileGuidancePayload(payload)");
+  expect(indexSource).toContain("rpc_payload_shape: profileLoad.payloadShape");
+  expect(indexSource).toContain("legacyFallback: legacyProfile !== null");
   expect(indexSource).toContain("isStrategyShadowSample(finalUrl.toString())");
-  expect(indexSource).toContain("evidence._strategy_profile_guidance = profileGuidanceShadow");
+  expect(indexSource).toContain("evidence._strategy_profile_guidance = {");
 });
 
 test("treats a verified one-level catalogue category as having no required subcategory", () => {

@@ -11,6 +11,7 @@ import {
   splitCategory, detectPlatform, extractData, visibleText, confidenceScore,
   isUsableProductBrand, isUsableProductCategory, isSingleLevelCatalogCategoryContext,
   buildProfileStrategyGuidanceShadow, isStrategyShadowSample,
+  normalizeSiteProfileGuidancePayload,
 } from "./extraction-core.ts";
 
 // Universal Product Extractor — Supabase Edge Function
@@ -130,16 +131,68 @@ async function dbFetch(path: string, options: RequestInit = {}): Promise<Respons
   return await fetch(base + "/rest/v1/" + path, { ...options, headers });
 }
 
-async function loadSiteProfile(domain: string, includeStrategyGuidance: boolean): Promise<Dict | null> {
+type SiteProfileLoadResult = {
+  profile: Dict | null;
+  rpcStatus: string;
+  payloadShape: string;
+  legacyFallback: boolean;
+};
+
+function describeProfileRpcPayloadShape(payload: unknown): string {
+  if (payload === null) return "null";
+  if (Array.isArray(payload)) return "array:" + payload.length;
+  if (typeof payload === "object") return "object";
+  return typeof payload;
+}
+
+async function loadLegacySiteProfile(domain: string): Promise<Dict | null> {
+  try {
+    const response = await dbFetch(
+      "site_profiles?domain=eq." + encodeURIComponent(domain) + "&select=platform,hints,ean_locations&limit=1",
+    );
+    if (!response.ok) return null;
+    const rows = await response.json();
+    return Array.isArray(rows) && rows.length ? rows[0] : null;
+  } catch {
+    return null;
+  }
+}
+
+async function loadSiteProfile(
+  domain: string,
+  includeStrategyGuidance: boolean,
+): Promise<SiteProfileLoadResult> {
+  let rpcStatus = "request_error";
+  let payloadShape = "unavailable";
   try {
     const response = await dbFetch("rpc/get_site_profile_extraction_guidance", {
       method: "POST",
       body: JSON.stringify({ p_domain: domain, p_include_guidance: includeStrategyGuidance }),
     });
-    if (!response.ok) return null;
-    const payload = await response.json();
-    return payload && typeof payload === "object" && !Array.isArray(payload) ? payload : null;
-  } catch { return null; }
+    if (!response.ok) {
+      rpcStatus = "http_" + response.status;
+    } else {
+      const payload = await response.json();
+      payloadShape = describeProfileRpcPayloadShape(payload);
+      const profile = normalizeSiteProfileGuidancePayload(payload);
+      if (profile) {
+        return { profile, rpcStatus: "ok", payloadShape, legacyFallback: false };
+      }
+      rpcStatus = "invalid_payload";
+    }
+  } catch {
+    rpcStatus = "request_error";
+  }
+
+  // Preserve the pre-v51 platform/profile behavior if the new RPC is not
+  // reachable. Historical recommendations remain unavailable in this case.
+  const legacyProfile = await loadLegacySiteProfile(domain);
+  return {
+    profile: legacyProfile,
+    rpcStatus,
+    payloadShape,
+    legacyFallback: legacyProfile !== null,
+  };
 }
 
 /**
@@ -829,7 +882,8 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
   const finalUrl = fetched.finalUrl;
   const host = finalUrl.hostname.toLowerCase().replace(/^www\./, "");
   const profileGuidanceSampled = isStrategyShadowSample(finalUrl.toString());
-  const profile = await loadSiteProfile(host, profileGuidanceSampled);
+  const profileLoad = await loadSiteProfile(host, profileGuidanceSampled);
+  const profile = profileLoad.profile;
   const extracted = extractData(fetched.html, finalUrl);
   const fields = extracted.fields;
   const platform = detectPlatform(fetched.html, new Headers(), profile?.platform);
@@ -927,8 +981,15 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
     profile?.field_recommendations,
     evidence,
   );
-  if (profileGuidanceShadow.field_count > 0) {
-    evidence._strategy_profile_guidance = profileGuidanceShadow;
+  if (profileGuidanceSampled) {
+    evidence._strategy_profile_guidance = {
+      ...profileGuidanceShadow,
+      profile_available: profile !== null,
+      rpc_status: profileLoad.rpcStatus,
+      rpc_payload_shape: profileLoad.payloadShape,
+      legacy_profile_fallback: profileLoad.legacyFallback,
+      recommendation_count: profileGuidanceShadow.field_count,
+    };
   }
 
   const missing = required.filter((key) => !fields[key]);

@@ -1807,6 +1807,47 @@ export function extractData(
  * current extraction and its independent shadow trials. This is diagnostic
  * metadata only: it never selects, overwrites, or promotes an extraction method.
  */
+/**
+ * PostgREST can surface JSON-returning RPC payloads as a scalar object or
+ * through a one-row/result wrapper depending on the transport. Normalize only
+ * known single-result shapes; never pick an arbitrary row from a multi-row
+ * response.
+ */
+export function normalizeSiteProfileGuidancePayload(payload: unknown): Dict | null {
+  let candidate: unknown = payload;
+  for (let depth = 0; depth < 4; depth++) {
+    if (typeof candidate === "string") {
+      try {
+        candidate = JSON.parse(candidate);
+        continue;
+      } catch {
+        return null;
+      }
+    }
+    if (Array.isArray(candidate)) {
+      if (candidate.length !== 1) return null;
+      candidate = candidate[0];
+      continue;
+    }
+    if (!candidate || typeof candidate !== "object") return null;
+    const record = candidate as Dict;
+    if (
+      "domain" in record ||
+      "platform" in record ||
+      "field_recommendations" in record ||
+      "guidance_kind" in record
+    ) return record;
+
+    const wrapped = record.get_site_profile_extraction_guidance ?? record.data ?? record.result;
+    if (wrapped !== undefined) {
+      candidate = wrapped;
+      continue;
+    }
+    return null;
+  }
+  return null;
+}
+
 export function buildProfileStrategyGuidanceShadow(
   recommendations: unknown,
   evidence: Dict,
@@ -1835,7 +1876,7 @@ export function buildProfileStrategyGuidanceShadow(
     ? evidence._strategy_trials as Dict
     : {};
   const trials = Array.isArray(trialContainer.trials) ? trialContainer.trials as Dict[] : [];
-  const sampled = shadow.sampled === true && trials.length > 0;
+  const sampled = shadow.sampled === true;
   const fields: Dict = {};
 
   for (const [field, recommendation] of entries) {
@@ -1880,9 +1921,11 @@ export function buildProfileStrategyGuidanceShadow(
       current_matches_historical_method: currentMethod === preferredMethod,
       trial_status: !sampled
         ? "not_sampled"
-        : trial
-          ? "evaluated"
-          : "method_not_in_trial_catalog",
+        : trials.length === 0
+          ? "no_current_trials"
+          : trial
+            ? "evaluated"
+            : "method_not_in_trial_catalog",
       ...(trial ? {
         candidate_found: trial.candidate_found === true,
         candidate_count: Math.max(0, Math.floor(Number(trial.candidate_count || 0))),
