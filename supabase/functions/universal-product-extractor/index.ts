@@ -9,7 +9,7 @@ import {
   deriveUrlFallbackData, firstValue, firstStructuredValue, walk, productType,
   parseScripts, fromProductObject, extractMeta, extractItemprops, breadcrumbPath,
   splitCategory, detectPlatform, extractData, visibleText, confidenceScore,
-  isUsableProductBrand, isUsableProductCategory,
+  isUsableProductBrand, isUsableProductCategory, isSingleLevelCatalogCategoryContext,
 } from "./extraction-core.ts";
 
 // Universal Product Extractor — Supabase Edge Function
@@ -430,9 +430,15 @@ async function recordGeminiApiUsage(
   }
 }
 
-async function geminiFallback(url: string, fields: Dict, pageExcerpt: string): Promise<Dict> {
+async function geminiFallback(
+  url: string,
+  fields: Dict,
+  pageExcerpt: string,
+  excludedFields: string[] = [],
+): Promise<Dict> {
   const enrichmentPlan = planGeminiEnrichmentFields(fields, pageExcerpt);
-  const missing = enrichmentPlan.missingFields;
+  const excluded = new Set(excludedFields);
+  const missing = enrichmentPlan.missingFields.filter((field) => !excluded.has(field));
   const skippedFields = enrichmentPlan.skippedFields;
   if (!missing.length) {
     return { used: false, error: null, input_tokens: 0, output_tokens: 0, fields: {}, skipped_fields: skippedFields };
@@ -567,7 +573,7 @@ async function geminiFallback(url: string, fields: Dict, pageExcerpt: string): P
         const enriched: Dict = {};
         for (const key of ["ean","name","brand","category","subcategory"]) {
           const value = cleanText(parsed[key]);
-          if (fields[key]) continue;
+          if (fields[key] || excluded.has(key)) continue;
           if (key === "ean") {
             const valid = validGtin(value);
             if (valid && pageExcerpt.includes(valid)) enriched.ean = valid;
@@ -872,10 +878,31 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
     }
   }
 
+  const subcategoryNotApplicable = !fields.subcategory &&
+    isSingleLevelCatalogCategoryContext(catalogContext, fields.category);
+  if (subcategoryNotApplicable) {
+    const quality = evidence._quality && typeof evidence._quality === "object" &&
+      !Array.isArray(evidence._quality) ? evidence._quality : {};
+    evidence._quality = {
+      ...quality,
+      subcategory_not_applicable: {
+        method: "validated_single_level_catalog_category",
+        category_id: String(catalogContext?.category_id || ""),
+        category_url: String(catalogContext?.category_url || ""),
+        breadcrumb_source: String(catalogContext?.breadcrumb_source || "validated_catalog_listing"),
+      },
+    };
+  }
+  const required = ["ean","name","brand","category", ...(subcategoryNotApplicable ? [] : ["subcategory"])];
   const excerpt = visibleText(fetched.html);
-  const needsAi = ["ean","name","brand","category","subcategory"].some((key) => !fields[key]);
+  const needsAi = required.some((key) => !fields[key]);
   const ai = useAi && needsAi
-    ? await geminiFallback(finalUrl.toString(), fields, excerpt)
+    ? await geminiFallback(
+      finalUrl.toString(),
+      fields,
+      excerpt,
+      subcategoryNotApplicable ? ["subcategory"] : [],
+    )
     : { used: false, error: null, input_tokens: 0, output_tokens: 0 };
 
   if (ai.credential_id) {
@@ -891,7 +918,6 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
     }
   }
 
-  const required = ["ean","name","brand","category","subcategory"];
   const missing = required.filter((key) => !fields[key]);
   const status = missing.length === 0 ? "complete" : "partial";
   const confidence = confidenceScore(evidence);
