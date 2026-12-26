@@ -8,11 +8,12 @@ BASELINE_SCHEMA="$ROOT_DIR/tests/database/gtin-identity-verification-schema.sql"
 mapfile -t CORPUS_MIGRATIONS < <(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_ean_reference_corpus*.sql' -print | sort)
 SPLIT_MIGRATION="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_ean_reference_ground_truth_splits.sql' -print -quit)"
 COLLECTOR_MIGRATION="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_ean_reference_shadow_collection.sql' -print -quit)"
+PG_NET_MIGRATION="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_pg_net_private_access.sql' -print -quit)"
 TEST_DATABASE="ean_reference_corpus_test"
 TEST_DATABASE_URL="${DATABASE_URL%/*}/${TEST_DATABASE}"
 
-if [[ ! -f "$BASELINE_SCHEMA" || ${#CORPUS_MIGRATIONS[@]} -ne 4 || -z "$SPLIT_MIGRATION" || -z "$COLLECTOR_MIGRATION" ]]; then
-  echo "FAIL: GTIN fixture schema and both EAN reference migrations are required" >&2
+if [[ ! -f "$BASELINE_SCHEMA" || ${#CORPUS_MIGRATIONS[@]} -ne 4 || -z "$SPLIT_MIGRATION" || -z "$COLLECTOR_MIGRATION" || -z "$PG_NET_MIGRATION" ]]; then
+  echo "FAIL: GTIN fixture schema and EAN reference/access migrations are required" >&2
   exit 1
 fi
 
@@ -62,3 +63,38 @@ psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$SPLIT_MIGRATION"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$COLLECTOR_MIGRATION"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/ean-reference-corpus.sql"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/ean-reference-shadow-collection.sql"
+
+# Model the default pg_net grants in the disposable database. Production pg_net
+# installs these objects itself; the migration must close client access while
+# preserving the service_role backend path and postgres cron execution.
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+CREATE SCHEMA net;
+GRANT ALL ON SCHEMA net TO PUBLIC, anon, authenticated, service_role;
+CREATE SEQUENCE net.http_request_queue_id_seq;
+CREATE TABLE net.http_request_queue (
+  id bigint PRIMARY KEY DEFAULT nextval('net.http_request_queue_id_seq'),
+  method text NOT NULL,
+  url text NOT NULL,
+  headers jsonb NOT NULL DEFAULT '{}'::jsonb,
+  body bytea,
+  timeout_milliseconds integer
+);
+CREATE TABLE net._http_response (
+  id bigint PRIMARY KEY,
+  status_code integer,
+  content_type text,
+  headers jsonb,
+  content text,
+  timed_out boolean,
+  error_msg text,
+  created timestamptz DEFAULT now()
+);
+CREATE FUNCTION net.http_post(text,jsonb,jsonb,jsonb,integer)
+RETURNS bigint LANGUAGE sql AS $function$ SELECT 1::bigint $function$;
+GRANT ALL ON ALL TABLES IN SCHEMA net TO PUBLIC, anon, authenticated, service_role;
+GRANT ALL ON ALL SEQUENCES IN SCHEMA net TO PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA net TO PUBLIC, anon, authenticated, service_role;
+SQL
+
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$PG_NET_MIGRATION"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/pg-net-private-access.sql"
