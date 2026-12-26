@@ -1720,6 +1720,9 @@ export function extractData(
       attempted:true as const,candidate_found:trial.candidates.length>0,candidate_count:trial.candidates.length,
       valid_candidate_count:candidateValues.filter(item=>item.valid).length,
       selected:candidateValues.some(item=>item.selected),candidate_values:candidateValues,
+      ...(trial.method==="visible_variant_labelled_gtin" && selectedVariantLabel
+        ? {selected_variant_label:cleanText(selectedVariantLabel).slice(0,48)}
+        : {}),
     };
   });
   evidence._strategy_trials={
