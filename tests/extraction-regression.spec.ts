@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
-import { deriveUrlFallbackData, extractData, isUsableProductBrand, isUsableProductCategory, parsePriceValue, splitCategory, validGtin, validIsbn, validateUrl } from "../supabase/functions/universal-product-extractor/extraction-core.ts";
+import { deriveUrlFallbackData, extractData, isSingleLevelCatalogCategoryContext, isUsableProductBrand, isUsableProductCategory, parsePriceValue, splitCategory, validGtin, validIsbn, validateUrl } from "../supabase/functions/universal-product-extractor/extraction-core.ts";
 import { isRobotsPathAllowed, parseRobotsText } from "../supabase/functions/_shared/robots-policy.ts";
 import { getBrandFacetKeys, isProductDetailUrl } from "../supabase/functions/_shared/catalog-classification.ts";
 import { normalizeFunctionPath } from "../supabase/functions/_shared/cluster-routing.ts";
@@ -80,6 +80,54 @@ test("rejects promotional, seasonal and navigation labels as product categories"
   expect(isUsableProductCategory("Almacén")).toBe(true);
   expect(isUsableProductCategory("Cuidado personal")).toBe(true);
   expect(isUsableProductCategory("Decoración navideña")).toBe(false);
+});
+
+test("treats a verified one-level catalogue category as having no required subcategory", () => {
+  const context = {
+    category_id: "8e0f99b2-aa5d-4de7-bbc6-b5b53b5478db",
+    category_url: "https://funfactorystores.com/collections/walkers",
+    breadcrumb_path: ["Walkers"],
+    breadcrumb_source: "category_url_path",
+  };
+  expect(isSingleLevelCatalogCategoryContext(context, "Walkers")).toBe(true);
+  expect(isSingleLevelCatalogCategoryContext(context, "WÁLKERS")).toBe(true);
+  // When product extraction has not found a category yet, the validated
+  // catalogue label will be supplied by the caller before this check.
+  expect(isSingleLevelCatalogCategoryContext(context, "")).toBe(true);
+});
+
+test("does not waive subcategory for hierarchical, mismatched or unverified catalogue context", () => {
+  const base = {
+    category_id: "8e0f99b2-aa5d-4de7-bbc6-b5b53b5478db",
+    category_url: "https://funfactorystores.com/collections/walkers",
+    breadcrumb_source: "category_url_path",
+  };
+  expect(isSingleLevelCatalogCategoryContext({
+    ...base, breadcrumb_path: ["Toys", "Walkers"],
+  }, "Toys")).toBe(false);
+  expect(isSingleLevelCatalogCategoryContext({
+    ...base, breadcrumb_path: ["Walkers"],
+  }, "Car Seats")).toBe(false);
+  expect(isSingleLevelCatalogCategoryContext({
+    ...base, category_id: "", breadcrumb_path: ["Walkers"],
+  }, "Walkers")).toBe(false);
+  expect(isSingleLevelCatalogCategoryContext({
+    ...base, category_url: "", breadcrumb_path: ["Walkers"],
+  }, "Walkers")).toBe(false);
+  expect(isSingleLevelCatalogCategoryContext({
+    ...base, breadcrumb_path: ["Christmas Offers"],
+  }, "Christmas Offers")).toBe(false);
+  expect(isSingleLevelCatalogCategoryContext({
+    ...base, breadcrumb_path: ["Walkers"], breadcrumb_source: "unverified_guess",
+  }, "Walkers")).toBe(false);
+});
+
+test("does not require a subcategory for a validated one-level catalog category in extraction", async () => {
+  const source = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)),
+    "../supabase/functions/universal-product-extractor/index.ts"), "utf8");
+  expect(source).toContain("isSingleLevelCatalogCategoryContext(catalogContext, fields.category)");
+  expect(source).toContain("subcategory_not_applicable");
+  expect(source).toContain('...(subcategoryNotApplicable ? [] : ["subcategory"])');
 });
 
 test("rejects a retailer identity masquerading as brand without rejecting ordinary product brands", () => {

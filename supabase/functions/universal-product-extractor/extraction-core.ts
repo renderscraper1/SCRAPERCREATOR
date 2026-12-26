@@ -873,6 +873,38 @@ export function isUsableProductCategory(value: unknown): boolean {
   return true;
 }
 
+/**
+ * A missing subcategory is not a data gap when a validated catalogue entry
+ * explicitly exposes only one category level. The category must be tied to a
+ * real category row/URL and must agree with any category already extracted
+ * from the product page. Hierarchical, mismatched, or unverified contexts are
+ * never treated as "not applicable".
+ */
+export function isSingleLevelCatalogCategoryContext(
+  context: unknown,
+  selectedCategory: unknown,
+): boolean {
+  if (!context || typeof context !== "object" || Array.isArray(context)) return false;
+  const value = context as Record<string, unknown>;
+  if (!cleanText(value.category_id) || !cleanText(value.category_url)) return false;
+
+  const source = cleanText(value.breadcrumb_source) || "validated_catalog_listing";
+  if (!new Set([
+    "html_breadcrumbs",
+    "category_url_path",
+    "validated_catalog_listing",
+    "schema_breadcrumbs",
+  ]).has(source)) return false;
+
+  const path = Array.isArray(value.breadcrumb_path)
+    ? value.breadcrumb_path.map(cleanText).filter(Boolean).slice(-6)
+    : [];
+  if (path.length !== 1 || !isUsableProductCategory(path[0])) return false;
+
+  const selected = cleanText(selectedCategory);
+  return !selected || normalizedQualityLabel(selected) === normalizedQualityLabel(path[0]);
+}
+
 /** Reject placeholders and obvious retailer identity values masquerading as product brands. */
 export function isUsableProductBrand(value: unknown, baseUrl?: URL): boolean {
   const label = normalizedQualityLabel(value);
