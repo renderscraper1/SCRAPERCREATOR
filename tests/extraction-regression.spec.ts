@@ -1053,6 +1053,7 @@ test("selects the EAN belonging to the explicitly selected colour variant and re
   const html=`<!doctype html><html><body>
     <h1>MOONKI MO-L2077BT-V2</h1>
     <variant-option-value>Black</variant-option-value>
+    <script>window.product={name:"MOONKI MO-L2077BT-V2",ean:"7798135512392"};</script>
     <section class="product-specifications">
       <p><strong>EAN Black:</strong> ${black}</p>
       <p><strong>EAN Blue:</strong> ${blue}</p>
@@ -1078,6 +1079,7 @@ test("keeps variant-labelled EANs unresolved when the page does not identify its
   const red="7798135512392";
   const html=`<!doctype html><html><body>
     <h1>MOONKI MO-L2077BT-V2</h1>
+    <script>window.product={name:"MOONKI MO-L2077BT-V2",ean:"7798135512392"};</script>
     <section class="product-specifications">
       <p><strong>EAN Black:</strong> ${black}</p>
       <p><strong>EAN Blue:</strong> ${blue}</p>
@@ -1107,6 +1109,7 @@ test("keeps variant-labelled EANs unresolved when the page does not identify its
 test("does not infer a single variant-labelled EAN when the active variant is unknown",()=>{
   const html=`<!doctype html><html><body>
     <h1>MOONKI MO-L2077BT-V2</h1>
+    <script>window.product={name:"MOONKI MO-L2077BT-V2",ean:"7798135512392"};</script>
     <p><strong>EAN Red:</strong> 7798135512392</p>
   </body></html>`;
   const result=extractData(html,new URL("https://fixture.example/products/portable-bluetooth-speaker-mo-l2077bt-v2"));
@@ -1125,6 +1128,7 @@ test("does not select a variant-labelled EAN when its label differs from the act
   const html=`<!doctype html><html><body>
     <h1>MOONKI MO-L2077BT-V2</h1>
     <variant-option-value>Black</variant-option-value>
+    <script>window.product={name:"MOONKI MO-L2077BT-V2",ean:"7798135512392"};</script>
     <p><strong>EAN Red:</strong> 7798135512392</p>
   </body></html>`;
   const result=extractData(html,new URL("https://fixture.example/products/portable-bluetooth-speaker-mo-l2077bt-v2"));
