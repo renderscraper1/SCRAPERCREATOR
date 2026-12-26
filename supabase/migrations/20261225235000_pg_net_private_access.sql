@@ -11,11 +11,18 @@ BEGIN
   -- Remove client access to the pg_net namespace while preserving the
   -- explicit backend access already granted to service_role and postgres.
   EXECUTE 'REVOKE ALL ON SCHEMA net FROM PUBLIC, anon, authenticated';
+  EXECUTE 'GRANT ALL ON SCHEMA net TO postgres';
   EXECUTE 'GRANT USAGE ON SCHEMA net TO service_role';
 
+  -- pg_cron executes the existing extractor/discovery workers as postgres.
+  -- postgres is not a superuser on Supabase, so grant its backend path
+  -- explicitly instead of relying on privileges inherited from PUBLIC.
+  EXECUTE 'GRANT ALL ON ALL TABLES IN SCHEMA net TO postgres';
+  EXECUTE 'GRANT ALL ON ALL SEQUENCES IN SCHEMA net TO postgres';
+  EXECUTE 'GRANT ALL ON ALL FUNCTIONS IN SCHEMA net TO postgres';
+
   -- service_role may enqueue work and read its response, but it cannot read
-  -- queued request headers. The pg_net owner and postgres retain ownership/
-  -- superuser access so the existing cron workers continue to operate.
+  -- queued request headers. The pg_net owner and postgres retain backend access.
   EXECUTE 'REVOKE ALL ON ALL TABLES IN SCHEMA net FROM PUBLIC, anon, authenticated, service_role';
 
   IF to_regclass('net.http_request_queue') IS NOT NULL THEN
