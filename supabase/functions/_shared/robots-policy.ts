@@ -8,6 +8,11 @@ export type RobotsRequestRate = {
   seconds: number;
 };
 
+export type RobotsContentSignalRule = {
+  path: string;
+  signals: string[];
+};
+
 export type RobotsPolicyDecision = {
   allowed: boolean;
   crawlDelaySeconds: number | null;
@@ -24,6 +29,7 @@ type RobotsPolicy = {
   requestRate: RobotsRequestRate | null;
   visitTimes: string[];
   contentSignals: string[];
+  contentSignalRules: RobotsContentSignalRule[];
 };
 
 type RobotsGroup = {
@@ -33,6 +39,7 @@ type RobotsGroup = {
   requestRates: RobotsRequestRate[];
   visitTimes: string[];
   contentSignals: string[];
+  contentSignalRules: RobotsContentSignalRule[];
 };
 
 type CachedPolicy = {
@@ -57,6 +64,7 @@ function emptyPolicy(temporaryFailure = false, denyAll = false): RobotsPolicy {
     requestRate: null,
     visitTimes: [],
     contentSignals: [],
+    contentSignalRules: [],
   };
 }
 
@@ -95,27 +103,47 @@ function parseRequestRate(value: string): RobotsRequestRate | null {
   return { requests, seconds };
 }
 
-function parseContentSignalValues(value: string): string[] {
-  return value.split(/[,;]/).map((signal) => signal.trim().toLowerCase()).filter(Boolean);
+function parseContentSignalDirective(value: string): {
+  path: string | null;
+  signals: string[];
+} {
+  const trimmed = value.trim();
+  const pathScoped = /^(\S+)\s+(.+)$/.exec(trimmed);
+  if (pathScoped && pathScoped[1].startsWith("/")) {
+    return {
+      path: pathScoped[1],
+      signals: pathScoped[2].split(/[,;]/).map((signal) => signal.trim().toLowerCase()).filter(Boolean),
+    };
+  }
+  return {
+    path: null,
+    signals: trimmed.split(/[,;]/).map((signal) => signal.trim().toLowerCase()).filter(Boolean),
+  };
 }
 
 function selectRobotsGroups(
   raw: string,
   userAgent: string,
-): { groups: RobotsGroup[]; globalContentSignals: string[] } {
+): {
+  groups: RobotsGroup[];
+  globalContentSignals: string[];
+  globalContentSignalRules: RobotsContentSignalRule[];
+} {
   const groups: RobotsGroup[] = [];
   const globalContentSignals: string[] = [];
+  const globalContentSignalRules: RobotsContentSignalRule[] = [];
   let agents: string[] = [];
   let rules: RobotsRule[] = [];
   let crawlDelays: number[] = [];
   let requestRates: RobotsRequestRate[] = [];
   let visitTimes: string[] = [];
   let contentSignals: string[] = [];
+  let contentSignalRules: RobotsContentSignalRule[] = [];
   let hasDirectives = false;
 
   const flush = () => {
     if (agents.length) {
-      groups.push({ agents, rules, crawlDelays, requestRates, visitTimes, contentSignals });
+      groups.push({ agents, rules, crawlDelays, requestRates, visitTimes, contentSignals, contentSignalRules });
     }
     agents = [];
     rules = [];
@@ -123,6 +151,7 @@ function selectRobotsGroups(
     requestRates = [];
     visitTimes = [];
     contentSignals = [];
+    contentSignalRules = [];
     hasDirectives = false;
   };
 
@@ -130,7 +159,9 @@ function selectRobotsGroups(
     const commentAt = sourceLine.indexOf("#");
     const line = (commentAt >= 0 ? sourceLine.slice(0, commentAt) : sourceLine).trim();
     if (!line) {
-      if (agents.length) flush();
+      // Empty lines do not end a robots group once it has directives. A new
+      // User-agent record is the actual group boundary.
+      if (agents.length && !hasDirectives) flush();
       continue;
     }
 
@@ -147,7 +178,12 @@ function selectRobotsGroups(
 
     if (!agents.length) {
       if (directive === "content-signal" && value) {
-        globalContentSignals.push(...parseContentSignalValues(value));
+        const parsed = parseContentSignalDirective(value);
+        if (parsed.path) {
+          globalContentSignalRules.push({ path: parsed.path, signals: parsed.signals });
+        } else {
+          globalContentSignals.push(...parsed.signals);
+        }
       }
       continue;
     }
@@ -166,7 +202,12 @@ function selectRobotsGroups(
     } else if (directive === "visit-time" && value) {
       visitTimes.push(value);
     } else if (directive === "content-signal" && value) {
-      contentSignals.push(...parseContentSignalValues(value));
+      const parsed = parseContentSignalDirective(value);
+      if (parsed.path) {
+        contentSignalRules.push({ path: parsed.path, signals: parsed.signals });
+      } else {
+        contentSignals.push(...parsed.signals);
+      }
     }
   }
   flush();
@@ -185,12 +226,14 @@ function selectRobotsGroups(
         .filter((match) => match.specificity === bestAgentSpecificity)
         .map((match) => match.group),
       globalContentSignals,
+      globalContentSignalRules,
     };
   }
 
   return {
     groups: groups.filter((group) => group.agents.includes("*")),
     globalContentSignals,
+    globalContentSignalRules,
   };
 }
 /**
@@ -213,6 +256,10 @@ export function parseRobotsPolicyText(
     ...selected.globalContentSignals,
     ...groups.flatMap((group) => group.contentSignals),
   ])];
+  const contentSignalRules = [
+    ...selected.globalContentSignalRules,
+    ...groups.flatMap((group) => group.contentSignalRules),
+  ];
 
   const requestRate = rates.sort((left, right) =>
     (right.seconds / right.requests) - (left.seconds / left.requests)
@@ -224,6 +271,7 @@ export function parseRobotsPolicyText(
     requestRate,
     visitTimes,
     contentSignals,
+    contentSignalRules,
   };
 }
 
@@ -386,12 +434,33 @@ export async function robotsPolicyForUrl(
 ): Promise<RobotsPolicyDecision> {
   const policy = await getRobotsPolicy(url.origin, userAgent);
   if (policy.temporaryFailure) throw new Error("robots_unavailable");
+  const requestPath = url.pathname + url.search;
+  const effectiveSignals = new Map<string, string>();
+  const applySignals = (signals: string[]) => {
+    for (const signal of signals) {
+      const separator = signal.indexOf("=");
+      if (separator <= 0) continue;
+      const key = signal.slice(0, separator).trim().toLowerCase();
+      const value = signal.slice(separator + 1).trim().toLowerCase();
+      if (key && value) effectiveSignals.set(key, key + "=" + value);
+    }
+  };
+
+  applySignals(policy.contentSignals);
+  const matchingSignalRules = policy.contentSignalRules
+    .filter((rule) => robotsPatternMatches(requestPath, rule.path))
+    .sort((left, right) =>
+      new TextEncoder().encode(left.path.replace(/[\*$]/g, "")).length -
+      new TextEncoder().encode(right.path.replace(/[\*$]/g, "")).length
+    );
+  for (const rule of matchingSignalRules) applySignals(rule.signals);
+
   return {
-    allowed: !policy.denyAll && isRobotsPathAllowed(url.pathname + url.search, policy.rules),
+    allowed: !policy.denyAll && isRobotsPathAllowed(requestPath, policy.rules),
     crawlDelaySeconds: policy.crawlDelaySeconds,
     requestRate: policy.requestRate,
     visitTimes: [...policy.visitTimes],
-    contentSignals: [...policy.contentSignals],
+    contentSignals: [...effectiveSignals.values()],
   };
 }
 
