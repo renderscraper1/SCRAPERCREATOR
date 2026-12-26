@@ -960,6 +960,16 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
   const fields = extracted.fields;
   const platform = detectPlatform(fetched.html, new Headers(), profile?.platform);
   const evidence = extracted.evidence;
+  const contentSignals = fetched.policy.contentSignals.map((signal) => signal.trim().toLowerCase());
+  const aiInputAllowed = !contentSignals.some((signal) => signal === "ai-input=no");
+  const aiTrainAllowed = !contentSignals.some((signal) => signal === "ai-train=no");
+  evidence._content_policy = {
+    source: "robots.txt",
+    signals: contentSignals,
+    ai_input_allowed: aiInputAllowed,
+    ai_train_allowed: aiTrainAllowed,
+    training_restriction_applies_to: "training_or_fine_tuning_only",
+  };
   const urlFallback = deriveUrlFallbackData(finalUrl.toString());
   if (!fields.name && urlFallback.name) {
     fields.name = urlFallback.name;
