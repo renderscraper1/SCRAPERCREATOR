@@ -67,13 +67,916 @@ CREATE TABLE IF NOT EXISTS private.product_reference_benchmark_pages (
     variant_review_status NOT IN ('confirmed', 'same_family_variant')
     OR product_family_key IS NOT NULL
   ),
+  CHECK (final_url IS NULL OR final_url ~ '^https?://[^[:space:]]+
+
+CREATE UNIQUE INDEX IF NOT EXISTS product_reference_benchmark_page_domain_gtin_uidx
+  ON private.product_reference_benchmark_pages (manifest_id, root_domain, reference_gtin)
+  WHERE reference_gtin IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS product_reference_benchmark_pages_partition_idx
+  ON private.product_reference_benchmark_pages (manifest_id, partition_name, root_domain);
+
+CREATE INDEX IF NOT EXISTS product_reference_benchmark_pages_gtin_idx
+  ON private.product_reference_benchmark_pages (manifest_id, reference_gtin)
+  WHERE reference_gtin IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS private.product_reference_field_annotations (
+  annotation_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  page_id uuid NOT NULL
+    REFERENCES private.product_reference_benchmark_pages(page_id) ON DELETE RESTRICT,
+  field_name text NOT NULL
+    CHECK (field_name IN (
+      'name', 'brand', 'category', 'subcategory',
+      'price', 'currency', 'image',
+      'ean_visible_on_page', 'product_gtin_identity'
+    )),
+  annotator_id text NOT NULL
+    CHECK (length(btrim(annotator_id)) BETWEEN 1 AND 128),
+  annotation_round smallint NOT NULL DEFAULT 1
+    CHECK (annotation_round > 0),
+  availability_status text NOT NULL
+    CHECK (availability_status IN (
+      'present', 'absent_not_published', 'not_applicable', 'indeterminate'
+    )),
+  observed_value jsonb,
+  normalized_value jsonb,
+  source_scope text NOT NULL
+    CHECK (source_scope IN (
+      'primary_product_page', 'retailer_category_page',
+      'manufacturer_reference', 'authoritative_registry',
+      'ean_reference_corpus', 'other_authoritative_source'
+    )),
+  source_url text,
+  evidence_excerpt text,
+  evidence_locator text,
+  evidence_page_sha256 text
+    CHECK (evidence_page_sha256 IS NULL OR evidence_page_sha256 ~ '^[0-9a-f]{64}$'),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  reviewed_at timestamptz,
+  UNIQUE (page_id, field_name, annotator_id, annotation_round),
+  CHECK (
+    (availability_status = 'present' AND observed_value IS NOT NULL)
+    OR
+    (availability_status <> 'present' AND observed_value IS NULL)
+  ),
+  CHECK (
+    field_name <> 'ean_visible_on_page'
+    OR source_scope = 'primary_product_page'
+  ),
+  CHECK (
+    field_name <> 'product_gtin_identity'
+    OR source_scope IN (
+      'manufacturer_reference', 'authoritative_registry', 'ean_reference_corpus'
+    )
+  ),
+  CHECK (
+    field_name <> 'ean_visible_on_page'
+    OR availability_status <> 'present'
+    OR jsonb_typeof(observed_value) = 'boolean'
+  ),
+  CHECK (
+    field_name <> 'product_gtin_identity'
+    OR availability_status <> 'present'
+    OR (
+      jsonb_typeof(observed_value) = 'string'
+      AND observed_value #>> '{}' ~ '^([0-9]{8}|[0-9]{12}|[0-9]{13}|[0-9]{14})
+  ON private.product_reference_field_annotations (page_id, field_name);
+
+CREATE TABLE IF NOT EXISTS private.product_reference_field_labels (
+  page_id uuid NOT NULL
+    REFERENCES private.product_reference_benchmark_pages(page_id) ON DELETE RESTRICT,
+  field_name text NOT NULL
+    CHECK (field_name IN (
+      'name', 'brand', 'category', 'subcategory',
+      'price', 'currency', 'image',
+      'ean_visible_on_page', 'product_gtin_identity'
+    )),
+  availability_status text NOT NULL
+    CHECK (availability_status IN (
+      'present', 'absent_not_published', 'not_applicable', 'indeterminate'
+    )),
+  reference_value jsonb,
+  normalized_value jsonb,
+  source_scope text NOT NULL
+    CHECK (source_scope IN (
+      'primary_product_page', 'retailer_category_page',
+      'manufacturer_reference', 'authoritative_registry',
+      'ean_reference_corpus', 'other_authoritative_source'
+    )),
+  source_url text,
+  evidence_excerpt text,
+  evidence_locator text,
+  evidence_page_sha256 text
+    CHECK (evidence_page_sha256 IS NULL OR evidence_page_sha256 ~ '^[0-9a-f]{64}$'),
+  annotation_count smallint NOT NULL
+    CHECK (annotation_count > 0),
+  adjudication_status text NOT NULL
+    CHECK (adjudication_status IN ('single_review', 'dual_agreement', 'adjudicated')),
+  adjudicator_id text,
+  adjudicated_at timestamptz NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (page_id, field_name),
+  CHECK (
+    (availability_status = 'present' AND reference_value IS NOT NULL)
+    OR
+    (availability_status <> 'present' AND reference_value IS NULL)
+  ),
+  CHECK (
+    adjudication_status <> 'adjudicated'
+    OR nullif(btrim(adjudicator_id), '') IS NOT NULL
+  ),
+  CHECK (
+    (adjudication_status = 'single_review' AND annotation_count = 1)
+    OR (adjudication_status = 'dual_agreement' AND annotation_count >= 2)
+    OR (adjudication_status = 'adjudicated' AND annotation_count >= 2)
+  ),
+  CHECK (
+    field_name <> 'ean_visible_on_page'
+    OR source_scope = 'primary_product_page'
+  ),
+  CHECK (
+    field_name <> 'product_gtin_identity'
+    OR source_scope IN (
+      'manufacturer_reference', 'authoritative_registry', 'ean_reference_corpus'
+    )
+  ),
+  CHECK (
+    field_name <> 'ean_visible_on_page'
+    OR availability_status <> 'present'
+    OR jsonb_typeof(reference_value) = 'boolean'
+  ),
+  CHECK (
+    field_name <> 'product_gtin_identity'
+    OR availability_status <> 'present'
+    OR (
+      jsonb_typeof(reference_value) = 'string'
+      AND reference_value #>> '{}' ~ '^([0-9]{8}|[0-9]{12}|[0-9]{13}|[0-9]{14})
+
+CREATE INDEX IF NOT EXISTS product_reference_field_labels_field_status_idx
+  ON private.product_reference_field_labels (field_name, availability_status);
+
+-- These private objects are usable only by the trusted service role.
+-- RLS remains enabled as defense in depth; service_role has BYPASSRLS.
+ALTER TABLE private.product_reference_benchmark_manifests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.product_reference_benchmark_pages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.product_reference_field_annotations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.product_reference_field_labels ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE
+  private.product_reference_benchmark_manifests,
+  private.product_reference_benchmark_pages,
+  private.product_reference_field_annotations,
+  private.product_reference_field_labels
+FROM PUBLIC, anon, authenticated;
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+  private.product_reference_benchmark_manifests,
+  private.product_reference_benchmark_pages,
+  private.product_reference_field_annotations,
+  private.product_reference_field_labels
+TO service_role;
+
+COMMENT ON TABLE private.product_reference_benchmark_manifests IS
+  'Versioned candidate/frozen benchmark definitions. split_manifest stores deterministic domain/product assignment and source provenance.';
+COMMENT ON TABLE private.product_reference_benchmark_pages IS
+  'Canonical public product-page sample per manifest. Stores page hash and capture metadata, not full HTML.';
+COMMENT ON TABLE private.product_reference_field_annotations IS
+  'Blind, individual annotator observations for product fields; one row per page/field/annotator/round.';
+COMMENT ON TABLE private.product_reference_field_labels IS
+  'Single adjudicated reference label per page/field with explicit present/absent/not-applicable/indeterminate status. EAN visibility and product GTIN identity are separate fields.';
+),
   CHECK (
     capture_status <> 'captured'
     OR (
       final_url IS NOT NULL
       AND captured_at IS NOT NULL
       AND page_sha256 IS NOT NULL
-      AND robots_status <> 'disallowed'
+      AND robots_status = 'allowed'
+    )
+  )
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS product_reference_benchmark_page_domain_gtin_uidx
+  ON private.product_reference_benchmark_pages (manifest_id, root_domain, reference_gtin)
+  WHERE reference_gtin IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS product_reference_benchmark_pages_partition_idx
+  ON private.product_reference_benchmark_pages (manifest_id, partition_name, root_domain);
+
+CREATE INDEX IF NOT EXISTS product_reference_benchmark_pages_gtin_idx
+  ON private.product_reference_benchmark_pages (manifest_id, reference_gtin)
+  WHERE reference_gtin IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS private.product_reference_field_annotations (
+  annotation_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  page_id uuid NOT NULL
+    REFERENCES private.product_reference_benchmark_pages(page_id) ON DELETE RESTRICT,
+  field_name text NOT NULL
+    CHECK (field_name IN (
+      'name', 'brand', 'category', 'subcategory',
+      'price', 'currency', 'image',
+      'ean_visible_on_page', 'product_gtin_identity'
+    )),
+  annotator_id text NOT NULL
+    CHECK (length(btrim(annotator_id)) BETWEEN 1 AND 128),
+  annotation_round smallint NOT NULL DEFAULT 1
+    CHECK (annotation_round > 0),
+  availability_status text NOT NULL
+    CHECK (availability_status IN (
+      'present', 'absent_not_published', 'not_applicable', 'indeterminate'
+    )),
+  observed_value jsonb,
+  normalized_value jsonb,
+  source_scope text NOT NULL
+    CHECK (source_scope IN (
+      'primary_product_page', 'retailer_category_page',
+      'manufacturer_reference', 'authoritative_registry',
+      'ean_reference_corpus', 'other_authoritative_source'
+    )),
+  source_url text,
+  evidence_excerpt text,
+  evidence_locator text,
+  evidence_page_sha256 text
+    CHECK (evidence_page_sha256 IS NULL OR evidence_page_sha256 ~ '^[0-9a-f]{64}$'),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  reviewed_at timestamptz,
+  UNIQUE (page_id, field_name, annotator_id, annotation_round),
+  CHECK (
+    (availability_status = 'present' AND observed_value IS NOT NULL)
+    OR
+    (availability_status <> 'present' AND observed_value IS NULL)
+  ),
+  CHECK (
+    field_name <> 'ean_visible_on_page'
+    OR source_scope = 'primary_product_page'
+  ),
+  CHECK (
+    field_name <> 'product_gtin_identity'
+    OR source_scope IN (
+      'manufacturer_reference', 'authoritative_registry', 'ean_reference_corpus'
+    )
+  )
+);
+
+CREATE INDEX IF NOT EXISTS product_reference_field_annotations_page_idx
+  ON private.product_reference_field_annotations (page_id, field_name);
+
+CREATE TABLE IF NOT EXISTS private.product_reference_field_labels (
+  page_id uuid NOT NULL
+    REFERENCES private.product_reference_benchmark_pages(page_id) ON DELETE RESTRICT,
+  field_name text NOT NULL
+    CHECK (field_name IN (
+      'name', 'brand', 'category', 'subcategory',
+      'price', 'currency', 'image',
+      'ean_visible_on_page', 'product_gtin_identity'
+    )),
+  availability_status text NOT NULL
+    CHECK (availability_status IN (
+      'present', 'absent_not_published', 'not_applicable', 'indeterminate'
+    )),
+  reference_value jsonb,
+  normalized_value jsonb,
+  source_scope text NOT NULL
+    CHECK (source_scope IN (
+      'primary_product_page', 'retailer_category_page',
+      'manufacturer_reference', 'authoritative_registry',
+      'ean_reference_corpus', 'other_authoritative_source'
+    )),
+  source_url text,
+  evidence_excerpt text,
+  evidence_locator text,
+  evidence_page_sha256 text
+    CHECK (evidence_page_sha256 IS NULL OR evidence_page_sha256 ~ '^[0-9a-f]{64}$'),
+  annotation_count smallint NOT NULL
+    CHECK (annotation_count > 0),
+  adjudication_status text NOT NULL
+    CHECK (adjudication_status IN ('single_review', 'dual_agreement', 'adjudicated')),
+  adjudicator_id text,
+  adjudicated_at timestamptz NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (page_id, field_name),
+  CHECK (
+    (availability_status = 'present' AND reference_value IS NOT NULL)
+    OR
+    (availability_status <> 'present' AND reference_value IS NULL)
+  ),
+  CHECK (
+    adjudication_status <> 'adjudicated'
+    OR nullif(btrim(adjudicator_id), '') IS NOT NULL
+  ),
+  CHECK (
+    field_name <> 'ean_visible_on_page'
+    OR source_scope = 'primary_product_page'
+  ),
+  CHECK (
+    field_name <> 'product_gtin_identity'
+    OR source_scope IN (
+      'manufacturer_reference', 'authoritative_registry', 'ean_reference_corpus'
+    )
+  )
+);
+
+CREATE INDEX IF NOT EXISTS product_reference_field_labels_field_status_idx
+  ON private.product_reference_field_labels (field_name, availability_status);
+
+-- These private objects are usable only by the trusted service role.
+-- RLS remains enabled as defense in depth; service_role has BYPASSRLS.
+ALTER TABLE private.product_reference_benchmark_manifests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.product_reference_benchmark_pages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.product_reference_field_annotations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.product_reference_field_labels ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE
+  private.product_reference_benchmark_manifests,
+  private.product_reference_benchmark_pages,
+  private.product_reference_field_annotations,
+  private.product_reference_field_labels
+FROM PUBLIC, anon, authenticated;
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+  private.product_reference_benchmark_manifests,
+  private.product_reference_benchmark_pages,
+  private.product_reference_field_annotations,
+  private.product_reference_field_labels
+TO service_role;
+
+COMMENT ON TABLE private.product_reference_benchmark_manifests IS
+  'Versioned candidate/frozen benchmark definitions. split_manifest stores deterministic domain/product assignment and source provenance.';
+COMMENT ON TABLE private.product_reference_benchmark_pages IS
+  'Canonical public product-page sample per manifest. Stores page hash and capture metadata, not full HTML.';
+COMMENT ON TABLE private.product_reference_field_annotations IS
+  'Blind, individual annotator observations for product fields; one row per page/field/annotator/round.';
+COMMENT ON TABLE private.product_reference_field_labels IS
+  'Single adjudicated reference label per page/field with explicit present/absent/not-applicable/indeterminate status. EAN visibility and product GTIN identity are separate fields.';
+
+    )
+  )
+);
+
+CREATE INDEX IF NOT EXISTS product_reference_field_annotations_page_idx
+  ON private.product_reference_field_annotations (page_id, field_name);
+
+CREATE TABLE IF NOT EXISTS private.product_reference_field_labels (
+  page_id uuid NOT NULL
+    REFERENCES private.product_reference_benchmark_pages(page_id) ON DELETE RESTRICT,
+  field_name text NOT NULL
+    CHECK (field_name IN (
+      'name', 'brand', 'category', 'subcategory',
+      'price', 'currency', 'image',
+      'ean_visible_on_page', 'product_gtin_identity'
+    )),
+  availability_status text NOT NULL
+    CHECK (availability_status IN (
+      'present', 'absent_not_published', 'not_applicable', 'indeterminate'
+    )),
+  reference_value jsonb,
+  normalized_value jsonb,
+  source_scope text NOT NULL
+    CHECK (source_scope IN (
+      'primary_product_page', 'retailer_category_page',
+      'manufacturer_reference', 'authoritative_registry',
+      'ean_reference_corpus', 'other_authoritative_source'
+    )),
+  source_url text,
+  evidence_excerpt text,
+  evidence_locator text,
+  evidence_page_sha256 text
+    CHECK (evidence_page_sha256 IS NULL OR evidence_page_sha256 ~ '^[0-9a-f]{64}$'),
+  annotation_count smallint NOT NULL
+    CHECK (annotation_count > 0),
+  adjudication_status text NOT NULL
+    CHECK (adjudication_status IN ('single_review', 'dual_agreement', 'adjudicated')),
+  adjudicator_id text,
+  adjudicated_at timestamptz NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (page_id, field_name),
+  CHECK (
+    (availability_status = 'present' AND reference_value IS NOT NULL)
+    OR
+    (availability_status <> 'present' AND reference_value IS NULL)
+  ),
+  CHECK (
+    adjudication_status <> 'adjudicated'
+    OR nullif(btrim(adjudicator_id), '') IS NOT NULL
+  ),
+  CHECK (
+    field_name <> 'ean_visible_on_page'
+    OR source_scope = 'primary_product_page'
+  ),
+  CHECK (
+    field_name <> 'product_gtin_identity'
+    OR source_scope IN (
+      'manufacturer_reference', 'authoritative_registry', 'ean_reference_corpus'
+    )
+  )
+);
+
+CREATE INDEX IF NOT EXISTS product_reference_field_labels_field_status_idx
+  ON private.product_reference_field_labels (field_name, availability_status);
+
+-- These private objects are usable only by the trusted service role.
+-- RLS remains enabled as defense in depth; service_role has BYPASSRLS.
+ALTER TABLE private.product_reference_benchmark_manifests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.product_reference_benchmark_pages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.product_reference_field_annotations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.product_reference_field_labels ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE
+  private.product_reference_benchmark_manifests,
+  private.product_reference_benchmark_pages,
+  private.product_reference_field_annotations,
+  private.product_reference_field_labels
+FROM PUBLIC, anon, authenticated;
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+  private.product_reference_benchmark_manifests,
+  private.product_reference_benchmark_pages,
+  private.product_reference_field_annotations,
+  private.product_reference_field_labels
+TO service_role;
+
+COMMENT ON TABLE private.product_reference_benchmark_manifests IS
+  'Versioned candidate/frozen benchmark definitions. split_manifest stores deterministic domain/product assignment and source provenance.';
+COMMENT ON TABLE private.product_reference_benchmark_pages IS
+  'Canonical public product-page sample per manifest. Stores page hash and capture metadata, not full HTML.';
+COMMENT ON TABLE private.product_reference_field_annotations IS
+  'Blind, individual annotator observations for product fields; one row per page/field/annotator/round.';
+COMMENT ON TABLE private.product_reference_field_labels IS
+  'Single adjudicated reference label per page/field with explicit present/absent/not-applicable/indeterminate status. EAN visibility and product GTIN identity are separate fields.';
+),
+  CHECK (
+    capture_status <> 'captured'
+    OR (
+      final_url IS NOT NULL
+      AND captured_at IS NOT NULL
+      AND page_sha256 IS NOT NULL
+      AND robots_status = 'allowed'
+    )
+  )
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS product_reference_benchmark_page_domain_gtin_uidx
+  ON private.product_reference_benchmark_pages (manifest_id, root_domain, reference_gtin)
+  WHERE reference_gtin IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS product_reference_benchmark_pages_partition_idx
+  ON private.product_reference_benchmark_pages (manifest_id, partition_name, root_domain);
+
+CREATE INDEX IF NOT EXISTS product_reference_benchmark_pages_gtin_idx
+  ON private.product_reference_benchmark_pages (manifest_id, reference_gtin)
+  WHERE reference_gtin IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS private.product_reference_field_annotations (
+  annotation_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  page_id uuid NOT NULL
+    REFERENCES private.product_reference_benchmark_pages(page_id) ON DELETE RESTRICT,
+  field_name text NOT NULL
+    CHECK (field_name IN (
+      'name', 'brand', 'category', 'subcategory',
+      'price', 'currency', 'image',
+      'ean_visible_on_page', 'product_gtin_identity'
+    )),
+  annotator_id text NOT NULL
+    CHECK (length(btrim(annotator_id)) BETWEEN 1 AND 128),
+  annotation_round smallint NOT NULL DEFAULT 1
+    CHECK (annotation_round > 0),
+  availability_status text NOT NULL
+    CHECK (availability_status IN (
+      'present', 'absent_not_published', 'not_applicable', 'indeterminate'
+    )),
+  observed_value jsonb,
+  normalized_value jsonb,
+  source_scope text NOT NULL
+    CHECK (source_scope IN (
+      'primary_product_page', 'retailer_category_page',
+      'manufacturer_reference', 'authoritative_registry',
+      'ean_reference_corpus', 'other_authoritative_source'
+    )),
+  source_url text,
+  evidence_excerpt text,
+  evidence_locator text,
+  evidence_page_sha256 text
+    CHECK (evidence_page_sha256 IS NULL OR evidence_page_sha256 ~ '^[0-9a-f]{64}$'),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  reviewed_at timestamptz,
+  UNIQUE (page_id, field_name, annotator_id, annotation_round),
+  CHECK (
+    (availability_status = 'present' AND observed_value IS NOT NULL)
+    OR
+    (availability_status <> 'present' AND observed_value IS NULL)
+  ),
+  CHECK (
+    field_name <> 'ean_visible_on_page'
+    OR source_scope = 'primary_product_page'
+  ),
+  CHECK (
+    field_name <> 'product_gtin_identity'
+    OR source_scope IN (
+      'manufacturer_reference', 'authoritative_registry', 'ean_reference_corpus'
+    )
+  )
+);
+
+CREATE INDEX IF NOT EXISTS product_reference_field_annotations_page_idx
+  ON private.product_reference_field_annotations (page_id, field_name);
+
+CREATE TABLE IF NOT EXISTS private.product_reference_field_labels (
+  page_id uuid NOT NULL
+    REFERENCES private.product_reference_benchmark_pages(page_id) ON DELETE RESTRICT,
+  field_name text NOT NULL
+    CHECK (field_name IN (
+      'name', 'brand', 'category', 'subcategory',
+      'price', 'currency', 'image',
+      'ean_visible_on_page', 'product_gtin_identity'
+    )),
+  availability_status text NOT NULL
+    CHECK (availability_status IN (
+      'present', 'absent_not_published', 'not_applicable', 'indeterminate'
+    )),
+  reference_value jsonb,
+  normalized_value jsonb,
+  source_scope text NOT NULL
+    CHECK (source_scope IN (
+      'primary_product_page', 'retailer_category_page',
+      'manufacturer_reference', 'authoritative_registry',
+      'ean_reference_corpus', 'other_authoritative_source'
+    )),
+  source_url text,
+  evidence_excerpt text,
+  evidence_locator text,
+  evidence_page_sha256 text
+    CHECK (evidence_page_sha256 IS NULL OR evidence_page_sha256 ~ '^[0-9a-f]{64}$'),
+  annotation_count smallint NOT NULL
+    CHECK (annotation_count > 0),
+  adjudication_status text NOT NULL
+    CHECK (adjudication_status IN ('single_review', 'dual_agreement', 'adjudicated')),
+  adjudicator_id text,
+  adjudicated_at timestamptz NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (page_id, field_name),
+  CHECK (
+    (availability_status = 'present' AND reference_value IS NOT NULL)
+    OR
+    (availability_status <> 'present' AND reference_value IS NULL)
+  ),
+  CHECK (
+    adjudication_status <> 'adjudicated'
+    OR nullif(btrim(adjudicator_id), '') IS NOT NULL
+  ),
+  CHECK (
+    field_name <> 'ean_visible_on_page'
+    OR source_scope = 'primary_product_page'
+  ),
+  CHECK (
+    field_name <> 'product_gtin_identity'
+    OR source_scope IN (
+      'manufacturer_reference', 'authoritative_registry', 'ean_reference_corpus'
+    )
+  )
+);
+
+CREATE INDEX IF NOT EXISTS product_reference_field_labels_field_status_idx
+  ON private.product_reference_field_labels (field_name, availability_status);
+
+-- These private objects are usable only by the trusted service role.
+-- RLS remains enabled as defense in depth; service_role has BYPASSRLS.
+ALTER TABLE private.product_reference_benchmark_manifests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.product_reference_benchmark_pages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.product_reference_field_annotations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.product_reference_field_labels ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE
+  private.product_reference_benchmark_manifests,
+  private.product_reference_benchmark_pages,
+  private.product_reference_field_annotations,
+  private.product_reference_field_labels
+FROM PUBLIC, anon, authenticated;
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+  private.product_reference_benchmark_manifests,
+  private.product_reference_benchmark_pages,
+  private.product_reference_field_annotations,
+  private.product_reference_field_labels
+TO service_role;
+
+COMMENT ON TABLE private.product_reference_benchmark_manifests IS
+  'Versioned candidate/frozen benchmark definitions. split_manifest stores deterministic domain/product assignment and source provenance.';
+COMMENT ON TABLE private.product_reference_benchmark_pages IS
+  'Canonical public product-page sample per manifest. Stores page hash and capture metadata, not full HTML.';
+COMMENT ON TABLE private.product_reference_field_annotations IS
+  'Blind, individual annotator observations for product fields; one row per page/field/annotator/round.';
+COMMENT ON TABLE private.product_reference_field_labels IS
+  'Single adjudicated reference label per page/field with explicit present/absent/not-applicable/indeterminate status. EAN visibility and product GTIN identity are separate fields.';
+
+    )
+  )
+);
+
+CREATE INDEX IF NOT EXISTS product_reference_field_labels_field_status_idx
+  ON private.product_reference_field_labels (field_name, availability_status);
+
+-- These private objects are usable only by the trusted service role.
+-- RLS remains enabled as defense in depth; service_role has BYPASSRLS.
+ALTER TABLE private.product_reference_benchmark_manifests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.product_reference_benchmark_pages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.product_reference_field_annotations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.product_reference_field_labels ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE
+  private.product_reference_benchmark_manifests,
+  private.product_reference_benchmark_pages,
+  private.product_reference_field_annotations,
+  private.product_reference_field_labels
+FROM PUBLIC, anon, authenticated;
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+  private.product_reference_benchmark_manifests,
+  private.product_reference_benchmark_pages,
+  private.product_reference_field_annotations,
+  private.product_reference_field_labels
+TO service_role;
+
+COMMENT ON TABLE private.product_reference_benchmark_manifests IS
+  'Versioned candidate/frozen benchmark definitions. split_manifest stores deterministic domain/product assignment and source provenance.';
+COMMENT ON TABLE private.product_reference_benchmark_pages IS
+  'Canonical public product-page sample per manifest. Stores page hash and capture metadata, not full HTML.';
+COMMENT ON TABLE private.product_reference_field_annotations IS
+  'Blind, individual annotator observations for product fields; one row per page/field/annotator/round.';
+COMMENT ON TABLE private.product_reference_field_labels IS
+  'Single adjudicated reference label per page/field with explicit present/absent/not-applicable/indeterminate status. EAN visibility and product GTIN identity are separate fields.';
+),
+  CHECK (
+    capture_status <> 'captured'
+    OR (
+      final_url IS NOT NULL
+      AND captured_at IS NOT NULL
+      AND page_sha256 IS NOT NULL
+      AND robots_status = 'allowed'
+    )
+  )
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS product_reference_benchmark_page_domain_gtin_uidx
+  ON private.product_reference_benchmark_pages (manifest_id, root_domain, reference_gtin)
+  WHERE reference_gtin IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS product_reference_benchmark_pages_partition_idx
+  ON private.product_reference_benchmark_pages (manifest_id, partition_name, root_domain);
+
+CREATE INDEX IF NOT EXISTS product_reference_benchmark_pages_gtin_idx
+  ON private.product_reference_benchmark_pages (manifest_id, reference_gtin)
+  WHERE reference_gtin IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS private.product_reference_field_annotations (
+  annotation_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  page_id uuid NOT NULL
+    REFERENCES private.product_reference_benchmark_pages(page_id) ON DELETE RESTRICT,
+  field_name text NOT NULL
+    CHECK (field_name IN (
+      'name', 'brand', 'category', 'subcategory',
+      'price', 'currency', 'image',
+      'ean_visible_on_page', 'product_gtin_identity'
+    )),
+  annotator_id text NOT NULL
+    CHECK (length(btrim(annotator_id)) BETWEEN 1 AND 128),
+  annotation_round smallint NOT NULL DEFAULT 1
+    CHECK (annotation_round > 0),
+  availability_status text NOT NULL
+    CHECK (availability_status IN (
+      'present', 'absent_not_published', 'not_applicable', 'indeterminate'
+    )),
+  observed_value jsonb,
+  normalized_value jsonb,
+  source_scope text NOT NULL
+    CHECK (source_scope IN (
+      'primary_product_page', 'retailer_category_page',
+      'manufacturer_reference', 'authoritative_registry',
+      'ean_reference_corpus', 'other_authoritative_source'
+    )),
+  source_url text,
+  evidence_excerpt text,
+  evidence_locator text,
+  evidence_page_sha256 text
+    CHECK (evidence_page_sha256 IS NULL OR evidence_page_sha256 ~ '^[0-9a-f]{64}$'),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  reviewed_at timestamptz,
+  UNIQUE (page_id, field_name, annotator_id, annotation_round),
+  CHECK (
+    (availability_status = 'present' AND observed_value IS NOT NULL)
+    OR
+    (availability_status <> 'present' AND observed_value IS NULL)
+  ),
+  CHECK (
+    field_name <> 'ean_visible_on_page'
+    OR source_scope = 'primary_product_page'
+  ),
+  CHECK (
+    field_name <> 'product_gtin_identity'
+    OR source_scope IN (
+      'manufacturer_reference', 'authoritative_registry', 'ean_reference_corpus'
+    )
+  )
+);
+
+CREATE INDEX IF NOT EXISTS product_reference_field_annotations_page_idx
+  ON private.product_reference_field_annotations (page_id, field_name);
+
+CREATE TABLE IF NOT EXISTS private.product_reference_field_labels (
+  page_id uuid NOT NULL
+    REFERENCES private.product_reference_benchmark_pages(page_id) ON DELETE RESTRICT,
+  field_name text NOT NULL
+    CHECK (field_name IN (
+      'name', 'brand', 'category', 'subcategory',
+      'price', 'currency', 'image',
+      'ean_visible_on_page', 'product_gtin_identity'
+    )),
+  availability_status text NOT NULL
+    CHECK (availability_status IN (
+      'present', 'absent_not_published', 'not_applicable', 'indeterminate'
+    )),
+  reference_value jsonb,
+  normalized_value jsonb,
+  source_scope text NOT NULL
+    CHECK (source_scope IN (
+      'primary_product_page', 'retailer_category_page',
+      'manufacturer_reference', 'authoritative_registry',
+      'ean_reference_corpus', 'other_authoritative_source'
+    )),
+  source_url text,
+  evidence_excerpt text,
+  evidence_locator text,
+  evidence_page_sha256 text
+    CHECK (evidence_page_sha256 IS NULL OR evidence_page_sha256 ~ '^[0-9a-f]{64}$'),
+  annotation_count smallint NOT NULL
+    CHECK (annotation_count > 0),
+  adjudication_status text NOT NULL
+    CHECK (adjudication_status IN ('single_review', 'dual_agreement', 'adjudicated')),
+  adjudicator_id text,
+  adjudicated_at timestamptz NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (page_id, field_name),
+  CHECK (
+    (availability_status = 'present' AND reference_value IS NOT NULL)
+    OR
+    (availability_status <> 'present' AND reference_value IS NULL)
+  ),
+  CHECK (
+    adjudication_status <> 'adjudicated'
+    OR nullif(btrim(adjudicator_id), '') IS NOT NULL
+  ),
+  CHECK (
+    field_name <> 'ean_visible_on_page'
+    OR source_scope = 'primary_product_page'
+  ),
+  CHECK (
+    field_name <> 'product_gtin_identity'
+    OR source_scope IN (
+      'manufacturer_reference', 'authoritative_registry', 'ean_reference_corpus'
+    )
+  )
+);
+
+CREATE INDEX IF NOT EXISTS product_reference_field_labels_field_status_idx
+  ON private.product_reference_field_labels (field_name, availability_status);
+
+-- These private objects are usable only by the trusted service role.
+-- RLS remains enabled as defense in depth; service_role has BYPASSRLS.
+ALTER TABLE private.product_reference_benchmark_manifests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.product_reference_benchmark_pages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.product_reference_field_annotations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.product_reference_field_labels ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE
+  private.product_reference_benchmark_manifests,
+  private.product_reference_benchmark_pages,
+  private.product_reference_field_annotations,
+  private.product_reference_field_labels
+FROM PUBLIC, anon, authenticated;
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+  private.product_reference_benchmark_manifests,
+  private.product_reference_benchmark_pages,
+  private.product_reference_field_annotations,
+  private.product_reference_field_labels
+TO service_role;
+
+COMMENT ON TABLE private.product_reference_benchmark_manifests IS
+  'Versioned candidate/frozen benchmark definitions. split_manifest stores deterministic domain/product assignment and source provenance.';
+COMMENT ON TABLE private.product_reference_benchmark_pages IS
+  'Canonical public product-page sample per manifest. Stores page hash and capture metadata, not full HTML.';
+COMMENT ON TABLE private.product_reference_field_annotations IS
+  'Blind, individual annotator observations for product fields; one row per page/field/annotator/round.';
+COMMENT ON TABLE private.product_reference_field_labels IS
+  'Single adjudicated reference label per page/field with explicit present/absent/not-applicable/indeterminate status. EAN visibility and product GTIN identity are separate fields.';
+
+    )
+  )
+);
+
+CREATE INDEX IF NOT EXISTS product_reference_field_annotations_page_idx
+  ON private.product_reference_field_annotations (page_id, field_name);
+
+CREATE TABLE IF NOT EXISTS private.product_reference_field_labels (
+  page_id uuid NOT NULL
+    REFERENCES private.product_reference_benchmark_pages(page_id) ON DELETE RESTRICT,
+  field_name text NOT NULL
+    CHECK (field_name IN (
+      'name', 'brand', 'category', 'subcategory',
+      'price', 'currency', 'image',
+      'ean_visible_on_page', 'product_gtin_identity'
+    )),
+  availability_status text NOT NULL
+    CHECK (availability_status IN (
+      'present', 'absent_not_published', 'not_applicable', 'indeterminate'
+    )),
+  reference_value jsonb,
+  normalized_value jsonb,
+  source_scope text NOT NULL
+    CHECK (source_scope IN (
+      'primary_product_page', 'retailer_category_page',
+      'manufacturer_reference', 'authoritative_registry',
+      'ean_reference_corpus', 'other_authoritative_source'
+    )),
+  source_url text,
+  evidence_excerpt text,
+  evidence_locator text,
+  evidence_page_sha256 text
+    CHECK (evidence_page_sha256 IS NULL OR evidence_page_sha256 ~ '^[0-9a-f]{64}$'),
+  annotation_count smallint NOT NULL
+    CHECK (annotation_count > 0),
+  adjudication_status text NOT NULL
+    CHECK (adjudication_status IN ('single_review', 'dual_agreement', 'adjudicated')),
+  adjudicator_id text,
+  adjudicated_at timestamptz NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (page_id, field_name),
+  CHECK (
+    (availability_status = 'present' AND reference_value IS NOT NULL)
+    OR
+    (availability_status <> 'present' AND reference_value IS NULL)
+  ),
+  CHECK (
+    adjudication_status <> 'adjudicated'
+    OR nullif(btrim(adjudicator_id), '') IS NOT NULL
+  ),
+  CHECK (
+    field_name <> 'ean_visible_on_page'
+    OR source_scope = 'primary_product_page'
+  ),
+  CHECK (
+    field_name <> 'product_gtin_identity'
+    OR source_scope IN (
+      'manufacturer_reference', 'authoritative_registry', 'ean_reference_corpus'
+    )
+  )
+);
+
+CREATE INDEX IF NOT EXISTS product_reference_field_labels_field_status_idx
+  ON private.product_reference_field_labels (field_name, availability_status);
+
+-- These private objects are usable only by the trusted service role.
+-- RLS remains enabled as defense in depth; service_role has BYPASSRLS.
+ALTER TABLE private.product_reference_benchmark_manifests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.product_reference_benchmark_pages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.product_reference_field_annotations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.product_reference_field_labels ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE
+  private.product_reference_benchmark_manifests,
+  private.product_reference_benchmark_pages,
+  private.product_reference_field_annotations,
+  private.product_reference_field_labels
+FROM PUBLIC, anon, authenticated;
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+  private.product_reference_benchmark_manifests,
+  private.product_reference_benchmark_pages,
+  private.product_reference_field_annotations,
+  private.product_reference_field_labels
+TO service_role;
+
+COMMENT ON TABLE private.product_reference_benchmark_manifests IS
+  'Versioned candidate/frozen benchmark definitions. split_manifest stores deterministic domain/product assignment and source provenance.';
+COMMENT ON TABLE private.product_reference_benchmark_pages IS
+  'Canonical public product-page sample per manifest. Stores page hash and capture metadata, not full HTML.';
+COMMENT ON TABLE private.product_reference_field_annotations IS
+  'Blind, individual annotator observations for product fields; one row per page/field/annotator/round.';
+COMMENT ON TABLE private.product_reference_field_labels IS
+  'Single adjudicated reference label per page/field with explicit present/absent/not-applicable/indeterminate status. EAN visibility and product GTIN identity are separate fields.';
+),
+  CHECK (
+    capture_status <> 'captured'
+    OR (
+      final_url IS NOT NULL
+      AND captured_at IS NOT NULL
+      AND page_sha256 IS NOT NULL
+      AND robots_status = 'allowed'
     )
   )
 );
