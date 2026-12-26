@@ -11,7 +11,7 @@ The private reference schema stores four separate layers:
 3. Blind individual annotations, one row per page/field/annotator/round.
 4. A single final adjudicated label per page/field.
 
-The tables are private, RLS-enabled and granted only to `service_role`. They do not expose URLs, labels or page content to `anon` or `authenticated`.
+The tables are private, RLS-enabled and granted only to `service_role`. They do not expose URLs, labels or page content to `anon` or `authenticated`. A page may be marked captured only after an explicit `robots.txt` allow result; unknown or disallowed access is not accepted as a successful capture.
 
 ## Field availability states
 
