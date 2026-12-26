@@ -166,6 +166,20 @@ jobs:
           fi
           cp supabase/migration-templates/product_extraction_queue_backlog_counter.sql "$migration_file"
           echo "Generated extraction backlog counter migration through the Supabase CLI: $migration_file"
+      - name: Generate source-page-only product category admission fast-path migration with the Supabase CLI
+        shell: bash
+        run: |
+          migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_site_product_candidate_admission_source_category_fast_path.sql' -print -quit)"
+          if [[ -z "$migration_file" ]]; then
+            supabase migration new site_product_candidate_admission_source_category_fast_path
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_site_product_candidate_admission_source_category_fast_path.sql' -print -quit)"
+          fi
+          if [[ -z "$migration_file" ]]; then
+            echo "Supabase CLI did not create the source-page-only admission fast-path migration" >&2
+            exit 1
+          fi
+          cp supabase/migration-templates/site_product_candidate_admission_source_category_fast_path.sql "$migration_file"
+          echo "Generated source-page-only candidate admission fast-path migration: $migration_file"
       - name: Generate the product URL fallback name repair migration with the Supabase CLI
         shell: bash
         run: |

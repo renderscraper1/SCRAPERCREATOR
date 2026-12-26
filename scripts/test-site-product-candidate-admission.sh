@@ -6,6 +6,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MIGRATION_FILE="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_site_product_candidate_admission_performance.sql' -print -quit)"
 COUNTER_MIGRATION_FILE="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_product_extraction_queue_backlog_counter.sql' -print -quit)"
+FASTPATH_MIGRATION_FILE="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_site_product_candidate_admission_source_category_fast_path.sql' -print -quit)"
 
 if [[ -z "$MIGRATION_FILE" ]]; then
   echo "FAIL: Supabase CLI-generated candidate-admission migration was not found" >&2
@@ -13,6 +14,10 @@ if [[ -z "$MIGRATION_FILE" ]]; then
 fi
 if [[ -z "$COUNTER_MIGRATION_FILE" ]]; then
   echo "FAIL: Supabase CLI-generated extraction backlog-counter migration was not found" >&2
+  exit 1
+fi
+if [[ -z "$FASTPATH_MIGRATION_FILE" ]]; then
+  echo "FAIL: source-page-only candidate admission fast-path migration was not found" >&2
   exit 1
 fi
 
@@ -31,6 +36,7 @@ SQL
 
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$COUNTER_MIGRATION_FILE"
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/product-extraction-queue-backlog-counter.sql"
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$FASTPATH_MIGRATION_FILE"
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/site-product-candidate-admission.sql"
 
 # Prove that all three scheduled workers can serialize admission at the

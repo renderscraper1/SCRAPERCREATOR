@@ -76,17 +76,16 @@ CREATE TABLE public.site_crawl_candidates (
   last_seen_at timestamptz NOT NULL DEFAULT now()
 );
 
--- The real resolver is covered by its own migration and tests. This deterministic
--- stand-in verifies that admission still invokes the fallback for selected rows.
+-- The real resolver is covered by its own migration and tests.
+-- Candidate admission must not invoke it: category resolution is deliberately
+-- deferred until after the fast queue-admission path.
 CREATE FUNCTION public.resolve_site_product_category_id(p_domain text, p_url text)
 RETURNS uuid
-LANGUAGE sql
+LANGUAGE plpgsql
 STABLE
 SET search_path TO 'public'
 AS $function$
-  SELECT CASE
-    WHEN p_url LIKE '%/resolver-fallback/%'
-      THEN '22222222-2222-2222-2222-222222222222'::uuid
-    ELSE NULL
-  END;
+BEGIN
+  RAISE EXCEPTION 'candidate admission must not invoke the JSONB category resolver';
+END;
 $function$;
