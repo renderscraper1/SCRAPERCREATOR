@@ -126,3 +126,19 @@ test("Gemini skips EAN requests when the page excerpt has no valid GTIN evidence
   expect(source).toContain("ai_skipped_fields");
   expect(core).toContain("export function planGeminiEnrichmentFields(");
 });
+
+test("legacy Visit-time directives fail closed before fetching product-page content", async () => {
+  const source = await readFile(
+    resolve(process.cwd(), "supabase/functions/universal-product-extractor/index.ts"),
+    "utf8",
+  );
+  const fetchStart = source.indexOf("async function fetchHtml(");
+  const fetchEnd = source.indexOf("async function ", fetchStart + 20);
+  expect(fetchStart).toBeGreaterThanOrEqual(0);
+  const fetchHtml = source.slice(fetchStart, fetchEnd > fetchStart ? fetchEnd : undefined);
+  const visitGate = fetchHtml.indexOf("robotsPolicy.visitTimes.length > 0");
+  const pageFetch = fetchHtml.indexOf("const controller = new AbortController()");
+  expect(visitGate).toBeGreaterThanOrEqual(0);
+  expect(pageFetch).toBeGreaterThan(visitGate);
+  expect(fetchHtml).toContain("robots_visit_time_unenforced");
+});
