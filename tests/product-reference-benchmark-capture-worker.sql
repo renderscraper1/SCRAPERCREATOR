@@ -1,0 +1,236 @@
+\set ON_ERROR_STOP on
+
+CREATE SCHEMA IF NOT EXISTS private;
+
+DO $roles$
+BEGIN
+  CREATE ROLE service_role NOLOGIN;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END;
+$roles$;
+DO $roles$
+BEGIN
+  CREATE ROLE anon NOLOGIN;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END;
+$roles$;
+DO $roles$
+BEGIN
+  CREATE ROLE authenticated NOLOGIN;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END;
+$roles$;
+
+CREATE TABLE private.product_reference_benchmark_manifests (
+  manifest_id uuid PRIMARY KEY,
+  status text NOT NULL
+);
+
+CREATE TABLE private.product_reference_benchmark_pages (
+  page_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  manifest_id uuid NOT NULL REFERENCES private.product_reference_benchmark_manifests(manifest_id),
+  reference_url text NOT NULL,
+  root_domain text NOT NULL,
+  partition_name text NOT NULL,
+  reference_gtin text,
+  product_family_key text,
+  variant_key text,
+  variant_review_status text NOT NULL,
+  capture_status text NOT NULL DEFAULT 'pending',
+  robots_status text NOT NULL,
+  final_url text,
+  captured_at timestamptz,
+  http_status integer,
+  page_sha256 text,
+  capture_metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+\ir ../supabase/migrations/20261227034000_product_reference_benchmark_capture_worker.sql
+-- Applying twice proves the additive migration is re-runnable on the same schema.
+\ir ../supabase/migrations/20261227034000_product_reference_benchmark_capture_worker.sql
+
+INSERT INTO private.product_reference_benchmark_manifests(manifest_id, status)
+VALUES
+  ('00000000-0000-4000-8000-000000000001', 'candidate'),
+  ('00000000-0000-4000-8000-000000000002', 'archived');
+
+INSERT INTO private.product_reference_benchmark_pages
+  (page_id, manifest_id, reference_url, root_domain, partition_name,
+   variant_review_status, capture_status, robots_status, capture_metadata)
+VALUES
+  ('00000000-0000-4000-8000-000000000011', '00000000-0000-4000-8000-000000000001',
+   'https://alpha.example.test/product/1', 'alpha.example.test', 'holdout',
+   'confirmed', 'pending', 'allowed',
+   '{"product_page_url_review":{"classification":"confirmed_product_detail"},"url_type_review":{"classification":"confirmed_product_detail"}}'),
+  ('00000000-0000-4000-8000-000000000012', '00000000-0000-4000-8000-000000000001',
+   'https://alpha.example.test/product/2', 'alpha.example.test', 'holdout',
+   'confirmed', 'pending', 'allowed',
+   '{"product_page_url_review":{"classification":"confirmed_product_detail"},"url_type_review":{"classification":"confirmed_product_detail"}}'),
+  ('00000000-0000-4000-8000-000000000013', '00000000-0000-4000-8000-000000000001',
+   'https://beta.example.test/product/1', 'beta.example.test', 'holdout',
+   'same_family_variant', 'pending', 'allowed',
+   '{"product_page_url_review":{"classification":"confirmed_product_detail"},"url_type_review":{"classification":"confirmed_product_detail"}}'),
+  ('00000000-0000-4000-8000-000000000014', '00000000-0000-4000-8000-000000000001',
+   'https://unknown.example.test/product/1', 'unknown.example.test', 'holdout',
+   'confirmed', 'pending', 'unknown',
+   '{"product_page_url_review":{"classification":"confirmed_product_detail"},"url_type_review":{"classification":"confirmed_product_detail"}}'),
+  ('00000000-0000-4000-8000-000000000015', '00000000-0000-4000-8000-000000000001',
+   'https://listing.example.test/category/a', 'listing.example.test', 'holdout',
+   'confirmed', 'pending', 'allowed',
+   '{"product_page_url_review":{"classification":"confirmed_product_detail"},"url_type_review":{"classification":"confirmed_category_listing"}}'),
+  ('00000000-0000-4000-8000-000000000016', '00000000-0000-4000-8000-000000000001',
+   'https://ambiguous.example.test/product/1', 'ambiguous.example.test', 'holdout',
+   'ambiguous', 'pending', 'allowed',
+   '{"product_page_url_review":{"classification":"confirmed_product_detail"},"url_type_review":{"classification":"confirmed_product_detail"}}'),
+  ('00000000-0000-4000-8000-000000000017', '00000000-0000-4000-8000-000000000002',
+   'https://archived.example.test/product/1', 'archived.example.test', 'holdout',
+   'confirmed', 'pending', 'allowed',
+   '{"product_page_url_review":{"classification":"confirmed_product_detail"},"url_type_review":{"classification":"confirmed_product_detail"}}');
+
+CREATE TEMP TABLE benchmark_claimed_test AS
+SELECT * FROM public.claim_product_reference_benchmark_capture_jobs(5, 600, 'integration-test-worker');
+
+DO $test$
+DECLARE
+  v_count integer;
+  v_domains integer;
+  v_first record;
+  v_second record;
+  v_result jsonb;
+  v_rejected boolean := false;
+  v_has_privilege boolean;
+BEGIN
+  SELECT count(*), count(DISTINCT root_domain)
+    INTO v_count, v_domains
+  FROM benchmark_claimed_test;
+
+  IF v_count <> 2 OR v_domains <> 2 THEN
+    RAISE EXCEPTION 'benchmark_claim_batch_domain_isolation_failed: count %, domains %', v_count, v_domains;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM private.product_reference_benchmark_pages p
+    WHERE p.page_id IN (
+      '00000000-0000-4000-8000-000000000014',
+      '00000000-0000-4000-8000-000000000015',
+      '00000000-0000-4000-8000-000000000016',
+      '00000000-0000-4000-8000-000000000017'
+    )
+    AND p.capture_lease_token IS NOT NULL
+  ) THEN
+    RAISE EXCEPTION 'benchmark_ineligible_page_was_claimed';
+  END IF;
+
+  SELECT * INTO v_first FROM benchmark_claimed_test ORDER BY page_id LIMIT 1;
+  SELECT * INTO v_second FROM benchmark_claimed_test WHERE page_id <> v_first.page_id LIMIT 1;
+
+  BEGIN
+    PERFORM public.record_product_reference_benchmark_capture_result(
+      p_page_id => v_second.page_id,
+      p_lease_token => v_second.lease_token,
+      p_capture_status => 'blocked',
+      p_robots_status => 'allowed',
+      p_error_code => 'unsafe_metadata_test',
+      p_result_metadata => '{}'::jsonb
+    );
+    RAISE EXCEPTION 'benchmark_capture_accepted_missing_training_prohibition';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM <> 'benchmark_capture_training_ingestion_must_be_prohibited' THEN
+      RAISE;
+    END IF;
+    v_rejected := true;
+  END;
+
+  IF NOT v_rejected THEN
+    RAISE EXCEPTION 'benchmark_capture_metadata_guard_did_not_reject';
+  END IF;
+
+  v_result := public.record_product_reference_benchmark_capture_result(
+    p_page_id => v_first.page_id,
+    p_lease_token => v_first.lease_token,
+    p_capture_status => 'captured',
+    p_robots_status => 'allowed',
+    p_final_url => 'https://alpha.example.test/product/1',
+    p_http_status => 200,
+    p_page_sha256 => repeat('a', 64),
+    p_result_metadata => jsonb_build_object(
+      'training_ingestion', 'prohibited',
+      'html_retained', false,
+      'body_retained', false,
+      'product_extractions_written', false
+    )
+  );
+
+  IF v_result->>'capture_status' <> 'captured' THEN
+    RAISE EXCEPTION 'benchmark_capture_success_record_failed';
+  END IF;
+
+  v_rejected := false;
+  BEGIN
+    PERFORM public.record_product_reference_benchmark_capture_result(
+      p_page_id => v_first.page_id,
+      p_lease_token => v_first.lease_token,
+      p_capture_status => 'captured',
+      p_robots_status => 'allowed',
+      p_final_url => 'https://alpha.example.test/product/1',
+      p_http_status => 200,
+      p_page_sha256 => repeat('a', 64),
+      p_result_metadata => jsonb_build_object(
+        'training_ingestion', 'prohibited',
+        'html_retained', false,
+        'body_retained', false
+      )
+    );
+    RAISE EXCEPTION 'benchmark_capture_replayed_lease_was_accepted';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM <> 'benchmark_capture_lease_lost' THEN
+      RAISE;
+    END IF;
+    v_rejected := true;
+  END;
+
+  IF NOT v_rejected THEN
+    RAISE EXCEPTION 'benchmark_capture_lease_replay_guard_failed';
+  END IF;
+
+  PERFORM public.record_product_reference_benchmark_capture_result(
+    p_page_id => v_second.page_id,
+    p_lease_token => v_second.lease_token,
+    p_capture_status => 'blocked',
+    p_robots_status => 'allowed',
+    p_error_code => 'unit_test_blocked',
+    p_result_metadata => jsonb_build_object(
+      'training_ingestion', 'prohibited',
+      'html_retained', false,
+      'body_retained', false,
+      'product_extractions_written', false
+    )
+  );
+
+  IF NOT has_function_privilege('service_role',
+    'public.claim_product_reference_benchmark_capture_jobs(integer,integer,text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'benchmark_service_role_claim_permission_missing';
+  END IF;
+  IF has_function_privilege('anon',
+    'public.claim_product_reference_benchmark_capture_jobs(integer,integer,text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'benchmark_anon_claim_permission_must_be_revoked';
+  END IF;
+END;
+$test$;
+
+DO $assert$
+DECLARE
+  v_status jsonb;
+BEGIN
+  v_status := public.get_product_reference_benchmark_capture_status();
+  IF (v_status->>'captured')::integer <> 1
+     OR (v_status->>'blocked')::integer <> 1
+     OR (v_status->>'leased')::integer <> 0 THEN
+    RAISE EXCEPTION 'benchmark_capture_status_aggregate_failed: %', v_status;
+  END IF;
+  RAISE NOTICE 'benchmark capture migration and lease integration tests passed: %', v_status;
+END;
+$assert$;
