@@ -14,6 +14,9 @@ DECLARE
   v_no_excerpt_url text := 'https://distributed-enrichment-handoff.test/products/no-excerpt';
   v_no_excerpt_queue_id uuid;
   v_no_excerpt_event_id uuid := gen_random_uuid();
+  v_denied_url text := 'https://distributed-enrichment-handoff.test/products/robots-ai-denied';
+  v_denied_queue_id uuid;
+  v_denied_event_id uuid := gen_random_uuid();
 BEGIN
   INSERT INTO public.scraper_cluster_shards(
     shard_id,project_ref,project_url,region,status,schema_version,worker_version,
@@ -61,7 +64,10 @@ BEGIN
       'image_url','https://distributed-enrichment-handoff.test/image.webp',
       'price',1234.50,
       'currency','ARS',
-      'evidence',jsonb_build_object('name',jsonb_build_object('method','json_ld','confidence',0.98)),
+      'evidence',jsonb_build_object(
+        'name',jsonb_build_object('method','json_ld','confidence',0.98),
+        '_content_policy',jsonb_build_object('ai_input_allowed',true,'ai_train_allowed',true)
+      ),
       'ai_used',false,
       'ai_input_tokens',0,
       'ai_output_tokens',0,
@@ -104,7 +110,8 @@ BEGIN
   IF v_enrichment.status <> 'pending'
      OR v_enrichment.domain <> v_domain
      OR v_enrichment.page_excerpt <> left(v_payload->'enrichment'->>'page_excerpt',7000)
-     OR v_enrichment.missing_fields <> jsonb_build_array('brand','subcategory') THEN
+     OR v_enrichment.missing_fields <> jsonb_build_array('brand','subcategory')
+     OR v_enrichment.ai_input_allowed IS DISTINCT FROM true THEN
     RAISE EXCEPTION 'coordinator enrichment queue content is incorrect: %',to_jsonb(v_enrichment);
   END IF;
   IF v_result->'outcome'->'enrichment_missing_fields' <> jsonb_build_array('brand','subcategory') THEN
@@ -115,6 +122,46 @@ BEGIN
   END IF;
   IF (SELECT ean_verified FROM public.product_extractions WHERE url=v_url) IS DISTINCT FROM false THEN
     RAISE EXCEPTION 'worker GTIN checksum must not become central identity verification';
+  END IF;
+
+  -- Missing policy provenance must create a deterministic-only queue row.
+  INSERT INTO public.product_extraction_queue(
+    url,status,attempts,max_attempts,next_attempt_at
+  ) VALUES (v_denied_url,'pending',0,3,now())
+  RETURNING id INTO v_denied_queue_id;
+
+  v_payload := jsonb_build_object(
+    'schema_version',1,
+    'idempotency_key','product-extraction:'||v_denied_queue_id::text||':1',
+    'task_id',v_denied_queue_id,
+    'task_attempt',1,
+    'url',v_denied_url,
+    'extraction',jsonb_build_object(
+      'status','partial','confidence',0.8,'platform','woocommerce',
+      'ean',NULL,'name','Robots Denied Product','brand',NULL,'category',NULL,'subcategory',NULL,
+      'image_url',NULL,'price',NULL,'currency',NULL,'evidence','{}'::jsonb,
+      'ai_used',false,'ai_input_tokens',0,'ai_output_tokens',0,'fetched_at',now()
+    ),
+    'enrichment',jsonb_build_object(
+      'missing_fields',jsonb_build_array('brand'),
+      'page_excerpt','Explicit visible product description and Marca label'
+    )
+  );
+  PERFORM public.accept_scraper_cluster_inbox_event(
+    v_denied_event_id,v_shard,'product.extraction.completed',v_domain,v_payload
+  );
+  SELECT * INTO v_claim
+  FROM public.claim_scraper_cluster_inbox_events(10,60)
+  WHERE event_id=v_denied_event_id;
+  v_result := public.materialize_scraper_cluster_inbox_event(
+    v_denied_event_id,v_claim.materialization_lease_token
+  );
+  SELECT * INTO v_enrichment
+  FROM public.product_enrichment_queue
+  WHERE url=v_denied_url;
+  IF NOT FOUND OR v_enrichment.ai_input_allowed IS DISTINCT FROM false
+     OR v_enrichment.status IS DISTINCT FROM 'pending' THEN
+    RAISE EXCEPTION 'missing AI-input policy provenance did not fail closed: %',to_jsonb(v_enrichment);
   END IF;
 
   -- Empty page evidence must not create an AI job, even when fields are missing.

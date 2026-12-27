@@ -4,6 +4,7 @@ import {
   isClusterDomainEnabled,
   isClusterWorkerDispatchReady,
 } from "../_shared/cluster-gates.ts";
+import { robotsPolicyForUrl } from "../_shared/robots-policy.ts";
 
 type Dict = Record<string, unknown>;
 type ShardRow = {
@@ -22,6 +23,7 @@ const MAX_EVENT_BYTES = 40_000;
 // worker result and reconciliation contracts are deployed.
 const OUTBOUND_EVENT_TYPES = new Set([
   "product.extract",
+  "product.enrichment.apply",
 ]);
 // Shard -> coordinator results and learning telemetry. Shards send these to the coordinator inbox.
 const INBOUND_EVENT_TYPES = new Set([
@@ -523,6 +525,74 @@ async function receiveInbox(shard: ShardRow, body: Dict): Promise<Response> {
     idempotency_key: accepted.idempotency_key,
   }, duplicate ? 200 : 202);
 }
+async function acceptEnrichmentRequest(shard: ShardRow, body: Dict): Promise<Response> {
+  const operationalError = shardOperational(shard);
+  if (operationalError) return operationalError;
+  const config = await getConfig();
+  const payload = body.payload && typeof body.payload === "object" && !Array.isArray(body.payload)
+    ? body.payload as Dict : {};
+  let domain: string;
+  try { domain = normalizeDomain(String(payload.domain || "")); } catch (error) {
+    return json({ error: error instanceof Error ? error.message : "invalid_domain" }, 400);
+  }
+  if (!isClusterDomainEnabled(config, domain)) {
+    return json({ error: "distributed_mode_disabled_for_domain", domain }, 409);
+  }
+  const routes = await readRows<{ shard_id: string; status: string }>(
+    "scraper_cluster_domain_routes?domain=eq." + encodeURIComponent(domain) +
+    "&select=shard_id,status&limit=1",
+  );
+  if (!routes.length || routes[0].status !== "active" || routes[0].shard_id !== shard.shard_id) {
+    return json({ error: "shard_does_not_own_enrichment_domain", domain }, 409);
+  }
+
+  // Legacy worker excerpts have no persisted ai_input_allowed provenance.
+  // Re-check the live origin policy centrally; unknown/temporary robots failures
+  // fail closed so stored text is never sent to Gemini without permission.
+  let aiInputAllowed = false;
+  try {
+    const pageUrl = new URL(String(payload.url || ""));
+    if (!["http:", "https:"].includes(pageUrl.protocol) ||
+        normalizeDomain(pageUrl.hostname) !== domain) {
+      return json({ error: "enrichment_page_url_domain_mismatch" }, 400);
+    }
+    const robots = await robotsPolicyForUrl(pageUrl, "UniversalProductExtractor");
+    aiInputAllowed = robots.allowed &&
+      !robots.contentSignals.some((signal) => signal.trim().toLowerCase() === "ai-input=no");
+  } catch (error) {
+    const reason = error instanceof Error ? error.message.slice(0, 120) : "robots_policy_unavailable";
+    return json({ error: "enrichment_ai_input_policy_unavailable", reason, retryable: true }, 503);
+  }
+
+  const accepted = await dbRpc("accept_scraper_cluster_enrichment_handoff", {
+    p_source_shard_id: shard.shard_id,
+    p_payload: { ...payload, ai_input_allowed: aiInputAllowed },
+  }) as Dict;
+  if (accepted?.accepted !== true) {
+    return json({ error: "enrichment_handoff_not_accepted", details: accepted || {} }, 409);
+  }
+  return json(accepted, accepted.duplicate === true ? 200 : 202);
+}
+
+async function acknowledgeEnrichmentHandoff(shard: ShardRow, body: Dict): Promise<Response> {
+  const operationalError = shardOperational(shard);
+  if (operationalError) return operationalError;
+  const queueId = uuid(body.source_queue_id);
+  const resultSha = String(body.result_sha256 || "").toLowerCase();
+  if (!queueId || !/^[0-9a-f]{64}$/.test(resultSha)) {
+    return json({ error: "enrichment_handoff_ack_identity_invalid" }, 400);
+  }
+  const result = await dbRpc("ack_scraper_cluster_enrichment_handoff", {
+    p_source_shard_id: shard.shard_id,
+    p_source_queue_id: queueId,
+    p_result_sha256: resultSha,
+  }) as Dict;
+  if (result?.acknowledged !== true) {
+    return json({ error: "enrichment_handoff_ack_not_confirmed", details: result || {} }, 409);
+  }
+  return json(result);
+}
+
 async function setDistributedMode(req: Request, body: Dict): Promise<Response> {
   requireAdmin(req);
   if (typeof body.distributed_enabled !== "boolean") return json({ error: "distributed_enabled_boolean_required" }, 400);
@@ -580,6 +650,8 @@ Deno.serve(async (req: Request) => {
     if (path === "/v1/outbox/ack") return await ackOutbox(shard, body);
     if (path === "/v1/outbox/nack") return await nackOutbox(shard, body);
     if (path === "/v1/inbox/receive") return await receiveInbox(shard, body);
+    if (path === "/v1/enrichment/request") return await acceptEnrichmentRequest(shard, body);
+    if (path === "/v1/enrichment/ack") return await acknowledgeEnrichmentHandoff(shard, body);
     return json({ error: "not_found" }, 404);
   } catch (error) {
     const message = error instanceof Error ? error.message : "unexpected_error";

@@ -1192,14 +1192,14 @@ async function enqueue(urls: string[]): Promise<Dict> {
   return { queued: Array.isArray(saved) ? saved.length : normalized.length, urls: normalized };
 }
 
-async function enqueueProductEnrichment(url:string,domain:string,pageExcerpt:string,missingFields:string[]):Promise<boolean>{
+async function enqueueProductEnrichment(url:string,domain:string,pageExcerpt:string,missingFields:string[],aiInputAllowed:boolean):Promise<boolean>{
   const missing=[...new Set(missingFields)].filter((key)=>["ean","name","brand","category","subcategory"].includes(key));
   const excerpt=String(pageExcerpt||"").slice(0,MAX_AI_CHARS);
   if(!url||!domain||!missing.length||!excerpt)return false;
   const now=new Date().toISOString();
   const response=await dbFetch("product_enrichment_queue?on_conflict=url",{
     method:"POST",headers:{"Prefer":"resolution=merge-duplicates,return=minimal"},
-    body:JSON.stringify([{url,domain,page_excerpt:excerpt,missing_fields:missing,status:"pending",
+    body:JSON.stringify([{url,domain,page_excerpt:excerpt,missing_fields:missing,ai_input_allowed:aiInputAllowed===true,status:"pending",
       attempts:0,max_attempts:8,next_attempt_at:now,locked_at:null,last_error:null,updated_at:now}]),
   });
   if(!response.ok)throw new Error("enqueue_product_enrichment_"+response.status);
@@ -1304,7 +1304,35 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
         continue;
       }
 
-      const ai=await geminiFallback(String(job.url),fieldsForAi,String(job.page_excerpt||""));
+      let aiInputAllowed = job.ai_input_allowed === true;
+      if (aiInputAllowed) {
+        // Recheck immediately before provider input; permission may change after
+        // the worker's handoff request was accepted by the coordinator.
+        try {
+          const enrichmentUrl = validateUrl(String(job.url));
+          const livePolicy = await robotsPolicyForUrl(enrichmentUrl, ROBOTS_USER_AGENT);
+          aiInputAllowed = livePolicy.allowed &&
+            !livePolicy.contentSignals.some((signal) => signal.trim().toLowerCase() === "ai-input=no");
+        } catch {
+          aiInputAllowed = false;
+        }
+        if (!aiInputAllowed) {
+          const policyPatch = await dbFetch(
+            "product_enrichment_queue?id=eq." + encodeURIComponent(job.id) + "&status=eq.processing",
+            {
+              method:"PATCH",
+              body:JSON.stringify({ai_input_allowed:false,updated_at:new Date().toISOString()}),
+            },
+          );
+          if (!policyPatch.ok) throw new Error("enrichment_ai_policy_persist_failed_" + policyPatch.status);
+        }
+      }
+      const ai = aiInputAllowed
+        ? await geminiFallback(String(job.url),fieldsForAi,String(job.page_excerpt||""))
+        : {
+          used:false,error:null,input_tokens:0,output_tokens:0,fields:{},
+          skipped_fields:missingBefore,policy_denied:true,
+        };
       const aiError=String(ai.error||"");
       if(aiError==="gemini_api_key_not_configured"||aiError==="gemini_all_projects_temporarily_exhausted"||
         aiError==="gemini_rate_limited"||aiError==="gemini_quota_tracking_unavailable"){
@@ -1369,7 +1397,10 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
         ai_used:Boolean(ai.used)||Boolean(record.ai_used),ai_model:ai.model||record.ai_model||null,
         ai_input_tokens:Number(record.ai_input_tokens||0)+Number(ai.input_tokens||0),
         ai_output_tokens:Number(record.ai_output_tokens||0)+Number(ai.output_tokens||0),
-        last_error:effectiveMissing.length?"ai_returned_no_new_evidence":null,updated_at:now,fetched_at:now,
+        last_error:!aiInputAllowed&&effectiveMissing.length
+          ?"robots_content_signal_ai_input_denied"
+          :effectiveMissing.length?"ai_returned_no_new_evidence":null,
+        updated_at:now,fetched_at:now,
       };
       const updateResponse=await dbFetch("product_extractions?url=eq."+encodeURIComponent(job.url),{
         method:"PATCH",body:JSON.stringify(update),
@@ -1384,8 +1415,13 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
         });
       }catch{/* persisted product fields remain the source of truth */}
       const queueResponse=await dbFetch("product_enrichment_queue?id=eq."+encodeURIComponent(job.id),{
-        method:"PATCH",body:JSON.stringify({status:"completed",locked_at:null,last_error:null,page_excerpt:"",
-          missing_fields:effectiveMissing,updated_at:now}),
+        method:"PATCH",body:JSON.stringify({
+          status:"completed",locked_at:null,
+          last_error:!aiInputAllowed&&effectiveMissing.length?"robots_content_signal_ai_input_denied":
+            effectiveMissing.length?"ai_returned_no_new_evidence":null,
+          page_excerpt:!aiInputAllowed&&effectiveMissing.length?String(job.page_excerpt||""):"",
+          missing_fields:effectiveMissing,updated_at:now,
+        }),
       });
       if(!queueResponse.ok)throw new Error("enrichment_queue_update_"+queueResponse.status);
       results.push({id:job.id,url:job.url,status:"completed",product_status:rawStatus,
@@ -1500,6 +1536,131 @@ async function fetchCoordinatorWithRetry(
   throw new Error("coordinator_request_failed_after_" + attempts + "_attempts: " + lastError.message.slice(0, 240));
 }
 
+async function loadWorkerEnrichmentHandoffConfig(): Promise<Dict> {
+  const response = await dbFetch("rpc/get_scraper_cluster_enrichment_handoff_config", {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+  if (!response.ok) throw new Error("worker_enrichment_handoff_config_failed_" + response.status);
+  const config = await response.json() as Dict;
+  if (!config || typeof config !== "object" || config.available !== true) {
+    throw new Error("worker_enrichment_handoff_config_unavailable");
+  }
+  return config;
+}
+
+async function submitWorkerEnrichmentHandoffs(requestedLimit = 1): Promise<Dict> {
+  const config = await loadWorkerEnrichmentHandoffConfig();
+  if (config.enabled !== true) {
+    return { enabled: false, claimed: 0, accepted: 0, retried: 0 };
+  }
+  const shardId = String(config.shard_id || "");
+  const coordinatorRef = String(config.coordinator_project_ref || "");
+  const coordinatorToken = String(config.coordinator_token || "");
+  if (!/^[a-z][a-z0-9_-]{1,47}$/.test(shardId) ||
+      !/^[a-z0-9]{20}$/.test(coordinatorRef) ||
+      coordinatorToken.length < 40) {
+    throw new Error("worker_enrichment_handoff_identity_invalid");
+  }
+
+  const claim = await dbFetch("rpc/claim_product_enrichment_jobs", {
+    method: "POST",
+    body: JSON.stringify({ p_limit: Math.max(1, Math.min(1, Math.trunc(requestedLimit || 1))) }),
+  });
+  if (!claim.ok) throw new Error("worker_enrichment_handoff_claim_failed_" + claim.status);
+  const value = await claim.json();
+  const jobs = Array.isArray(value) ? value as Dict[] : [];
+  const endpoint = "https://" + coordinatorRef +
+    ".supabase.co/functions/v1/scraper-cluster-coordinator/v1/enrichment/request";
+  let accepted = 0;
+  let retried = 0;
+
+  for (const job of jobs) {
+    const queueId = String(job.id || "").toLowerCase();
+    const url = String(job.url || "");
+    const domain = String(job.domain || workerResultDomain(url)).toLowerCase().replace(/^www\./, "");
+    const excerpt = String(job.page_excerpt || "").slice(0, 7_000);
+    const missingFields = Array.isArray(job.missing_fields)
+      ? [...new Set(job.missing_fields.map((field: unknown) => String(field))
+        .filter((field: string) => ["ean","name","brand","category","subcategory"].includes(field)))]
+      : [];
+    try {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(queueId)) {
+        throw new Error("worker_enrichment_queue_id_invalid");
+      }
+      const validatedUrl = validateUrl(url);
+      if (workerResultDomain(validatedUrl.toString()) !== domain || !excerpt || !missingFields.length) {
+        throw new Error("worker_enrichment_handoff_payload_invalid");
+      }
+      const idempotencyKey = "product-enrichment-request:" + shardId + ":" + queueId;
+      const payload = {
+        schema_version: 1,
+        source_queue_id: queueId,
+        source_queue_attempt: Math.max(1, Math.trunc(Number(job.attempts || 1))),
+        url,
+        domain,
+        missing_fields: missingFields,
+        page_excerpt: excerpt,
+        idempotency_key: idempotencyKey,
+      };
+      const response = await fetchCoordinatorWithRetry(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-shard-id": shardId,
+          "x-shard-token": coordinatorToken,
+        },
+        body: JSON.stringify({ payload }),
+      }, 30_000, 2);
+      const result = await response.json().catch(() => ({})) as Dict;
+      if (!response.ok || result.accepted !== true) {
+        throw new Error("coordinator_enrichment_request_http_" + response.status + ":" +
+          String(result.error || result.reason || "not_accepted"));
+      }
+
+      // The coordinator now owns the enrichment attempt. The shard retains the
+      // product row and waits for a versioned result before changing any fields.
+      const patch = await dbFetch(
+        "product_enrichment_queue?id=eq." + encodeURIComponent(queueId) +
+        "&status=eq.processing",
+        {
+          method: "PATCH",
+          body: JSON.stringify({
+            status: "handoff_pending",
+            locked_at: null,
+            last_error: null,
+            next_attempt_at: new Date(Date.now() + 6 * 60 * 60_000).toISOString(),
+            updated_at: new Date().toISOString(),
+          }),
+        },
+      );
+      if (!patch.ok) throw new Error("worker_enrichment_handoff_local_defer_" + patch.status);
+      accepted += 1;
+    } catch (error) {
+      const message = error instanceof Error ? error.message.slice(0, 300) : "worker_enrichment_handoff_failed";
+      const delayMinutes = Math.min(360, Math.pow(2, Math.max(0, Number(job.attempts || 1) - 1)));
+      try {
+        await dbFetch(
+          "product_enrichment_queue?id=eq." + encodeURIComponent(queueId) +
+          "&status=eq.processing",
+          {
+            method: "PATCH",
+            body: JSON.stringify({
+              status: "pending",
+              locked_at: null,
+              last_error: message,
+              next_attempt_at: new Date(Date.now() + delayMinutes * 60_000).toISOString(),
+              updated_at: new Date().toISOString(),
+            }),
+          },
+        );
+      } catch { /* stale processing lease remains the recovery path */ }
+      retried += 1;
+    }
+  }
+  return { enabled: true, shard_id: shardId, claimed: jobs.length, accepted, retried };
+}
+
 async function consumeCoordinatorProductCommands(requestedLimit = 2): Promise<Dict> {
   const config = await loadWorkerCommandConsumerConfig();
   if (config.enabled !== true) {
@@ -1547,6 +1708,52 @@ async function consumeCoordinatorProductCommands(requestedLimit = 2): Promise<Di
     const attempts = Math.max(1, Number(event.attempt_count || 1));
     try {
       if (!eventId || !leaseToken) throw new Error("coordinator_command_lease_missing");
+      if (event.event_type === "product.enrichment.apply") {
+        const payload = event.payload && typeof event.payload === "object" && !Array.isArray(event.payload)
+          ? event.payload as Dict : {};
+        if (String(payload.source_shard_id || "") !== shardId) {
+          throw new Error("cluster_enrichment_result_wrong_owner");
+        }
+        const applyResponse = await dbFetch("rpc/apply_scraper_cluster_enrichment_result", {
+          method: "POST",
+          body: JSON.stringify({ p_payload: payload }),
+        });
+        if (!applyResponse.ok) {
+          throw new Error("worker_enrichment_result_apply_http_" + applyResponse.status);
+        }
+        const applied = await applyResponse.json() as Dict;
+        if (applied.applied !== true && applied.stale !== true) {
+          throw new Error("worker_enrichment_result_not_applied");
+        }
+
+        const acknowledgeEndpoint = "https://" + coordinatorRef +
+          ".supabase.co/functions/v1/scraper-cluster-coordinator/v1/enrichment/ack";
+        const acknowledgeResponse = await fetchCoordinatorWithRetry(acknowledgeEndpoint, {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({
+            source_queue_id: payload.source_queue_id,
+            result_sha256: payload.result_sha256,
+          }),
+        }, 20_000, 2);
+        const acknowledgedResult = await acknowledgeResponse.json().catch(() => ({})) as Dict;
+        if (!acknowledgeResponse.ok || acknowledgedResult.acknowledged !== true) {
+          throw new Error("coordinator_enrichment_handoff_ack_http_" + acknowledgeResponse.status);
+        }
+
+        const ackResponse = await fetch(coordinatorBase + "/outbox/ack", {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({ event_id: eventId, lease_token: leaseToken }),
+          signal: AbortSignal.timeout(20_000),
+        });
+        const ackBody = await ackResponse.json().catch(() => ({})) as Dict;
+        if (!ackResponse.ok || ackBody.acknowledged !== true) {
+          throw new Error("coordinator_enrichment_outbox_ack_http_" + ackResponse.status);
+        }
+        acknowledged += 1;
+        continue;
+      }
       if (event.event_type !== "product.extract") {
         throw new Error("unsupported_cluster_command_" + String(event.event_type || "unknown"));
       }
@@ -1897,6 +2104,7 @@ async function processQueue(
             String(data.domain || new URL(String(job.url)).hostname),
             String(data.enrichment_excerpt || ""),
             missingFields,
+            data.evidence?._content_policy?.ai_input_allowed === true,
           );
         } catch (error) {
           enrichmentError = error instanceof Error ? error.message.slice(0, 120) : "enrichment_enqueue_failed";
@@ -2157,6 +2365,8 @@ Deno.serve(async (req: Request) => {
       }
       const consumed = await consumeCoordinatorProductCommands(Number(body.command_batch_size || 2));
       const processed = await processQueue(Number(body.batch_size || 2), 0, false);
+      const enrichment_handoff = await submitWorkerEnrichmentHandoffs(1);
+      const enrichment_results = await consumeCoordinatorProductCommands(Number(body.command_batch_size || 2));
 
       // Extraction writes results to the worker's durable local outbox. Publish
       // that outbox in the same runtime tick so the coordinator can materialize
@@ -2176,7 +2386,7 @@ Deno.serve(async (req: Request) => {
       }
       const runtimeSuccessAt = await runtimeSuccess.json();
       if (!runtimeSuccessAt) throw new Error("worker_runtime_success_timestamp_missing");
-      return json({ enabled: true, consumed, processed, published, runtime_success_at: runtimeSuccessAt });
+      return json({ enabled: true, consumed, processed, enrichment_handoff, enrichment_results, published, runtime_success_at: runtimeSuccessAt });
     }
     if (action === "consume_cluster_commands") {
       if (actor !== "worker") return json({ error: "worker_only" }, 403);

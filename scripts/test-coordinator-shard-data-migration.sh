@@ -69,6 +69,10 @@ psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
 # existing enrichment queue without copying AI credentials to workers.
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
   -f "$ROOT_DIR/supabase/migrations/20261225002000_distributed_enrichment_handoff.sql"
+# The independent coordinator test database must use the same fail-closed AI-input
+# policy migration as the main control-plane harness before compiling ROWTYPE tests.
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+  -f "$ROOT_DIR/supabase/migrations/20261227103000_distributed_enrichment_ai_policy.sql"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
   -f "$ROOT_DIR/tests/database/cluster-result-inbox-materializer.sql"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
