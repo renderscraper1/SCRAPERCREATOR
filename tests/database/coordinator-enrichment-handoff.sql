@@ -65,16 +65,42 @@ BEGIN
     RAISE EXCEPTION 'central Gemini queue row was not created from bounded worker evidence';
   END IF;
 
-  -- Simulate the coordinator's normal enrichment worker completing its product
-  -- update. The queue-status trigger must emit one versioned owner result.
+  -- A policy change between request and retry is not an identity conflict.
+  -- Permission can be downgraded while awaiting work, but never upgraded again.
+  v_payload := jsonb_set(v_payload,'{ai_input_allowed}','false'::jsonb);
+  v_result := public.accept_scraper_cluster_enrichment_handoff(v_shard,v_payload);
+  IF v_result->>'accepted' IS DISTINCT FROM 'true'
+     OR v_result->>'duplicate' IS DISTINCT FROM 'true' THEN
+    RAISE EXCEPTION 'policy downgrade retry caused an idempotency conflict: %',v_result;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM public.product_enrichment_queue
+    WHERE url=v_url AND status='pending' AND ai_input_allowed=false
+  ) THEN
+    RAISE EXCEPTION 'robots policy downgrade was not propagated to central queue';
+  END IF;
+
+  v_payload := jsonb_set(v_payload,'{ai_input_allowed}','true'::jsonb);
+  v_result := public.accept_scraper_cluster_enrichment_handoff(v_shard,v_payload);
+  IF v_result->>'accepted' IS DISTINCT FROM 'true'
+     OR v_result->>'duplicate' IS DISTINCT FROM 'true'
+     OR NOT EXISTS (
+       SELECT 1 FROM public.product_enrichment_queue
+       WHERE url=v_url AND ai_input_allowed=false
+     ) THEN
+    RAISE EXCEPTION 'robots AI-input permission was incorrectly upgraded on retry';
+  END IF;
+
+  -- Simulate the coordinator's deterministic-only processing for a denied job.
+  -- The queue-status trigger must emit one versioned owner result.
   UPDATE public.product_extractions
   SET brand='Apple',category='Electronics',
       evidence=jsonb_build_object(
-        'brand',jsonb_build_object('method','gemini_evidence_limited_fallback'),
+        'brand',jsonb_build_object('method','visible_text_labelled_brand'),
         'category',jsonb_build_object('method','html_breadcrumbs')
       ),
-      ai_used=true,ai_model='gemini-test-model',
-      ai_input_tokens=96,ai_output_tokens=24,
+      ai_used=false,ai_model=NULL,
+      ai_input_tokens=0,ai_output_tokens=0,
       updated_at=now()
   WHERE url=v_url;
   UPDATE public.product_enrichment_queue
@@ -96,6 +122,7 @@ BEGIN
   IF NOT FOUND OR v_event.event_type IS DISTINCT FROM 'product.enrichment.apply'
      OR v_event.target_shard_id IS DISTINCT FROM v_shard
      OR v_event.payload->>'source_queue_id' IS DISTINCT FROM v_queue_id::text
+     OR v_event.payload->>'ai_input_allowed' IS DISTINCT FROM 'false'
      OR v_event.payload->>'result_sha256' IS DISTINCT FROM v_handoff.result_sha256 THEN
     RAISE EXCEPTION 'owner result outbox envelope is invalid: %',to_jsonb(v_event);
   END IF;
