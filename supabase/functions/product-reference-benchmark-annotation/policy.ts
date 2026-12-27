@@ -20,3 +20,7 @@ export function canAnnotate(role: unknown): role is ReviewerRole {
 export function canFinalize(role: unknown): role is "adjudicator" | "admin" {
   return role === "adjudicator" || role === "admin";
 }
+
+export function canViewAdjudicationContext(role: unknown): role is "adjudicator" | "admin" {
+  return canFinalize(role);
+}
