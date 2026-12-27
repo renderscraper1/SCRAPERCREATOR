@@ -1240,7 +1240,7 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
       const evidence=record.evidence&&typeof record.evidence==="object"?{...record.evidence}:{};
       const deterministicResolvedFields:string[]=[];
       const urlForEvidence=(()=>{try{return validateUrl(String(job.url));}catch{return undefined;}})();
-      const excerptName=rawFields.name||deriveUrlFallbackData(String(job.url)).name;
+      const excerptName=rawFields.name;
       const excerptFields=extractVisibleProductFieldsFromExcerpt(
         String(job.page_excerpt||""),excerptName,urlForEvidence,
       );
