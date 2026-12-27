@@ -114,10 +114,21 @@ CREATE TABLE IF NOT EXISTS public.product_extraction_queue (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE public.product_extractions
-  ADD COLUMN IF NOT EXISTS evidence jsonb NOT NULL DEFAULT '{}'::jsonb,
+  ADD COLUMN IF NOT EXISTS platform text,
+  ADD COLUMN IF NOT EXISTS subcategory text,
+  ADD COLUMN IF NOT EXISTS image_url text,
+  ADD COLUMN IF NOT EXISTS price numeric(14,4),
+  ADD COLUMN IF NOT EXISTS currency text,
   ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'partial',
-  ADD COLUMN IF NOT EXISTS ean_verified boolean NOT NULL DEFAULT false,
-  ADD COLUMN IF NOT EXISTS subcategory text;
+  ADD COLUMN IF NOT EXISTS confidence numeric(5,4) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS evidence jsonb NOT NULL DEFAULT '{}'::jsonb,
+  ADD COLUMN IF NOT EXISTS ai_used boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS ai_model text,
+  ADD COLUMN IF NOT EXISTS ai_input_tokens integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS ai_output_tokens integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS last_error text,
+  ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now(),
+  ADD COLUMN IF NOT EXISTS ean_verified boolean NOT NULL DEFAULT false;
 CREATE OR REPLACE FUNCTION public.product_extraction_queue_domain(p_url text)
 RETURNS text LANGUAGE sql IMMUTABLE AS $function$
   SELECT lower(regexp_replace(split_part(split_part(p_url,'://',2),'/',1),'^www[.]','','i'));
