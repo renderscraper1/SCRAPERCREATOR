@@ -183,7 +183,7 @@ function makeResultMetadata(
     ...policyObservations.flatMap((item) =>
       Array.isArray(item.content_signals) ? item.content_signals as string[] : []
     ),
-  ].filter((value): value is string => typeof value === 'string').map((value) => value.slice(0, 96)))].slice(0, 16);
+  ].filter((value): value is string => typeof value === 'string').map((value) => value.slice(0, 64)))].slice(0, 8);
   const restrictions = contentSignalRestrictions(signals);
   const routeReview = job.page_capture_metadata?.product_page_url_review || {};
   return {
@@ -252,8 +252,8 @@ async function fetchReferencePage(
       robots_allowed: policy.allowed,
       crawl_delay_seconds: policy.crawlDelaySeconds,
       request_rate: policy.requestRate,
-      visit_times: policy.visitTimes.slice(0, 8),
-      content_signals: policy.contentSignals.slice(0, 16).map((value) => value.slice(0, 96)),
+      visit_times: policy.visitTimes.slice(0, 6).map((value) => value.slice(0, 32)),
+      content_signals: policy.contentSignals.slice(0, 8).map((value) => value.slice(0, 64)),
     });
     if (!policy.allowed) {
       throw new CaptureError("robots_disallowed", "blocked", "disallowed");
