@@ -135,13 +135,26 @@ END;
 $test$;
 
 -- Inbox event_id is the idempotency boundary for events sent back by a shard.
-INSERT INTO public.scraper_cluster_inbox(event_id,source_shard_id,event_type,domain,payload)
-VALUES ('d5f5a160-71dc-4ed2-9f9e-44d4f8bce101','worker_a','product.extraction.completed',
-  'fixture-shop.example','{"status":"complete"}')
+-- Supply the same mandatory digest/idempotency metadata that the durable inbox requires.
+INSERT INTO public.scraper_cluster_inbox(
+  event_id,source_shard_id,event_type,domain,payload,idempotency_key,payload_sha256
+)
+VALUES (
+  'd5f5a160-71dc-4ed2-9f9e-44d4f8bce101','worker_a','product.extraction.completed',
+  'fixture-shop.example','{"status":"complete"}',
+  'product-extraction:d5f5a160-71dc-4ed2-9f9e-44d4f8bce101',
+  encode(extensions.digest(convert_to('{"status":"complete"}','UTF8'),'sha256'),'hex')
+)
 ON CONFLICT (event_id) DO NOTHING;
-INSERT INTO public.scraper_cluster_inbox(event_id,source_shard_id,event_type,domain,payload)
-VALUES ('d5f5a160-71dc-4ed2-9f9e-44d4f8bce101','worker_a','product.extraction.completed',
-  'fixture-shop.example','{"status":"partial"}')
+INSERT INTO public.scraper_cluster_inbox(
+  event_id,source_shard_id,event_type,domain,payload,idempotency_key,payload_sha256
+)
+VALUES (
+  'd5f5a160-71dc-4ed2-9f9e-44d4f8bce101','worker_a','product.extraction.completed',
+  'fixture-shop.example','{"status":"partial"}',
+  'product-extraction:d5f5a160-71dc-4ed2-9f9e-44d4f8bce101',
+  encode(extensions.digest(convert_to('{"status":"partial"}','UTF8'),'sha256'),'hex')
+)
 ON CONFLICT (event_id) DO NOTHING;
 
 DO $test$
