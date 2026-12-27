@@ -24,3 +24,9 @@ export function canFinalize(role: unknown): role is "adjudicator" | "admin" {
 export function canViewAdjudicationContext(role: unknown): role is "adjudicator" | "admin" {
   return canFinalize(role);
 }
+
+export function canAnnotateRound(role: unknown, round: number): boolean {
+  if (!canAnnotate(role)) return false;
+  return Number.isInteger(round) && round >= 1 && round <= 5 &&
+    (round === 1 || canFinalize(role));
+}
