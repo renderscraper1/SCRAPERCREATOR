@@ -104,7 +104,7 @@ BEGIN
       'url',v_handoff.url,
       'domain',v_handoff.domain,
       'idempotency_key',v_key,
-      'result_status',coalesce(v_queue.status,'completed'),
+      'result_status',CASE WHEN coalesce(v_queue.status,'completed')='failed' THEN 'failed' ELSE 'completed' END,
       'fields',v_fields,
       'field_evidence',v_field_evidence,
       'remaining_fields',v_remaining,
@@ -114,7 +114,7 @@ BEGIN
       'ai_model',v_product.ai_model,
       'ai_input_tokens',coalesce(v_product.ai_input_tokens,0),
       'ai_output_tokens',coalesce(v_product.ai_output_tokens,0),
-      'last_error',v_product.last_error,
+      'last_error',coalesce(v_queue.last_error,v_product.last_error),
       'source_updated_at',v_product.updated_at
     );
     v_digest := encode(extensions.digest(convert_to(v_payload::text,'UTF8'),'sha256'),'hex');
