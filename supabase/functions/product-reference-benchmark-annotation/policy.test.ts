@@ -1,6 +1,7 @@
 import {
   canAnnotate,
   canFinalize,
+  canViewAdjudicationContext,
   hasSpoofedReviewerIdentity,
 } from "./policy.ts";
 
@@ -33,4 +34,12 @@ Deno.test("only adjudicators and admins can finalize labels", () => {
     "Adjudicators and admins must be able to finalize");
   assert(!canFinalize("annotator") && !canFinalize("viewer"),
     "Regular annotators must not finalize labels");
+});
+
+
+Deno.test("only adjudicators and admins can view peer annotations for adjudication", () => {
+  assert(canViewAdjudicationContext("adjudicator") && canViewAdjudicationContext("admin"),
+    "Adjudicators and admins must be able to inspect conflicting evidence");
+  assert(!canViewAdjudicationContext("annotator") && !canViewAdjudicationContext("viewer"),
+    "Ordinary annotators must not see peer annotations before submitting their own");
 });
