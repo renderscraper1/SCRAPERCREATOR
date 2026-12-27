@@ -22,7 +22,7 @@ BEGIN
     v_shard,'eeeeeeeeeeeeeeeeeeee','https://eeeeeeeeeeeeeeeeeeee.supabase.co',
     'sa-east-1','healthy',1,'worker-owner-enrichment-test-v1',1,repeat('e',64),
     '{"product_extractor":true,"autonomous_processing":true}'::jsonb,
-    '{"runtime_status":"healthy"}'::jsonb,now(),now(),now()
+    '{"runtime_status":"healthy"}'::jsonb,now(),now()
   )
   ON CONFLICT (shard_id) DO UPDATE SET
     status='healthy',schema_version=1,token_hash=EXCLUDED.token_hash,updated_at=now();
