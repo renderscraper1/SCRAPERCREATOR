@@ -1192,14 +1192,14 @@ async function enqueue(urls: string[]): Promise<Dict> {
   return { queued: Array.isArray(saved) ? saved.length : normalized.length, urls: normalized };
 }
 
-async function enqueueProductEnrichment(url:string,domain:string,pageExcerpt:string,missingFields:string[]):Promise<boolean>{
+async function enqueueProductEnrichment(url:string,domain:string,pageExcerpt:string,missingFields:string[],aiInputAllowed:boolean):Promise<boolean>{
   const missing=[...new Set(missingFields)].filter((key)=>["ean","name","brand","category","subcategory"].includes(key));
   const excerpt=String(pageExcerpt||"").slice(0,MAX_AI_CHARS);
   if(!url||!domain||!missing.length||!excerpt)return false;
   const now=new Date().toISOString();
   const response=await dbFetch("product_enrichment_queue?on_conflict=url",{
     method:"POST",headers:{"Prefer":"resolution=merge-duplicates,return=minimal"},
-    body:JSON.stringify([{url,domain,page_excerpt:excerpt,missing_fields:missing,status:"pending",
+    body:JSON.stringify([{url,domain,page_excerpt:excerpt,missing_fields:missing,ai_input_allowed:aiInputAllowed===true,status:"pending",
       attempts:0,max_attempts:8,next_attempt_at:now,locked_at:null,last_error:null,updated_at:now}]),
   });
   if(!response.ok)throw new Error("enqueue_product_enrichment_"+response.status);
@@ -1304,7 +1304,7 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
         continue;
       }
 
-      const aiInputAllowed = job.ai_input_allowed !== false;
+      const aiInputAllowed = job.ai_input_allowed === true;
       const ai = aiInputAllowed
         ? await geminiFallback(String(job.url),fieldsForAi,String(job.page_excerpt||""))
         : {
@@ -2082,6 +2082,7 @@ async function processQueue(
             String(data.domain || new URL(String(job.url)).hostname),
             String(data.enrichment_excerpt || ""),
             missingFields,
+            data.evidence?._content_policy?.ai_input_allowed === true,
           );
         } catch (error) {
           enrichmentError = error instanceof Error ? error.message.slice(0, 120) : "enrichment_enqueue_failed";
