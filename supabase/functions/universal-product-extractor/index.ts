@@ -142,6 +142,12 @@ async function fetchHtml(start: URL, budgetIdentity: OriginBudgetIdentity = null
   for (let hop = 0; hop <= 4; hop++) {
     const robotsPolicy = await robotsPolicyForUrl(current, ROBOTS_USER_AGENT);
     if (!robotsPolicy.allowed) throw new Error("robots_disallow");
+    // Visit-time is a legacy, non-core robots extension whose timezone and
+    // adoption are not reliably standardized. Fail closed until scheduling is
+    // implemented; never guess a timezone and fetch outside an unknown window.
+    if (robotsPolicy.visitTimes.length > 0) {
+      throw new Error("robots_visit_time_unenforced");
+    }
     // The experimental use=immediate signal permits interaction but forbids
     // storing or reusing page content. Do not fetch the product page at all.
     if (robotsPolicy.contentSignals.includes("use=immediate")) {
@@ -1966,7 +1972,7 @@ async function processQueue(
       continue;
     }
 
-    if (code !== "robots_content_use_immediate") {
+    if (code !== "robots_content_use_immediate" && code !== "robots_visit_time_unenforced") {
       try { await persistUrlFallback(String(job.url), code); } catch { /* keep retry state as the source of truth */ }
     }
     let failedDomain = "";
@@ -1992,7 +1998,8 @@ async function processQueue(
 
     const attempts = Number(job.attempts || 1);
     const permanentHttpFailure = /^http_(401|403|404)(?:$|_)/i.test(code) ||
-      code === "robots_disallow" || code === "robots_content_use_immediate";
+      code === "robots_disallow" || code === "robots_content_use_immediate" ||
+      code === "robots_visit_time_unenforced";
     const repeatedEmptyResponse = isEmptyResponseErrorCode(code) && attempts >= 2;
     const terminal = permanentHttpFailure || repeatedEmptyResponse || attempts >= Number(job.max_attempts || 5);
     const nextStatus = terminal ? "failed" : "pending";
