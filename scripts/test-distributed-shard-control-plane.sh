@@ -116,7 +116,8 @@ CREATE TABLE IF NOT EXISTS public.product_extraction_queue (
 ALTER TABLE public.product_extractions
   ADD COLUMN IF NOT EXISTS evidence jsonb NOT NULL DEFAULT '{}'::jsonb,
   ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'partial',
-  ADD COLUMN IF NOT EXISTS ean_verified boolean NOT NULL DEFAULT false;
+  ADD COLUMN IF NOT EXISTS ean_verified boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS subcategory text;
 CREATE OR REPLACE FUNCTION public.product_extraction_queue_domain(p_url text)
 RETURNS text LANGUAGE sql IMMUTABLE AS $function$
   SELECT lower(regexp_replace(split_part(split_part(p_url,'://',2),'/',1),'^www[.]','','i'));
