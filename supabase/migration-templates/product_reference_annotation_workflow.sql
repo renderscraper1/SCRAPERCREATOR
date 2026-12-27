@@ -259,6 +259,7 @@ DECLARE
   v_chosen private.product_reference_field_annotations%ROWTYPE;
   v_annotation_count integer;
   v_distinct_annotators integer;
+  v_human_annotators integer;
   v_values_agree boolean;
   v_status text;
   v_final_count integer;
@@ -308,19 +309,20 @@ BEGIN
   SELECT
     count(*)::integer,
     count(DISTINCT a.annotator_id)::integer,
+    count(DISTINCT a.annotator_id) FILTER (WHERE a.annotator_type='human')::integer,
     bool_and(
       a.availability_status=v_first.availability_status
       AND a.observed_value IS NOT DISTINCT FROM v_first.observed_value
       AND a.normalized_value IS NOT DISTINCT FROM v_first.normalized_value
     )
-  INTO v_annotation_count,v_distinct_annotators,v_values_agree
+  INTO v_annotation_count,v_distinct_annotators,v_human_annotators,v_values_agree
   FROM private.product_reference_field_annotations a
   WHERE a.page_id=p_page_id
     AND a.field_name=p_field_name
     AND a.annotation_round=p_annotation_round;
 
-  IF v_page.partition_name='holdout' AND v_distinct_annotators < 2 THEN
-    RAISE EXCEPTION 'benchmark_holdout_requires_two_annotators';
+  IF v_page.partition_name='holdout' AND v_human_annotators < 2 THEN
+    RAISE EXCEPTION 'benchmark_holdout_requires_two_human_annotators';
   END IF;
 
   IF v_values_agree THEN
@@ -501,6 +503,7 @@ BEGIN
     FROM private.product_reference_field_annotations a
     WHERE a.page_id=l.page_id
       AND a.field_name=l.field_name
+      AND a.annotator_type='human'
   ) reviewers ON true
   WHERE p.manifest_id=p_manifest_id
     AND p.partition_name='holdout'
