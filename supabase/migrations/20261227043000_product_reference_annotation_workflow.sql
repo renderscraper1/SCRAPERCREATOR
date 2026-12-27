@@ -61,6 +61,7 @@ DECLARE
   v_page record;
   v_ai_train_no boolean;
   v_ai_input_no boolean;
+  v_reference_only boolean;
   v_evaluation_only boolean;
   v_annotation_id uuid;
 BEGIN
@@ -153,7 +154,17 @@ BEGIN
       ) AS signal(value)
       WHERE lower(signal.value)='ai-input=no'
     );
-  v_evaluation_only := v_page.partition_name='holdout' OR v_ai_train_no OR v_ai_input_no;
+  v_reference_only :=
+    coalesce(v_page.capture_metadata #>> '{benchmark_capture,reference_only_signal}','false')='true'
+    OR EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements_text(
+        coalesce(v_page.capture_metadata #> '{benchmark_capture,content_signals_observed}','[]'::jsonb)
+      ) AS signal(value)
+      WHERE lower(signal.value)='use=reference'
+    );
+  v_evaluation_only := v_page.partition_name='holdout'
+    OR v_ai_train_no OR v_ai_input_no OR v_reference_only;
 
   IF p_annotator_type='model'
      AND v_ai_input_no
@@ -561,12 +572,13 @@ BEGIN
     AND (
       coalesce(p.capture_metadata #>> '{benchmark_capture,ai_train_no}','false')='true'
       OR coalesce(p.capture_metadata #>> '{benchmark_capture,ai_input_no}','false')='true'
+      OR coalesce(p.capture_metadata #>> '{benchmark_capture,reference_only_signal}','false')='true'
       OR EXISTS (
         SELECT 1
         FROM jsonb_array_elements_text(
           coalesce(p.capture_metadata #> '{benchmark_capture,content_signals_observed}','[]'::jsonb)
         ) AS signal(value)
-        WHERE lower(signal.value) IN ('ai-train=no','ai-input=no')
+        WHERE lower(signal.value) IN ('ai-train=no','ai-input=no','use=reference')
       )
       OR p.partition_name='holdout'
     )
