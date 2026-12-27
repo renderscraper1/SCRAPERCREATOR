@@ -76,7 +76,8 @@ test("coordinator handoff authenticates domain ownership and publishes a digest-
   expect(request).toContain("routes[0].shard_id !== shard.shard_id");
   expect(request).toContain("accept_scraper_cluster_enrichment_handoff");
   expect(request).toContain("robotsPolicyForUrl(pageUrl");
-  expect(request).toContain('signal.trim().toLowerCase() === "ai-input=no"');
+  expect(request).toContain("hasExplicitAiInputPermission(robots.contentSignals)");
+  expect(request).not.toContain('signal.trim().toLowerCase() === "ai-input=no"');
   expect(request).toContain("enrichment_ai_input_policy_unavailable");
   expect(centralMigration).toContain("ai_input_allowed boolean NOT NULL DEFAULT false");
   expect(centralMigration).toContain("UPDATE public.product_enrichment_queue q");
@@ -107,6 +108,7 @@ test("coordinator enrichment never invokes Gemini for legacy excerpts without AI
 
   expect(processQueue).toContain("let aiInputAllowed = job.ai_input_allowed === true");
   expect(processQueue).toContain("await robotsPolicyForUrl(enrichmentUrl, ROBOTS_USER_AGENT)");
+  expect(processQueue).toContain("hasExplicitAiInputPermission(livePolicy.contentSignals)");
   expect(processQueue).toContain("enrichment_ai_policy_persist_failed");
   expect(processQueue).not.toContain("job.ai_input_allowed !== false");
   const materializerMigration = await readFile(
