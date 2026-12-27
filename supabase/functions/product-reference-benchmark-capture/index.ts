@@ -1,4 +1,4 @@
-import { robotsPolicyForUrl } from "../_shared/robots-policy.ts";
+import { robotsPolicyForUrl, type RobotsPolicyDecision } from "../_shared/robots-policy.ts";
 import { readLimitedResponseBody } from "../_shared/fetch-diagnostics.ts";
 import { visitTimeRetryAfterSeconds } from "../_shared/visit-time-policy.ts";
 import { validateUrl } from "../universal-product-extractor/extraction-core.ts";
@@ -23,6 +23,7 @@ type CaptureJob = {
   reference_gtin: string | null;
   product_family_key: string | null;
   variant_key: string | null;
+  variant_review_status: string;
   lease_token: string;
   lease_expires_at: string;
   capture_attempts: number;
@@ -176,9 +177,13 @@ function makeResultMetadata(
   policyObservations: Dict[],
   startedAt: number,
 ): Dict {
-  const signals = policyObservations.flatMap((item) =>
-    Array.isArray(item.content_signals) ? item.content_signals as string[] : []
-  );
+  const storedSignals = job.page_capture_metadata?.robots_audit?.content_signals;
+  const signals = [...new Set([
+    ...(Array.isArray(storedSignals) ? storedSignals : []),
+    ...policyObservations.flatMap((item) =>
+      Array.isArray(item.content_signals) ? item.content_signals as string[] : []
+    ),
+  ].filter((value): value is string => typeof value === 'string').map((value) => value.slice(0, 96)))].slice(0, 16);
   const restrictions = contentSignalRestrictions(signals);
   const routeReview = job.page_capture_metadata?.product_page_url_review || {};
   return {
@@ -204,7 +209,7 @@ function makeResultMetadata(
     product_extractions_written: false,
     source_partition: job.partition_name,
     source_gtin_identity_only: job.reference_gtin !== null,
-    family_variant_review_status: job.page_capture_metadata?.variant_review_status || null,
+    family_variant_review_status: job.variant_review_status || null,
   };
 }
 
@@ -236,12 +241,20 @@ async function fetchReferencePage(
       throw new CaptureError("cross_domain_redirect", "blocked", "allowed");
     }
 
-    let policy;
+    let policy: RobotsPolicyDecision;
     try {
       policy = await robotsPolicyForUrl(current, ROBOTS_USER_AGENT);
     } catch {
       throw new CaptureError("robots_unavailable", "failed", "unknown", 1_800);
     }
+    policyObservations.push({
+      host: normalizedHost(current.hostname),
+      robots_allowed: policy.allowed,
+      crawl_delay_seconds: policy.crawlDelaySeconds,
+      request_rate: policy.requestRate,
+      visit_times: policy.visitTimes.slice(0, 8),
+      content_signals: policy.contentSignals.slice(0, 16).map((value) => value.slice(0, 96)),
+    });
     if (!policy.allowed) {
       throw new CaptureError("robots_disallowed", "blocked", "disallowed");
     }
@@ -285,16 +298,9 @@ async function fetchReferencePage(
       p_shard_id: env("SCRAPER_CLUSTER_SHARD_ID") || null,
     });
 
-    policyObservations.push({
-      host: normalizedHost(current.hostname),
-      robots_allowed: true,
-      crawl_delay_seconds: policy.crawlDelaySeconds,
-      request_rate: policy.requestRate,
-      visit_times: policy.visitTimes,
-      content_signals: policy.contentSignals,
-      minimum_interval_ms: minimumIntervalMs,
-      origin_budget_granted: budget?.granted === true,
-    });
+    const currentObservation = policyObservations[policyObservations.length - 1];
+    currentObservation.minimum_interval_ms = minimumIntervalMs;
+    currentObservation.origin_budget_granted = budget?.granted === true;
 
     if (budget?.granted !== true) {
       const retry = Math.max(1, Math.min(
