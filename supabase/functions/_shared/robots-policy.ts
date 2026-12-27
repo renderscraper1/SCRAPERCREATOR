@@ -324,10 +324,36 @@ async function readRobotsBody(response: Response): Promise<string | null> {
   return new TextDecoder("utf-8", { fatal: false }).decode(merged);
 }
 
+/**
+ * Keep robots redirects constrained to the original host or its canonical
+ * www alias. RFC 9309 permits following redirects across authorities; this
+ * bounded same-site subset handles common canonical-host redirects without
+ * allowing an untrusted robots file to turn the extractor into an arbitrary
+ * cross-origin fetcher.
+ */
+function isSafeRobotsRedirectTarget(origin: URL, current: URL, next: URL): boolean {
+  if (!["http:", "https:"].includes(next.protocol)) return false;
+  if (current.protocol === "https:" && next.protocol !== "https:") return false;
+  if (next.username || next.password || next.pathname !== "/robots.txt" ||
+      next.search || next.hash || next.port !== origin.port) {
+    return false;
+  }
+
+  const originalHost = origin.hostname.toLowerCase();
+  const wwwAlias = originalHost.startsWith("www.")
+    ? originalHost.slice(4)
+    : "www." + originalHost;
+  return next.hostname.toLowerCase() === originalHost ||
+    next.hostname.toLowerCase() === wwwAlias;
+}
+
 async function fetchRobotsPolicy(origin: string, userAgent: string): Promise<RobotsPolicy> {
   const robotsUrl = new URL("/robots.txt", origin);
   let current = robotsUrl;
+  const visited = new Set<string>([robotsUrl.toString()]);
 
+  // RFC 9309 recommends following at least five consecutive redirects.
+  // The policy is still evaluated against paths on the original authority.
   for (let hop = 0; hop <= 5; hop++) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), ROBOTS_FETCH_TIMEOUT_MS);
@@ -345,19 +371,28 @@ async function fetchRobotsPolicy(origin: string, userAgent: string): Promise<Rob
     }
 
     if ([301, 302, 303, 307, 308].includes(response.status)) {
-      clearTimeout(timer);
       const location = response.headers.get("location");
-      if (!location || hop === 5) return emptyPolicy(true);
+      if (!location || hop === 5) {
+        clearTimeout(timer);
+        try { await response.body?.cancel(); } catch { /* redirect body is not used */ }
+        return emptyPolicy(true);
+      }
       try {
         const next = new URL(location, current);
-        if (!["http:", "https:"].includes(next.protocol) ||
-            next.origin !== origin || next.pathname !== "/robots.txt" ||
-            next.search || next.hash || next.username || next.password) {
+        if (!isSafeRobotsRedirectTarget(robotsUrl, current, next) ||
+            visited.has(next.toString())) {
+          clearTimeout(timer);
+          try { await response.body?.cancel(); } catch { /* redirect body is not used */ }
           return emptyPolicy(true);
         }
+        visited.add(next.toString());
+        clearTimeout(timer);
+        try { await response.body?.cancel(); } catch { /* redirect body is not used */ }
         current = next;
         continue;
       } catch {
+        clearTimeout(timer);
+        try { await response.body?.cancel(); } catch { /* redirect body is not used */ }
         return emptyPolicy(true);
       }
     }
