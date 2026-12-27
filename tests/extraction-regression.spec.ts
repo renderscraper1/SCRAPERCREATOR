@@ -1196,10 +1196,10 @@ test("supports wildcard and terminal end-anchor robots patterns without regex in
 
 test("an empty specific user-agent group does not inherit wildcard-group rules",()=>{
   const robots=[
-    "User-agent: UniversalProductExtractor",
-    "",
     "User-agent: *",
     "Disallow: /",
+    "User-agent: UniversalProductExtractor",
+    "",
   ].join("\n");
   const rules=parseRobotsText(robots,"UniversalProductExtractor");
   expect(isRobotsPathAllowed("/product/123",rules)).toBe(true);
