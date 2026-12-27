@@ -185,24 +185,35 @@ function makeResultMetadata(
   policyObservations: Dict[],
   startedAt: number,
 ): Dict {
+  const previousCapture = job.page_capture_metadata?.benchmark_capture || {};
   const storedSignals = job.page_capture_metadata?.robots_audit?.content_signals;
+  const previousSignals = previousCapture.content_signals_observed;
   const signals = [...new Set([
     ...(Array.isArray(storedSignals) ? storedSignals : []),
+    ...(Array.isArray(previousSignals) ? previousSignals : []),
     ...policyObservations.flatMap((item) =>
       Array.isArray(item.content_signals) ? item.content_signals as string[] : []
     ),
   ].filter((value): value is string => typeof value === 'string').map((value) => value.slice(0, 64)))].slice(0, 8);
   const restrictions = contentSignalRestrictions(signals);
   const routeReview = job.page_capture_metadata?.product_page_url_review || {};
+  const aiTrainNo = restrictions.aiTrainNo || previousCapture.ai_train_no === true;
+  const aiInputNo = restrictions.aiInputNo || previousCapture.ai_input_no === true;
+  const evaluationOnly = restrictions.evaluationOnly ||
+    routeReview.evaluation_only === true ||
+    previousCapture.evaluation_only === true ||
+    aiTrainNo || aiInputNo;
+  const referenceOnly = restrictions.referenceOnly || previousCapture.reference_only_signal === true;
   return {
     worker: "product-reference-benchmark-capture",
     worker_version: VERSION,
     capture_role: "benchmark_reference_only",
     training_ingestion: "prohibited",
-    evaluation_only: restrictions.evaluationOnly || routeReview.evaluation_only === true,
-    ai_train_no: restrictions.aiTrainNo,
-    ai_input_no: restrictions.aiInputNo,
-    reference_only_signal: restrictions.referenceOnly,
+    evaluation_only: evaluationOnly,
+    ai_train_no: aiTrainNo,
+    ai_input_no: aiInputNo,
+    reference_only_signal: referenceOnly,
+    content_signals_observed: signals,
     attempted_at: new Date(startedAt).toISOString(),
     duration_ms: Math.max(0, Math.min(60_000, Date.now() - startedAt)),
     final_url: outcome.finalUrl,
@@ -569,6 +580,7 @@ async function collectBatch(batchSize: number): Promise<Dict> {
     p_batch_size: batchSize,
     p_lease_seconds: 600,
     p_worker_id: workerId,
+    p_shard_id: env("SCRAPER_CLUSTER_SHARD_ID") || null,
   });
   if (!Array.isArray(claimed)) throw new Error("benchmark_capture_claim_invalid_response");
 
