@@ -151,7 +151,37 @@ SQL
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261224012000_cluster_result_inbox_materializer.sql"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261224030000_cluster_canary_product_dispatch.sql"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261225002000_distributed_enrichment_handoff.sql"
+
+# A legacy queue row may have no recorded AI-input policy. The migration must
+# keep it denied rather than assigning NULL or silently granting permission.
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+INSERT INTO public.product_extractions(url,domain,evidence)
+VALUES (
+  'https://legacy-enrichment-policy.test/products/item-1',
+  'legacy-enrichment-policy.test','{}'::jsonb
+);
+INSERT INTO public.product_enrichment_queue(
+  url,domain,page_excerpt,missing_fields,ai_input_allowed,status
+) VALUES (
+  'https://legacy-enrichment-policy.test/products/item-1',
+  'legacy-enrichment-policy.test','legacy excerpt','["brand"]'::jsonb,true,'pending'
+);
+SQL
+
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261227101500_coordinator_enrichment_handoff.sql"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+DO $legacy_policy_backfill$
+BEGIN
+  IF (
+    SELECT ai_input_allowed
+    FROM public.product_enrichment_queue
+    WHERE url='https://legacy-enrichment-policy.test/products/item-1'
+  ) IS DISTINCT FROM false THEN
+    RAISE EXCEPTION 'legacy enrichment without explicit AI-input evidence was not denied';
+  END IF;
+END;
+$legacy_policy_backfill$;
+SQL
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261227103000_distributed_enrichment_ai_policy.sql"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/distributed-shard-control-plane.sql"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/distributed-enrichment-handoff.sql"
