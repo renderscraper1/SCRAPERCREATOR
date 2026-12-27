@@ -67,7 +67,8 @@ SELECT
     'product_page_url_review',jsonb_build_object('classification','confirmed_product_detail'),
     'url_type_review',jsonb_build_object('classification','confirmed_product_detail'),
     'benchmark_capture',jsonb_build_object(
-      'ai_train_no',false,'ai_input_no',false,'content_signals_observed','[]'::jsonb
+      'ai_train_no',false,'ai_input_no',false,'reference_only_signal',true,
+      'content_signals_observed',jsonb_build_array('use=reference')
     )
   )
 FROM private.product_reference_benchmark_manifests
@@ -190,8 +191,8 @@ BEGIN
       v_train.page_id,v_field,1,NULL,NULL
     );
     IF v_result->>'adjudication_status' <> 'single_review'
-       OR v_result->>'evaluation_only' <> 'false' THEN
-      RAISE EXCEPTION 'Train label should be single-review and trainable: %',v_result;
+       OR v_result->>'evaluation_only' <> 'true' THEN
+      RAISE EXCEPTION 'use=reference labels must be single-review and evaluation-only: %',v_result;
     END IF;
   END LOOP;
 
@@ -382,7 +383,7 @@ BEGIN
   JOIN private.product_reference_benchmark_pages p ON p.page_id=l.page_id
   WHERE p.manifest_id=v_train.manifest_id AND l.evaluation_only;
 
-  IF v_labels<>27 OR v_eval_labels<>18 THEN
+  IF v_labels<>27 OR v_eval_labels<>27 THEN
     RAISE EXCEPTION 'Unexpected label/evaluation-only counts: labels %, evaluation-only %',v_labels,v_eval_labels;
   END IF;
 
