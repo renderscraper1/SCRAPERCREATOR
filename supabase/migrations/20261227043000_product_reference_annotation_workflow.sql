@@ -411,6 +411,7 @@ DECLARE
   v_holdout_single_review integer;
   v_cross_split_gtin integer;
   v_cross_split_family integer;
+  v_cross_split_family_variant integer;
   v_restricted_unmarked integer;
   v_label_count integer;
 BEGIN
@@ -495,11 +496,18 @@ BEGIN
   SELECT count(*)::integer INTO v_holdout_single_review
   FROM private.product_reference_benchmark_pages p
   JOIN private.product_reference_field_labels l ON l.page_id=p.page_id
+  LEFT JOIN LATERAL (
+    SELECT count(DISTINCT a.annotator_id)::integer AS reviewer_count
+    FROM private.product_reference_field_annotations a
+    WHERE a.page_id=l.page_id
+      AND a.field_name=l.field_name
+  ) reviewers ON true
   WHERE p.manifest_id=p_manifest_id
     AND p.partition_name='holdout'
     AND (
       l.annotation_count<2
       OR l.adjudication_status='single_review'
+      OR coalesce(reviewers.reviewer_count,0)<2
     );
   IF v_holdout_single_review>0 THEN
     RAISE EXCEPTION 'benchmark_freeze_holdout_not_double_reviewed';
@@ -529,6 +537,20 @@ BEGIN
     RAISE EXCEPTION 'benchmark_freeze_family_split_leakage';
   END IF;
 
+  SELECT count(*)::integer INTO v_cross_split_family_variant
+  FROM (
+    SELECT product_family_key,variant_key
+    FROM private.product_reference_benchmark_pages
+    WHERE manifest_id=p_manifest_id
+      AND product_family_key IS NOT NULL
+      AND variant_key IS NOT NULL
+    GROUP BY product_family_key,variant_key
+    HAVING count(DISTINCT partition_name)>1
+  ) x;
+  IF v_cross_split_family_variant>0 THEN
+    RAISE EXCEPTION 'benchmark_freeze_family_variant_split_leakage';
+  END IF;
+
   SELECT count(*)::integer INTO v_restricted_unmarked
   FROM private.product_reference_benchmark_pages p
   JOIN private.product_reference_field_labels l ON l.page_id=p.page_id
@@ -536,6 +558,13 @@ BEGIN
     AND (
       coalesce(p.capture_metadata #>> '{benchmark_capture,ai_train_no}','false')='true'
       OR coalesce(p.capture_metadata #>> '{benchmark_capture,ai_input_no}','false')='true'
+      OR EXISTS (
+        SELECT 1
+        FROM jsonb_array_elements_text(
+          coalesce(p.capture_metadata #> '{benchmark_capture,content_signals_observed}','[]'::jsonb)
+        ) AS signal(value)
+        WHERE lower(signal.value) IN ('ai-train=no','ai-input=no')
+      )
       OR p.partition_name='holdout'
     )
     AND l.evaluation_only IS DISTINCT FROM true;
