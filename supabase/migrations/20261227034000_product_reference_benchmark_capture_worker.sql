@@ -35,7 +35,8 @@ COMMENT ON COLUMN private.product_reference_benchmark_pages.capture_attempts IS
 CREATE OR REPLACE FUNCTION public.claim_product_reference_benchmark_capture_jobs(
   p_batch_size integer DEFAULT 3,
   p_lease_seconds integer DEFAULT 600,
-  p_worker_id text DEFAULT 'benchmark-capture-worker'
+  p_worker_id text DEFAULT 'benchmark-capture-worker',
+  p_shard_id text DEFAULT NULL
 )
 RETURNS TABLE (
   page_id uuid,
@@ -74,6 +75,9 @@ BEGIN
   IF p_worker_id IS NULL OR length(btrim(p_worker_id)) NOT BETWEEN 1 AND 128 THEN
     RAISE EXCEPTION 'benchmark_capture_worker_id_invalid';
   END IF;
+  IF p_shard_id IS NOT NULL AND length(btrim(p_shard_id)) NOT BETWEEN 1 AND 128 THEN
+    RAISE EXCEPTION 'benchmark_capture_shard_id_invalid';
+  END IF;
 
   FOR v_index IN 1..p_batch_size LOOP
     v_now := clock_timestamp();
@@ -90,6 +94,26 @@ BEGIN
       AND (p.capture_next_attempt_at IS NULL OR p.capture_next_attempt_at <= v_now)
       AND (p.capture_lease_expires_at IS NULL OR p.capture_lease_expires_at <= v_now)
       AND p.root_domain <> ALL(v_domains)
+      AND (
+        (
+          p_shard_id IS NULL
+          AND NOT EXISTS (
+            SELECT 1
+            FROM public.scraper_cluster_domain_routes d
+            WHERE d.domain = lower(regexp_replace(p.root_domain, '^www[.]', ''))
+          )
+        )
+        OR (
+          p_shard_id IS NOT NULL
+          AND EXISTS (
+            SELECT 1
+            FROM public.scraper_cluster_domain_routes d
+            WHERE d.domain = lower(regexp_replace(p.root_domain, '^www[.]', ''))
+              AND d.status = 'active'
+              AND d.shard_id = btrim(p_shard_id)
+          )
+        )
+      )
       AND p.capture_metadata #>> '{product_page_url_review,classification}' = 'confirmed_product_detail'
       AND p.capture_metadata #>> '{url_type_review,classification}' = 'confirmed_product_detail'
     ORDER BY
@@ -221,9 +245,36 @@ BEGIN
         coalesce(p.capture_metadata->'benchmark_capture', '{}'::jsonb)
           || v_metadata
           || jsonb_build_object(
+            'ai_train_no',
+              (coalesce(p.capture_metadata #>> '{benchmark_capture,ai_train_no}', 'false') = 'true'
+                OR coalesce(v_metadata->>'ai_train_no', 'false') = 'true'),
+            'ai_input_no',
+              (coalesce(p.capture_metadata #>> '{benchmark_capture,ai_input_no}', 'false') = 'true'
+                OR coalesce(v_metadata->>'ai_input_no', 'false') = 'true'),
+            'evaluation_only',
+              (coalesce(p.capture_metadata #>> '{benchmark_capture,evaluation_only}', 'false') = 'true'
+                OR coalesce(v_metadata->>'evaluation_only', 'false') = 'true'
+                OR coalesce(v_metadata->>'ai_train_no', 'false') = 'true'
+                OR coalesce(v_metadata->>'ai_input_no', 'false') = 'true'),
+            'reference_only_signal',
+              (coalesce(p.capture_metadata #>> '{benchmark_capture,reference_only_signal}', 'false') = 'true'
+                OR coalesce(v_metadata->>'reference_only_signal', 'false') = 'true'),
+            'training_ingestion', 'prohibited',
+            'html_retained', false,
+            'body_retained', false,
             'recorded_at', v_now,
             'result_status', p_capture_status,
             'error_code', p_error_code
+          )
+          || jsonb_build_object(
+            'content_signals_observed',
+            coalesce((
+              SELECT jsonb_agg(distinct signal)
+              FROM jsonb_array_elements_text(
+                coalesce(p.capture_metadata #> '{benchmark_capture,content_signals_observed}', '[]'::jsonb)
+                || coalesce(v_metadata->'content_signals_observed', '[]'::jsonb)
+              ) as observed(signal)
+            ), '[]'::jsonb)
           )
       ),
       capture_lease_token = NULL,
@@ -291,7 +342,7 @@ AS $function$
   JOIN private.product_reference_benchmark_manifests m ON m.manifest_id = p.manifest_id;
 $function$;
 
-REVOKE ALL ON FUNCTION public.claim_product_reference_benchmark_capture_jobs(integer, integer, text)
+REVOKE ALL ON FUNCTION public.claim_product_reference_benchmark_capture_jobs(integer, integer, text, text)
   FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.record_product_reference_benchmark_capture_result(
   uuid, uuid, text, text, text, integer, text, text, integer, jsonb
@@ -299,7 +350,7 @@ REVOKE ALL ON FUNCTION public.record_product_reference_benchmark_capture_result(
 REVOKE ALL ON FUNCTION public.get_product_reference_benchmark_capture_status()
   FROM PUBLIC, anon, authenticated;
 
-GRANT EXECUTE ON FUNCTION public.claim_product_reference_benchmark_capture_jobs(integer, integer, text)
+GRANT EXECUTE ON FUNCTION public.claim_product_reference_benchmark_capture_jobs(integer, integer, text, text)
   TO service_role;
 GRANT EXECUTE ON FUNCTION public.record_product_reference_benchmark_capture_result(
   uuid, uuid, text, text, text, integer, text, text, integer, jsonb
@@ -308,6 +359,6 @@ GRANT EXECUTE ON FUNCTION public.get_product_reference_benchmark_capture_status(
   TO service_role;
 
 COMMENT ON FUNCTION public.claim_product_reference_benchmark_capture_jobs(integer, integer, text) IS
-  'Claims at most five manually confirmed product-detail benchmark URLs, one per root domain per batch, using expiring idempotency leases. Only service_role may execute.';
+  'Claims at most five manually confirmed product-detail benchmark URLs, one per root domain per batch, using expiring idempotency leases. Coordinator claims exclude all routed domains; shard claims require an active matching owner route. Only service_role may execute.';
 COMMENT ON FUNCTION public.record_product_reference_benchmark_capture_result(uuid, uuid, text, text, text, integer, text, text, integer, jsonb) IS
   'Records a hash-only benchmark capture result for a live lease. No HTML body is accepted or retained; AI-train=no remains evaluation-only and training ingestion is prohibited.';
