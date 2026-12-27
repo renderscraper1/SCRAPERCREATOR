@@ -127,9 +127,13 @@ test("Gemini skips EAN requests when the page excerpt has no valid GTIN evidence
   expect(core).toContain("export function planGeminiEnrichmentFields(");
 });
 
-test("legacy Visit-time directives fail closed before fetching product-page content", async () => {
+test("UTC Visit-time windows defer extraction before fetching product-page content", async () => {
   const source = await readFile(
     resolve(process.cwd(), "supabase/functions/universal-product-extractor/index.ts"),
+    "utf8",
+  );
+  const scheduler = await readFile(
+    resolve(process.cwd(), "supabase/functions/_shared/visit-time-policy.ts"),
     "utf8",
   );
   const fetchStart = source.indexOf("async function fetchHtml(");
@@ -140,5 +144,10 @@ test("legacy Visit-time directives fail closed before fetching product-page cont
   const pageFetch = fetchHtml.indexOf("const controller = new AbortController()");
   expect(visitGate).toBeGreaterThanOrEqual(0);
   expect(pageFetch).toBeGreaterThan(visitGate);
-  expect(fetchHtml).toContain("robots_visit_time_unenforced");
+  expect(fetchHtml).toContain("visitTimeRetryAfterSeconds(robotsPolicy.visitTimes)");
+  expect(fetchHtml).toContain('throw new Error("origin_rate_limited_retry_after_" + retryAfterSeconds)');
+  expect(fetchHtml).toContain('throw new Error("robots_visit_time_invalid")');
+  expect(scheduler).toContain("now.getUTCFullYear()");
+  expect(scheduler).toContain("now.getUTCMonth()");
+  expect(scheduler).toContain("now.getUTCDate()");
 });
