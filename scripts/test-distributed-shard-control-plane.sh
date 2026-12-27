@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS public.product_enrichment_queue (
   domain text NOT NULL,
   page_excerpt text NOT NULL DEFAULT '',
   missing_fields jsonb NOT NULL DEFAULT '[]'::jsonb,
+  ai_input_allowed boolean NOT NULL DEFAULT false,
   status text NOT NULL DEFAULT 'pending'
     CHECK(status IN ('pending','processing','completed','failed')),
   attempts integer NOT NULL DEFAULT 0,
