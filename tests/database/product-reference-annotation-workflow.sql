@@ -145,7 +145,7 @@ BEGIN
   -- AI-input=no blocks any model annotator from using the retailer's page content.
   BEGIN
     PERFORM public.record_product_reference_field_annotation(
-      v_validation.page_id,'name','model-forbidden',1,'present',
+      v_validation.page_id,'name','model-forbidden',1::smallint,'present',
       to_jsonb('Blocked model value'::text),to_jsonb('blocked model value'::text),
       'primary_product_page',v_validation.final_url,'Forbidden site evidence',
       'product-title',v_validation.page_sha256,'model','test-model-v1'
@@ -181,14 +181,14 @@ BEGIN
     END;
 
     v_annotation_id := public.record_product_reference_field_annotation(
-      v_train.page_id,v_field,'model-train-1',1,'present',
+      v_train.page_id,v_field,'model-train-1',1::smallint,'present',
       v_value,v_value,v_scope,v_source_url,
       'Independent reference evidence for ' || v_field,
       CASE WHEN v_scope='ean_reference_corpus' THEN 'reference-record/' || v_train.reference_gtin ELSE 'product-main/' || v_field END,
       v_source_hash,'model','test-model-v1'
     );
     v_result := public.finalize_product_reference_field_label(
-      v_train.page_id,v_field,1,NULL,NULL
+      v_train.page_id,v_field,1::smallint,NULL,NULL
     );
     IF v_result->>'adjudication_status' <> 'single_review'
        OR v_result->>'evaluation_only' <> 'true' THEN
@@ -221,14 +221,14 @@ BEGIN
     END;
 
     PERFORM public.record_product_reference_field_annotation(
-      v_validation.page_id,v_field,'human-validation-1',1,'present',
+      v_validation.page_id,v_field,'human-validation-1',1::smallint,'present',
       v_value,v_value,v_scope,v_source_url,
       'Human-reviewed reference evidence for ' || v_field,
       CASE WHEN v_scope='ean_reference_corpus' THEN 'reference-record/' || v_validation.reference_gtin ELSE 'product-main/' || v_field END,
       v_source_hash,'human','review-guideline-v1'
     );
     v_result := public.finalize_product_reference_field_label(
-      v_validation.page_id,v_field,1,NULL,NULL
+      v_validation.page_id,v_field,1::smallint,NULL,NULL
     );
     IF v_result->>'evaluation_only' <> 'true' THEN
       RAISE EXCEPTION 'AI-input=no validation label must be evaluation-only: %',v_result;
@@ -238,7 +238,7 @@ BEGIN
   -- Holdout requires two distinct annotators; a single annotation must not finalize.
   v_value := to_jsonb('Example product C'::text);
   PERFORM public.record_product_reference_field_annotation(
-    v_holdout.page_id,'name','human-holdout-a',1,'present',
+    v_holdout.page_id,'name','human-holdout-a',1::smallint,'present',
     v_value,v_value,'primary_product_page',v_holdout.final_url,
     'Human A observed the product title','product-title',v_holdout.page_sha256,
     'human','review-guideline-v1'
@@ -246,7 +246,7 @@ BEGIN
   -- A model cannot contribute any annotation to a holdout page.
   BEGIN
     PERFORM public.record_product_reference_field_annotation(
-      v_holdout.page_id,'name','model-holdout-2',1,'present',
+      v_holdout.page_id,'name','model-holdout-2',1::smallint,'present',
       v_value,v_value,'primary_product_page',v_holdout.final_url,
       'Model-generated evidence is not an independent human review','product-title',
       v_holdout.page_sha256,'model','test-model-v1'
@@ -257,20 +257,20 @@ BEGIN
   END;
   BEGIN
     PERFORM public.finalize_product_reference_field_label(
-      v_holdout.page_id,'name',1,NULL,NULL
+      v_holdout.page_id,'name',1::smallint,NULL,NULL
     );
     RAISE EXCEPTION 'Expected holdout gate to reject fewer than two human annotators';
   EXCEPTION WHEN raise_exception THEN
     IF SQLERRM <> 'benchmark_holdout_requires_two_human_annotators' THEN RAISE; END IF;
   END;
   PERFORM public.record_product_reference_field_annotation(
-    v_holdout.page_id,'name','human-holdout-b',1,'present',
+    v_holdout.page_id,'name','human-holdout-b',1::smallint,'present',
     v_value,v_value,'primary_product_page',v_holdout.final_url,
     'Human B independently observed the product title','product-title',v_holdout.page_sha256,
     'human','review-guideline-v1'
   );
   v_result := public.finalize_product_reference_field_label(
-    v_holdout.page_id,'name',1,NULL,NULL
+    v_holdout.page_id,'name',1::smallint,NULL,NULL
   );
   IF v_result->>'adjudication_status' <> 'dual_agreement'
      OR v_result->>'evaluation_only' <> 'true' THEN
@@ -279,34 +279,34 @@ BEGIN
 
   -- Conflicting independent reviews require a third, separate human adjudicator.
   PERFORM public.record_product_reference_field_annotation(
-    v_holdout.page_id,'brand','human-holdout-a',1,'present',
+    v_holdout.page_id,'brand','human-holdout-a',1::smallint,'present',
     to_jsonb('Brand A'::text),to_jsonb('brand-a'::text),
     'primary_product_page',v_holdout.final_url,'Human A brand evidence',
     'brand-label',v_holdout.page_sha256,'human','review-guideline-v1'
   );
   PERFORM public.record_product_reference_field_annotation(
-    v_holdout.page_id,'brand','human-holdout-b',1,'present',
+    v_holdout.page_id,'brand','human-holdout-b',1::smallint,'present',
     to_jsonb('Brand B'::text),to_jsonb('brand-b'::text),
     'primary_product_page',v_holdout.final_url,'Human B brand evidence',
     'brand-label',v_holdout.page_sha256,'human','review-guideline-v1'
   );
   BEGIN
     PERFORM public.finalize_product_reference_field_label(
-      v_holdout.page_id,'brand',1,NULL,NULL
+      v_holdout.page_id,'brand',1::smallint,NULL,NULL
     );
     RAISE EXCEPTION 'Expected conflicting holdout annotations to require adjudication';
   EXCEPTION WHEN raise_exception THEN
     IF SQLERRM <> 'benchmark_annotation_conflict_requires_adjudicator' THEN RAISE; END IF;
   END;
   v_adjudicator_annotation_id := public.record_product_reference_field_annotation(
-    v_holdout.page_id,'brand','human-adjudicator',2,'present',
+    v_holdout.page_id,'brand','human-adjudicator',2::smallint,'present',
     to_jsonb('Brand A'::text),to_jsonb('brand-a'::text),
     'primary_product_page',v_holdout.final_url,
     'Adjudicator independently confirmed the brand text',
     'brand-label',v_holdout.page_sha256,'human','review-guideline-v1'
   );
   v_result := public.finalize_product_reference_field_label(
-    v_holdout.page_id,'brand',1,'human-adjudicator',v_adjudicator_annotation_id
+    v_holdout.page_id,'brand',1::smallint,'human-adjudicator',v_adjudicator_annotation_id
   );
   IF v_result->>'adjudication_status' <> 'adjudicated'
      OR v_result->>'annotation_count' <> '3'
@@ -340,21 +340,21 @@ BEGIN
     END;
 
     PERFORM public.record_product_reference_field_annotation(
-      v_holdout.page_id,v_field,'human-holdout-a',1,'present',
+      v_holdout.page_id,v_field,'human-holdout-a',1::smallint,'present',
       v_value,v_value,v_scope,v_source_url,
       'Human A evidence for ' || v_field,
       CASE WHEN v_scope='ean_reference_corpus' THEN 'reference-record/' || v_holdout.reference_gtin ELSE 'product-main/' || v_field END,
       v_source_hash,'human','review-guideline-v1'
     );
     PERFORM public.record_product_reference_field_annotation(
-      v_holdout.page_id,v_field,'human-holdout-b',1,'present',
+      v_holdout.page_id,v_field,'human-holdout-b',1::smallint,'present',
       v_value,v_value,v_scope,v_source_url,
       'Human B independent evidence for ' || v_field,
       CASE WHEN v_scope='ean_reference_corpus' THEN 'reference-record/' || v_holdout.reference_gtin ELSE 'product-main/' || v_field END,
       v_source_hash,'human','review-guideline-v1'
     );
     v_result := public.finalize_product_reference_field_label(
-      v_holdout.page_id,v_field,1,NULL,NULL
+      v_holdout.page_id,v_field,1::smallint,NULL,NULL
     );
     IF v_result->>'adjudication_status' <> 'dual_agreement'
        OR v_result->>'evaluation_only' <> 'true' THEN
@@ -405,7 +405,7 @@ BEGIN
   -- Frozen manifests cannot accept new annotations.
   BEGIN
     PERFORM public.record_product_reference_field_annotation(
-      v_train.page_id,'name','late-annotator',2,'present',
+      v_train.page_id,'name','late-annotator',2::smallint,'present',
       to_jsonb('Late name'::text),to_jsonb('late name'::text),
       'primary_product_page',v_train.final_url,'Late evidence',
       'product-title',v_train.page_sha256,'human','review-guideline-v1'
