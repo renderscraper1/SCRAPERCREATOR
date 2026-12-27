@@ -142,6 +142,11 @@ async function fetchHtml(start: URL, budgetIdentity: OriginBudgetIdentity = null
   for (let hop = 0; hop <= 4; hop++) {
     const robotsPolicy = await robotsPolicyForUrl(current, ROBOTS_USER_AGENT);
     if (!robotsPolicy.allowed) throw new Error("robots_disallow");
+    // The experimental use=immediate signal permits interaction but forbids
+    // storing or reusing page content. Do not fetch the product page at all.
+    if (robotsPolicy.contentSignals.includes("use=immediate")) {
+      throw new Error("robots_content_use_immediate");
+    }
     await reserveOriginRequestSlot(current, robotsPolicy, budgetIdentity);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 12_000);
@@ -1961,7 +1966,9 @@ async function processQueue(
       continue;
     }
 
-    try { await persistUrlFallback(String(job.url), code); } catch { /* keep retry state as the source of truth */ }
+    if (code !== "robots_content_use_immediate") {
+      try { await persistUrlFallback(String(job.url), code); } catch { /* keep retry state as the source of truth */ }
+    }
     let failedDomain = "";
     try { failedDomain = new URL(String(job.url)).hostname.toLowerCase().replace(/^www\./, ""); }
     catch { /* invalid URL already represented by the task error */ }
@@ -1984,7 +1991,8 @@ async function processQueue(
     } catch { /* the task/outbox state remains authoritative */ }
 
     const attempts = Number(job.attempts || 1);
-    const permanentHttpFailure = /^http_(401|403|404)(?:$|_)/i.test(code) || code === "robots_disallow";
+    const permanentHttpFailure = /^http_(401|403|404)(?:$|_)/i.test(code) ||
+      code === "robots_disallow" || code === "robots_content_use_immediate";
     const repeatedEmptyResponse = isEmptyResponseErrorCode(code) && attempts >= 2;
     const terminal = permanentHttpFailure || repeatedEmptyResponse || attempts >= Number(job.max_attempts || 5);
     const nextStatus = terminal ? "failed" : "pending";
