@@ -165,7 +165,8 @@ function sanitizeErrorCode(value: string): string {
 }
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const digestInput = Uint8Array.from(bytes).buffer as ArrayBuffer;
+  const digest = await crypto.subtle.digest("SHA-256", digestInput);
   return [...new Uint8Array(digest)]
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("");
