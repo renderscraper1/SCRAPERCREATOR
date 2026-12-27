@@ -6,6 +6,15 @@ SET statement_timeout = '30s';
 ALTER TABLE public.product_enrichment_queue
   ADD COLUMN IF NOT EXISTS ai_input_allowed boolean NOT NULL DEFAULT false;
 
+-- Preserve prior permission only when the extraction stored explicit policy evidence.
+-- Missing/unknown policy stays denied.
+UPDATE public.product_enrichment_queue q
+SET ai_input_allowed = (p.evidence->'_content_policy'->>'ai_input_allowed') = 'true'
+FROM public.product_extractions p
+WHERE p.url=q.url
+  AND q.ai_input_allowed IS DISTINCT FROM
+    ((p.evidence->'_content_policy'->>'ai_input_allowed') = 'true');
+
 CREATE TABLE IF NOT EXISTS public.scraper_cluster_enrichment_handoffs (
   handoff_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   source_shard_id text NOT NULL REFERENCES public.scraper_cluster_shards(shard_id) ON DELETE RESTRICT,
