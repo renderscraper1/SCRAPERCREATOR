@@ -179,7 +179,11 @@ Deno.test("follows a canonical www robots.txt redirect and applies its rules to 
     }
     if (requestedUrl === "https://www.canonical-redirect-test.example/robots.txt") {
       return new Response(
-        "User-agent: *\\nDisallow: /products/private\\nAllow: /\\nContent-Signal: ai-train=no\\n",
+        `User-agent: *
+Disallow: /products/private
+Allow: /
+Content-Signal: ai-train=no
+`,
         { status: 200, headers: { "content-type": "text/plain; charset=utf-8" } },
       );
     }
@@ -222,7 +226,37 @@ Deno.test("robots.txt redirects to an unrelated authority remain fail closed", a
   }
 });
 
-Deno.test("robots.txt redirects may upgrade HTTP to HTTPS but never downgrade HTTPS", async () => {
+Deno.test("robots.txt canonical redirects may upgrade HTTP to HTTPS", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls: string[] = [];
+  globalThis.fetch = async (input) => {
+    const requestedUrl = String(input);
+    calls.push(requestedUrl);
+    if (requestedUrl === "http://http-upgrade-test.example/robots.txt") {
+      return new Response(null, {
+        status: 301,
+        headers: { location: "https://www.http-upgrade-test.example/robots.txt" },
+      });
+    }
+    return new Response("User-agent: *\\nDisallow: /private\\n", {
+      status: 200,
+      headers: { "content-type": "text/plain; charset=utf-8" },
+    });
+  };
+  try {
+    const policy = await robotsPolicyForUrl(
+      new URL("http://http-upgrade-test.example/private/item"),
+      "UniversalProductExtractor",
+    );
+    assert(calls.length === 2, "The HTTPS canonical robots target was not followed");
+    assert(calls[1] === "https://www.http-upgrade-test.example/robots.txt", "The HTTP-to-HTTPS redirect target was not used");
+    assert(!policy.allowed, "The upgraded robots policy was not applied to the original HTTP URL path");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+Deno.test("robots.txt HTTPS-to-HTTP redirects fail closed", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response(null, {
     status: 301,
