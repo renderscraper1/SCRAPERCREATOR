@@ -55,7 +55,7 @@ test("worker coordinator transport uses bounded DNS deadlines and idempotent res
 });
 
 
-test("distributed product commands preserve category context without a worker-local category foreign key", async () => {
+test("distributed product commands preserve category context and pass coordinator identity to extraction", async () => {
   const source = await readFile(
     resolve(process.cwd(), "supabase/functions/universal-product-extractor/index.ts"),
     "utf8",
@@ -79,7 +79,7 @@ test("distributed product commands preserve category context without a worker-lo
   const processQueue = source.slice(processStart, processEnd);
   expect(processQueue).toContain("job.cluster_category_context");
   expect(processQueue).toContain("distributedCatalogContext || localCatalogContext");
-  expect(processQueue).toContain("extractOne(String(job.url), false, true, catalogContext)");
+  expect(processQueue).toContain("extractOne(String(job.url), false, true, catalogContext, outboxConfig)");
 });
 
 test("distributed partial results forward bounded evidence to the coordinator enrichment queue", async () => {
