@@ -16,7 +16,11 @@ test("worker enrichment handoff is opt-in and uses the coordinator without local
   expect(start).toBeGreaterThanOrEqual(0);
   expect(end).toBeGreaterThan(start);
   const handoff = source.slice(start, end);
-  expect(handoff).toContain('rpc/get_scraper_cluster_enrichment_handoff_config');
+  const configStart = source.indexOf("async function loadWorkerEnrichmentHandoffConfig(");
+  const configEnd = source.indexOf("async function submitWorkerEnrichmentHandoffs(", configStart);
+  expect(configStart).toBeGreaterThanOrEqual(0);
+  expect(configEnd).toBeGreaterThan(configStart);
+  expect(source.slice(configStart, configEnd)).toContain('rpc/get_scraper_cluster_enrichment_handoff_config');
   expect(handoff).toContain('rpc/claim_product_enrichment_jobs');
   expect(handoff).toContain('/v1/enrichment/request');
   expect(handoff).toContain('status: "handoff_pending"');
