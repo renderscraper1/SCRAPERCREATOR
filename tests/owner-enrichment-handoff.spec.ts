@@ -106,18 +106,4 @@ test("coordinator enrichment never invokes Gemini for legacy excerpts without AI
   expect(processQueue).toContain("page_excerpt:!aiInputAllowed&&effectiveMissing.length?String(job.page_excerpt||\"\"):\"\"");
 });
 
-test("coordinator enrichment never invokes Gemini when legacy excerpt AI-input permission is absent", async () => {
-  const source = await readFile(
-    resolve(process.cwd(), "supabase/functions/universal-product-extractor/index.ts"),
-    "utf8",
-  );
-  const start = source.indexOf("async function processEnrichmentQueue(");
-  const end = source.indexOf("type WorkerResultOutboxConfig", start);
-  expect(start).toBeGreaterThanOrEqual(0);
-  expect(end).toBeGreaterThan(start);
-  const processQueue = source.slice(start, end);
-  expect(processQueue).toContain("const aiInputAllowed = job.ai_input_allowed !== false");
-  expect(processQueue).toContain("job.ai_input_allowed !== false");
-  expect(processQueue).toContain("robots_content_signal_ai_input_denied");
-  expect(processQueue).toContain("page_excerpt:!aiInputAllowed&&effectiveMissing.length?String(job.page_excerpt||\"\"):\"\"");
-});
+
