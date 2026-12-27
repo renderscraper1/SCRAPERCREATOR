@@ -28,6 +28,10 @@ if [[ -z "$INDEX_MIGRATION_FILE" ]]; then
   exit 1
 fi
 
+# Install pgcrypto before applying migrations that call extensions.digest.
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+SQL
+
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$MIGRATION_FILE"
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$INDEX_MIGRATION_FILE"
 
