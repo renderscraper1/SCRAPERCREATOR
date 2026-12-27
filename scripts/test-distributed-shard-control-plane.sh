@@ -30,4 +30,59 @@ fi
 
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$MIGRATION_FILE"
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$INDEX_MIGRATION_FILE"
+
+# Minimal isolated product schema for the coordinator's owner-aware handoff test.
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+CREATE SCHEMA IF NOT EXISTS extensions;
+CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
+CREATE TABLE IF NOT EXISTS public.product_extractions (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  url text NOT NULL UNIQUE,
+  domain text NOT NULL,
+  platform text,
+  ean text,
+  ean_verified boolean NOT NULL DEFAULT false,
+  name text,
+  brand text,
+  category text,
+  subcategory text,
+  status text NOT NULL DEFAULT 'partial',
+  confidence numeric(5,4) NOT NULL DEFAULT 0,
+  evidence jsonb NOT NULL DEFAULT '{}'::jsonb,
+  ai_used boolean NOT NULL DEFAULT false,
+  ai_model text,
+  ai_input_tokens integer NOT NULL DEFAULT 0,
+  ai_output_tokens integer NOT NULL DEFAULT 0,
+  last_error text,
+  fetched_at timestamptz NOT NULL DEFAULT now(),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS public.product_enrichment_queue (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  url text NOT NULL UNIQUE REFERENCES public.product_extractions(url) ON UPDATE CASCADE ON DELETE CASCADE,
+  domain text NOT NULL,
+  page_excerpt text NOT NULL DEFAULT '',
+  missing_fields jsonb NOT NULL DEFAULT '[]'::jsonb,
+  status text NOT NULL DEFAULT 'pending'
+    CHECK(status IN ('pending','processing','completed','failed')),
+  attempts integer NOT NULL DEFAULT 0,
+  max_attempts integer NOT NULL DEFAULT 8,
+  next_attempt_at timestamptz NOT NULL DEFAULT now(),
+  locked_at timestamptz,
+  last_error text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE OR REPLACE FUNCTION public.product_extraction_queue_domain(p_url text)
+RETURNS text LANGUAGE sql IMMUTABLE AS $function$
+  SELECT lower(regexp_replace(split_part(split_part(p_url,'://',2),'/',1),'^www[.]','','i'));
+$function$;
+ALTER TABLE public.scraper_cluster_config
+  ADD COLUMN IF NOT EXISTS canary_enabled boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS canary_domains text[] NOT NULL DEFAULT '{}'::text[];
+SQL
+
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261227101500_coordinator_enrichment_handoff.sql"
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/distributed-shard-control-plane.sql"
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/coordinator-enrichment-handoff.sql"
