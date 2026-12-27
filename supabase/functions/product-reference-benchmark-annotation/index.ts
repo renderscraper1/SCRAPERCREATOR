@@ -1,5 +1,6 @@
 import {
   canAnnotate,
+  canAnnotateRound,
   canFinalize,
   canViewAdjudicationContext,
   hasSpoofedReviewerIdentity,
@@ -168,8 +169,12 @@ async function handler(request: Request): Promise<Response> {
   const reviewer = resolved.reviewer;
 
   if (body.action === "annotate") {
+    if (!validCommonFields(body)) return json({ error: "invalid_annotation_payload" }, 400);
+    if (!canAnnotateRound(reviewer.reviewer_role, Number(body.annotation_round ?? 1))) {
+      return json({ error: "adjudication_round_requires_adjudicator" }, 403);
+    }
     if (!canAnnotate(reviewer.reviewer_role)) return json({ error: "annotation_permission_denied" }, 403);
-    if (!validCommonFields(body) ||
+    if (
         typeof body.availability_status !== "string" ||
         !ALLOWED_AVAILABILITY.has(body.availability_status) ||
         typeof body.source_scope !== "string" ||
