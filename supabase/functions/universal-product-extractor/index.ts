@@ -1,4 +1,5 @@
 import { robotsPolicyForUrl } from "../_shared/robots-policy.ts";
+import { visitTimeRetryAfterSeconds } from "../_shared/visit-time-policy.ts";
 import { emptyResponseErrorCode, isEmptyResponseErrorCode, readLimitedResponseBody } from "../_shared/fetch-diagnostics.ts";
 import { buildEvidenceAwareEnrichmentContext, estimateGeminiInputTokenReservation, missingProductFields } from "../_shared/enrichment-planning.ts";
 import { shouldWriteExtractionRun, type ExtractionRunOrigin } from "../_shared/extraction-run-policy.ts";
@@ -142,11 +143,21 @@ async function fetchHtml(start: URL, budgetIdentity: OriginBudgetIdentity = null
   for (let hop = 0; hop <= 4; hop++) {
     const robotsPolicy = await robotsPolicyForUrl(current, ROBOTS_USER_AGENT);
     if (!robotsPolicy.allowed) throw new Error("robots_disallow");
-    // Visit-time is a legacy, non-core robots extension whose timezone and
-    // adoption are not reliably standardized. Fail closed until scheduling is
-    // implemented; never guess a timezone and fetch outside an unknown window.
+    // The original Extended Robots Exclusion v2.0 proposal defines its
+    // time values as UT/GMT. This is not part of RFC 9309, but when a site
+    // publishes Visit-time we honor that proposed UTC meaning and defer the
+    // queue item until a permitted window instead of guessing local time.
     if (robotsPolicy.visitTimes.length > 0) {
-      throw new Error("robots_visit_time_unenforced");
+      let retryAfterSeconds: number;
+      try {
+        retryAfterSeconds = visitTimeRetryAfterSeconds(robotsPolicy.visitTimes);
+      } catch {
+        // Invalid/ambiguous values must never result in an out-of-window fetch.
+        throw new Error("robots_visit_time_invalid");
+      }
+      if (retryAfterSeconds > 0) {
+        throw new Error("origin_rate_limited_retry_after_" + retryAfterSeconds);
+      }
     }
     // The experimental use=immediate signal permits interaction but forbids
     // storing or reusing page content. Do not fetch the product page at all.
@@ -1972,7 +1983,7 @@ async function processQueue(
       continue;
     }
 
-    if (code !== "robots_content_use_immediate" && code !== "robots_visit_time_unenforced") {
+    if (code !== "robots_content_use_immediate" && code !== "robots_visit_time_unenforced" && code !== "robots_visit_time_invalid") {
       try { await persistUrlFallback(String(job.url), code); } catch { /* keep retry state as the source of truth */ }
     }
     let failedDomain = "";
@@ -1999,7 +2010,7 @@ async function processQueue(
     const attempts = Number(job.attempts || 1);
     const permanentHttpFailure = /^http_(401|403|404)(?:$|_)/i.test(code) ||
       code === "robots_disallow" || code === "robots_content_use_immediate" ||
-      code === "robots_visit_time_unenforced";
+      code === "robots_visit_time_unenforced" || code === "robots_visit_time_invalid";
     const repeatedEmptyResponse = isEmptyResponseErrorCode(code) && attempts >= 2;
     const terminal = permanentHttpFailure || repeatedEmptyResponse || attempts >= Number(job.max_attempts || 5);
     const nextStatus = terminal ? "failed" : "pending";
