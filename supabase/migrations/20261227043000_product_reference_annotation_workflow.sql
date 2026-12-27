@@ -53,7 +53,7 @@ CREATE OR REPLACE FUNCTION public.record_product_reference_field_annotation(
 RETURNS uuid
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = 'pg_catalog', 'public', 'private'
+SET search_path = 'pg_catalog', 'private'
 SET lock_timeout = '1500ms'
 SET statement_timeout = '5s'
 AS $function$
@@ -113,7 +113,7 @@ BEGIN
   JOIN private.product_reference_benchmark_manifests m
     ON m.manifest_id=p.manifest_id
   WHERE p.page_id=p_page_id
-  FOR KEY SHARE OF p;
+  FOR SHARE OF p, m;
 
   IF NOT FOUND THEN
     RAISE EXCEPTION 'benchmark_annotation_page_not_found';
@@ -166,6 +166,10 @@ BEGIN
   v_evaluation_only := v_page.partition_name='holdout'
     OR v_ai_train_no OR v_ai_input_no OR v_reference_only
     OR coalesce(v_page.capture_metadata #>> '{benchmark_capture,evaluation_only}','false')='true';
+
+  IF v_page.partition_name='holdout' AND p_annotator_type <> 'human' THEN
+    RAISE EXCEPTION 'benchmark_holdout_requires_human_annotator';
+  END IF;
 
   IF p_annotator_type='model'
      AND v_ai_input_no
@@ -261,7 +265,7 @@ CREATE OR REPLACE FUNCTION public.finalize_product_reference_field_label(
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = 'pg_catalog', 'public', 'private'
+SET search_path = 'pg_catalog', 'private'
 SET lock_timeout = '1500ms'
 SET statement_timeout = '5s'
 AS $function$
@@ -290,7 +294,7 @@ BEGIN
   JOIN private.product_reference_benchmark_manifests m
     ON m.manifest_id=p.manifest_id
   WHERE p.page_id=p_page_id
-  FOR UPDATE OF p;
+  FOR UPDATE OF p FOR SHARE OF m;
 
   IF NOT FOUND THEN
     RAISE EXCEPTION 'benchmark_finalization_page_not_found';
@@ -410,7 +414,7 @@ CREATE OR REPLACE FUNCTION public.freeze_product_reference_benchmark_manifest(
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = 'pg_catalog', 'public', 'private'
+SET search_path = 'pg_catalog', 'private'
 SET lock_timeout = '1500ms'
 SET statement_timeout = '5s'
 AS $function$
@@ -650,7 +654,7 @@ COMMENT ON FUNCTION public.record_product_reference_field_annotation(
 COMMENT ON FUNCTION public.finalize_product_reference_field_label(
   uuid,text,smallint,text,uuid
 ) IS
-  'Finalizes one page-field label from independent annotations. Holdout requires two distinct annotators; conflicts require a separate human adjudicator annotation.';
+  'Finalizes one page-field label from independent annotations. Holdout requires two distinct human annotators; model and deterministic annotators are prohibited; conflicts require a separate human adjudicator annotation.';
 COMMENT ON FUNCTION public.freeze_product_reference_benchmark_manifest(
   uuid,text
 ) IS
