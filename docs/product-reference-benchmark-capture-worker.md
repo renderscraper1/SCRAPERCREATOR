@@ -8,7 +8,7 @@ The product-reference-benchmark-capture service captures only manually reviewed 
 
 The database claim RPC accepts only pages whose current manifest is candidate or annotating, whose stored robots audit is allowed, whose family/variant review is not ambiguous, and whose two URL-review records both say confirmed_product_detail. Category/listing/pagination routes, homepage redirects, unresolved 404s, robots-unknown pages and disallowed pages are not claimable.
 
-Claims are short-lived UUID leases. A batch has at most five URLs and at most one URL per root domain. An expired lease can be reclaimed. Failed transient attempts are retried only after an explicit capture_next_attempt_at; attempts are capped at eight. Blocked and indeterminate results are not automatically retried.
+Claims are short-lived UUID leases. A batch has at most five URLs and at most one URL per root domain. An expired lease can be reclaimed. Failed transient attempts are retried only after an explicit capture_next_attempt_at; attempts are capped at eight. Blocked and indeterminate results are not automatically retried. A coordinator claim excludes every domain present in the shard routing table; a shard claim is limited to domains with an active route owned by that exact shard. The same shard identity is passed to the shared origin-budget reservation, so claiming and reserving cannot silently disagree about ownership.
 
 ## Live fetch controls
 
@@ -22,7 +22,7 @@ For each URL and every redirect hop, the worker:
 
 ## Content-Signal handling
 
-Every capture is retained only as benchmark reference evidence and has training_ingestion=prohibited. ai-train=no and ai-input=no are preserved in the capture metadata even when a capture attempt is deferred or fails, and mark the page evaluation-only; they must never enter model training or strategy-learning input.
+Every capture is retained only as benchmark reference evidence and has training_ingestion=prohibited. ai-train=no and ai-input=no are preserved in the capture metadata even when a capture attempt is deferred or fails, and mark the page evaluation-only; they must never enter model training or strategy-learning input. These restrictions are monotonic across retries: a later response or robots read that omits a prior restriction cannot clear it. The SQL record RPC enforces the monotonic merge as a second line of defense and always writes training_ingestion=prohibited and both body-retention flags as false.
 
 ## RPC contract
 
@@ -34,4 +34,4 @@ All three RPCs are executable only by service_role; the worker additionally requ
 
 ## Validation and rollout
 
-Tests live in capture-policy.test.ts and capture-transport.test.ts. The transport tests exercise the real fetch orchestration with stubbed robots, origin-budget and HTTP dependencies: robots deny/unknown, canonical redirect deferral and resume, cross-domain redirect blocking, 404/429 handling, response-size limits and timeouts. CI runs Deno type-check, policy and transport tests, plus isolated PostgreSQL migration/lease integration tests. Do not deploy, run collect, or mark any page captured until the migration and worker are reviewed and CI is green. After migration and function deployment, run only an explicit one-page canary, inspect robots/schedule/budget metadata and DB state, then expand gradually. The maturity metric remains unchanged until independent field labels and holdout evaluation demonstrate generalized capability.
+Tests live in capture-policy.test.ts and capture-transport.test.ts. The transport tests exercise the real fetch orchestration with stubbed robots, origin-budget and HTTP dependencies: robots deny/unknown, canonical redirect deferral and resume, cross-domain redirect blocking, 404/429 handling, response-size limits and timeouts. CI runs Deno type-check, policy and transport tests, plus isolated PostgreSQL migration/lease integration tests. Integration tests verify coordinator/shard claim ownership, cross-shard exclusion, and that a successful retry cannot erase a previously recorded AI-train=no/evaluation-only restriction. Do not deploy, run collect, or mark any page captured until the migration and worker are reviewed and CI is green. After migration and function deployment, run only an explicit one-page canary, inspect robots/schedule/budget metadata and DB state, then expand gradually. The maturity metric remains unchanged until independent field labels and holdout evaluation demonstrate generalized capability.
