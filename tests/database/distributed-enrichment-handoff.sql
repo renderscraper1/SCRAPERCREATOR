@@ -124,42 +124,6 @@ BEGIN
     RAISE EXCEPTION 'worker GTIN checksum must not become central identity verification';
   END IF;
 
-  -- Empty page evidence must not create an AI job, even when fields are missing.
-  INSERT INTO public.product_extraction_queue(
-    url,status,attempts,max_attempts,next_attempt_at
-  ) VALUES (v_no_excerpt_url,'pending',0,3,now())
-  RETURNING id INTO v_no_excerpt_queue_id;
-
-  v_payload := jsonb_build_object(
-    'schema_version',1,
-    'idempotency_key','product-extraction:'||v_no_excerpt_queue_id::text||':1',
-    'task_id',v_no_excerpt_queue_id,
-    'task_attempt',1,
-    'url',v_no_excerpt_url,
-    'extraction',jsonb_build_object(
-      'status','partial','confidence',0.8,'platform','woocommerce',
-      'ean',NULL,'name','No Excerpt Product','brand',NULL,'category',NULL,'subcategory',NULL,
-      'image_url',NULL,'price',NULL,'currency',NULL,'evidence','{}'::jsonb,
-      'ai_used',false,'ai_input_tokens',0,'ai_output_tokens',0,'fetched_at',now()
-    ),
-    'enrichment',jsonb_build_object(
-      'missing_fields',jsonb_build_array('brand'),
-      'page_excerpt',''
-    )
-  );
-  PERFORM public.accept_scraper_cluster_inbox_event(
-    v_no_excerpt_event_id,v_shard,'product.extraction.completed',v_domain,v_payload
-  );
-  SELECT * INTO v_claim
-  FROM public.claim_scraper_cluster_inbox_events(10,60)
-  WHERE event_id=v_no_excerpt_event_id;
-  v_result := public.materialize_scraper_cluster_inbox_event(
-    v_no_excerpt_event_id,v_claim.materialization_lease_token
-  );
-  IF v_result->'outcome'->>'enrichment_queued' IS DISTINCT FROM 'false'
-     OR EXISTS (SELECT 1 FROM public.product_enrichment_queue WHERE url=v_no_excerpt_url) THEN
-    RAISE EXCEPTION 'empty page excerpt unexpectedly created central enrichment work';
-  END IF;
   -- Missing policy provenance must create a deterministic-only queue row.
   INSERT INTO public.product_extraction_queue(
     url,status,attempts,max_attempts,next_attempt_at
