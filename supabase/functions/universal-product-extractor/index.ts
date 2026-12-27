@@ -1311,7 +1311,7 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
         const retryAt=String(ai.retry_at||new Date(Date.now()+60*60_000).toISOString());
         await dbFetch("product_enrichment_queue?id=eq."+encodeURIComponent(job.id),{
           method:"PATCH",body:JSON.stringify({status:"pending",attempts:Math.max(0,Number(job.attempts||1)-1),
-            locked_at:null,last_error:aiError,next_attempt_at:retryAt,updated_at:new Date().toISOString()}),
+            missing_fields:missingProductFields(fieldsForAi),locked_at:null,last_error:aiError,next_attempt_at:retryAt,updated_at:new Date().toISOString()}),
         });
         results.push({id:job.id,url:job.url,status:"deferred_until_budget_reset",retry_at:retryAt,error:aiError,
           peer_resolved_fields:peerResolvedFields,deterministic_fields:deterministicResolvedFields});
@@ -1323,7 +1323,7 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
         const nextStatus=attempts>=maxAttempts?"failed":"pending";
         const delayMinutes=Math.min(360,Math.pow(2,Math.max(0,attempts-1)));
         await dbFetch("product_enrichment_queue?id=eq."+encodeURIComponent(job.id),{
-          method:"PATCH",body:JSON.stringify({status:nextStatus,locked_at:null,last_error:aiError,
+          method:"PATCH",body:JSON.stringify({status:nextStatus,missing_fields:missingProductFields(fieldsForAi),locked_at:null,last_error:aiError,
             next_attempt_at:new Date(Date.now()+delayMinutes*60_000).toISOString(),updated_at:new Date().toISOString()}),
         });
         results.push({id:job.id,url:job.url,status:nextStatus,error:aiError,
