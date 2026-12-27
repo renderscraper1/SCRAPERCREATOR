@@ -104,6 +104,15 @@ test("coordinator enrichment never invokes Gemini for legacy excerpts without AI
   expect(processQueue).toContain("job.ai_input_allowed !== false");
   expect(processQueue).toContain("robots_content_signal_ai_input_denied");
   expect(processQueue).toContain("page_excerpt:!aiInputAllowed&&effectiveMissing.length?String(job.page_excerpt||\"\"):\"\"");
+
+  expect(processQueue).toContain("const aiInputAllowed = job.ai_input_allowed === true");
+  expect(processQueue).not.toContain("job.ai_input_allowed !== false");
+  const materializerMigration = await readFile(
+    resolve(process.cwd(), "supabase/migration-templates/distributed_enrichment_ai_policy.sql"),
+    "utf8",
+  );
+  expect(materializerMigration).toContain("v_ai_input_allowed := (v_extraction->'evidence'->'_content_policy'->>'ai_input_allowed') = 'true'");
+  expect(materializerMigration).toContain("ai_input_allowed=EXCLUDED.ai_input_allowed");
 });
 
 
