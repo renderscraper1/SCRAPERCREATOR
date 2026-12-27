@@ -38,6 +38,7 @@ type CaptureOutcome = {
   pageSha256: string | null;
   errorCode: string | null;
   retryAfterSeconds: number;
+  resumeUrl: string | null;
   metadata: Dict;
 };
 
@@ -61,6 +62,7 @@ class CaptureError extends Error {
   readonly robotsStatus: RobotsStatus;
   readonly retryAfterSeconds: number;
   readonly httpStatus: number | null;
+  readonly resumeUrl: string | null;
 
   constructor(
     code: string,
@@ -68,6 +70,7 @@ class CaptureError extends Error {
     robotsStatus: RobotsStatus = "unknown",
     retryAfterSeconds = 0,
     httpStatus: number | null = null,
+    resumeUrl: string | null = null,
   ) {
     super(code);
     this.name = "CaptureError";
@@ -75,6 +78,7 @@ class CaptureError extends Error {
     this.robotsStatus = robotsStatus;
     this.retryAfterSeconds = retryAfterSeconds;
     this.httpStatus = httpStatus;
+    this.resumeUrl = resumeUrl;
   }
 }
 
@@ -204,6 +208,7 @@ function makeResultMetadata(
     page_sha256: outcome.pageSha256,
     error_code: outcome.errorCode,
     retry_after_seconds: outcome.retryAfterSeconds,
+    resume_url: outcome.resumeUrl,
     robots_policy_observations: policyObservations,
     html_retained: false,
     body_retained: false,
@@ -218,9 +223,9 @@ async function fetchReferencePage(
   job: CaptureJob,
   startedAt: number,
 ): Promise<CaptureOutcome> {
-  let current: URL;
+  let initialUrl: URL;
   try {
-    current = validateUrl(String(job.reference_url || ""));
+    initialUrl = validateUrl(String(job.reference_url || ""));
   } catch (error) {
     throw new CaptureError(
       sanitizeErrorCode(error instanceof Error ? error.message : "invalid_url"),
@@ -229,11 +234,23 @@ async function fetchReferencePage(
   }
 
   const rootDomain = normalizedHost(String(job.root_domain || ""));
-  if (!rootDomain || !hostBelongsToRootDomain(current.hostname, rootDomain)) {
+  if (!rootDomain || !hostBelongsToRootDomain(initialUrl.hostname, rootDomain)) {
     throw new CaptureError("reference_domain_mismatch", "indeterminate");
   }
 
-  const initialUrl = current;
+  let current = initialUrl;
+  const storedResumeUrl = job.page_capture_metadata?.benchmark_capture?.resume_url;
+  if (typeof storedResumeUrl === "string" && storedResumeUrl.length > 0) {
+    try {
+      current = validateUrl(storedResumeUrl, initialUrl);
+    } catch {
+      throw new CaptureError("stored_resume_url_invalid", "indeterminate");
+    }
+    if (!isSafeProductRedirect(initialUrl, current, rootDomain)) {
+      throw new CaptureError("stored_resume_url_out_of_scope", "indeterminate");
+    }
+  }
+
   const policyObservations: Dict[] = [];
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
@@ -246,7 +263,7 @@ async function fetchReferencePage(
     try {
       policy = await robotsPolicyForUrl(current, ROBOTS_USER_AGENT);
     } catch {
-      throw new CaptureError("robots_unavailable", "failed", "unknown", 1_800);
+      throw new CaptureError("robots_unavailable", "failed", "unknown", 1_800, null, current.toString());
     }
     policyObservations.push({
       host: normalizedHost(current.hostname),
@@ -272,6 +289,8 @@ async function fetchReferencePage(
         "failed",
         "allowed",
         visitRetrySeconds,
+        null,
+        current.toString(),
       );
     }
 
@@ -286,18 +305,30 @@ async function fetchReferencePage(
       );
     }
 
-    const budget = await rpc("reserve_scraper_cluster_origin_request", {
-      p_domain: rootDomain,
-      p_min_interval_ms: minimumIntervalMs,
-      p_policy_metadata: {
-        consumer: "product-reference-benchmark-capture",
-        url_host: normalizedHost(current.hostname),
-        crawl_delay_seconds: policy.crawlDelaySeconds,
-        request_rate: policy.requestRate,
-        visit_times: policy.visitTimes,
-      },
-      p_shard_id: env("SCRAPER_CLUSTER_SHARD_ID") || null,
-    });
+    let budget: Dict;
+    try {
+      budget = await rpc("reserve_scraper_cluster_origin_request", {
+        p_domain: rootDomain,
+        p_min_interval_ms: minimumIntervalMs,
+        p_policy_metadata: {
+          consumer: "product-reference-benchmark-capture",
+          url_host: normalizedHost(current.hostname),
+          crawl_delay_seconds: policy.crawlDelaySeconds,
+          request_rate: policy.requestRate,
+          visit_times: policy.visitTimes,
+        },
+        p_shard_id: env("SCRAPER_CLUSTER_SHARD_ID") || null,
+      });
+    } catch {
+      throw new CaptureError(
+        "origin_budget_unavailable",
+        "failed",
+        "allowed",
+        DEFAULT_RETRY_SECONDS,
+        null,
+        current.toString(),
+      );
+    }
 
     const currentObservation = policyObservations[policyObservations.length - 1];
     currentObservation.minimum_interval_ms = minimumIntervalMs;
@@ -308,7 +339,7 @@ async function fetchReferencePage(
         86_400,
         Math.ceil(Number(budget?.retry_after_ms || 1_000) / 1_000),
       ));
-      throw new CaptureError("origin_rate_limited", "failed", "allowed", retry);
+      throw new CaptureError("origin_rate_limited", "failed", "allowed", retry, null, current.toString());
     }
 
     const controller = new AbortController();
@@ -334,6 +365,8 @@ async function fetchReferencePage(
         "failed",
         "allowed",
         DEFAULT_RETRY_SECONDS,
+        null,
+        current.toString(),
       );
     }
 
@@ -373,7 +406,7 @@ async function fetchReferencePage(
       clearTimeout(timer);
       try { await response.body?.cancel(); } catch { /* error body is not used */ }
       if ([408, 425, 429].includes(httpStatus) || httpStatus >= 500) {
-        throw new CaptureError("http_" + httpStatus, "failed", "allowed", retry, httpStatus);
+        throw new CaptureError("http_" + httpStatus, "failed", "allowed", retry, httpStatus, current.toString());
       }
       if ([404, 410].includes(httpStatus)) {
         throw new CaptureError("http_" + httpStatus, "indeterminate", "allowed", 0, httpStatus);
@@ -401,7 +434,7 @@ async function fetchReferencePage(
       if (code === "page_too_large") {
         throw new CaptureError(code, "blocked", "allowed", 0, response.status);
       }
-      throw new CaptureError(code, "failed", "allowed", DEFAULT_RETRY_SECONDS, response.status);
+      throw new CaptureError(code, "failed", "allowed", DEFAULT_RETRY_SECONDS, response.status, current.toString());
     } finally {
       clearTimeout(timer);
     }
@@ -419,6 +452,7 @@ async function fetchReferencePage(
       pageSha256,
       errorCode: null,
       retryAfterSeconds: 0,
+      resumeUrl: null,
     };
     const metadata = makeResultMetadata(job, base, policyObservations, startedAt);
     metadata.page_bytes = bytes.byteLength;
@@ -477,6 +511,10 @@ async function collectOne(job: CaptureJob): Promise<Dict> {
       pageSha256: null,
       errorCode: sanitizeErrorCode(captureError.message),
       retryAfterSeconds: captureError.retryAfterSeconds,
+      resumeUrl: captureError.resumeUrl ??
+        (typeof job.page_capture_metadata?.benchmark_capture?.resume_url === "string"
+          ? job.page_capture_metadata.benchmark_capture.resume_url
+          : null),
     };
     const metadata = makeResultMetadata(job, outcomeWithoutMetadata, [], startedAt);
     const outcome: CaptureOutcome = { ...outcomeWithoutMetadata, metadata };
