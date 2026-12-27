@@ -358,7 +358,7 @@ GRANT EXECUTE ON FUNCTION public.record_product_reference_benchmark_capture_resu
 GRANT EXECUTE ON FUNCTION public.get_product_reference_benchmark_capture_status()
   TO service_role;
 
-COMMENT ON FUNCTION public.claim_product_reference_benchmark_capture_jobs(integer, integer, text) IS
+COMMENT ON FUNCTION public.claim_product_reference_benchmark_capture_jobs(integer, integer, text, text) IS
   'Claims at most five manually confirmed product-detail benchmark URLs, one per root domain per batch, using expiring idempotency leases. Coordinator claims exclude all routed domains; shard claims require an active matching owner route. Only service_role may execute.';
 COMMENT ON FUNCTION public.record_product_reference_benchmark_capture_result(uuid, uuid, text, text, text, integer, text, text, integer, jsonb) IS
   'Records a hash-only benchmark capture result for a live lease. No HTML body is accepted or retained; AI-train=no remains evaluation-only and training ingestion is prohibited.';
