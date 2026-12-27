@@ -1279,6 +1279,16 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
           throw new Error("enrichment_deterministic_update_"+deterministicResponse.status);
         }
         Object.assign(record,deterministicUpdate);
+        try{
+          await dbFetch("product_extraction_runs",{
+            method:"POST",headers:{"Prefer":"return=minimal"},
+            body:JSON.stringify({
+              url:job.url,domain:job.domain,status:deterministicStatus,platform:record.platform,
+              ai_used:false,ai_model:null,ai_input_tokens:0,ai_output_tokens:0,
+              duration_ms:Date.now()-startedAt,error_code:null,
+            }),
+          });
+        }catch{/* field evidence is already persisted; run telemetry is best-effort */}
       }
       const missingBefore=missingProductFields(fieldsForAi);
       if(!missingBefore.length){
@@ -1304,7 +1314,7 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
             locked_at:null,last_error:aiError,next_attempt_at:retryAt,updated_at:new Date().toISOString()}),
         });
         results.push({id:job.id,url:job.url,status:"deferred_until_budget_reset",retry_at:retryAt,error:aiError,
-          peer_resolved_fields:peerResolvedFields});
+          peer_resolved_fields:peerResolvedFields,deterministic_fields:deterministicResolvedFields});
         continue;
       }
       const retryable=/^(gemini_rate_limited|gemini_timeout|gemini_request_failed|gemini_http_(408|429|500|502|503|504))$/.test(aiError);
