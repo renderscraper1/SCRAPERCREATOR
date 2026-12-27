@@ -434,8 +434,16 @@ export async function fetchReferencePage(
           policyObservations,
         );
       }
-      if (!isSafeProductRedirect(current, next, rootDomain))
-        throw new CaptureError("cross_domain_redirect", "blocked", "allowed", 0, response.status, null, policyObservations);
+      if (!isSafeProductRedirect(current, next, rootDomain)) {
+        throw new CaptureError(
+          "cross_domain_redirect",
+          "blocked",
+          "allowed",
+          0,
+          response.status,
+          null,
+          policyObservations,
+        );
       }
       if (next.pathname === "/" && initialUrl.pathname !== "/") {
         throw new CaptureError("redirected_to_homepage", "indeterminate", "allowed", 0, response.status, null, policyObservations);
