@@ -77,6 +77,7 @@ jobs:
           deno test supabase/functions/_shared/cluster-gates.test.ts
           deno test tests/enrichment-evidence.test.ts
           deno test supabase/functions/_shared/robots-policy.test.ts
+          deno test supabase/functions/_shared/visit-time-policy.test.ts
       - run: npm install --ignore-scripts --no-package-lock --no-audit --no-fund
       - run: npx playwright install --with-deps chromium
       - run: npm test
