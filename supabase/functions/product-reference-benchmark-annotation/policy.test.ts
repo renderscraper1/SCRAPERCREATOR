@@ -1,0 +1,36 @@
+import {
+  canAnnotate,
+  canFinalize,
+  hasSpoofedReviewerIdentity,
+} from "./policy.ts";
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+Deno.test("client-supplied reviewer identifiers are rejected", () => {
+  for (const field of ["annotator_id", "annotator_type", "annotator_version", "adjudicator_id"]) {
+    assert(hasSpoofedReviewerIdentity({ action: "annotate", [field]: "forged" }),
+      "Expected identity override rejection for " + field);
+  }
+  assert(!hasSpoofedReviewerIdentity({
+    action: "annotate",
+    page_id: "10000000-0000-4000-8000-000000000001",
+    field_name: "name",
+  }), "Ordinary annotation fields must not be treated as identity overrides");
+});
+
+Deno.test("only active allowlisted reviewer roles can annotate", () => {
+  assert(canAnnotate("annotator"), "Annotators must be able to record evidence");
+  assert(canAnnotate("adjudicator"), "Adjudicators must be able to record evidence");
+  assert(canAnnotate("admin"), "Admins must be able to record evidence");
+  assert(!canAnnotate("viewer") && !canAnnotate(null) && !canAnnotate(undefined),
+    "Unknown roles must be denied");
+});
+
+Deno.test("only adjudicators and admins can finalize labels", () => {
+  assert(canFinalize("adjudicator") && canFinalize("admin"),
+    "Adjudicators and admins must be able to finalize");
+  assert(!canFinalize("annotator") && !canFinalize("viewer"),
+    "Regular annotators must not finalize labels");
+});
