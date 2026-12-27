@@ -27,7 +27,7 @@ BEGIN
     RAISE EXCEPTION 'Client roles can execute a private annotation workflow RPC';
   END IF;
   IF NOT has_function_privilege('service_role',
-       'public.record_product_reference_field_annotation(uuid,text,text,smallint,text,jsonb,jsonb,text,text,text,text,text,text,text,text)',
+       'public.record_product_reference_field_annotation(uuid,text,text,smallint,text,jsonb,jsonb,text,text,text,text,text,text,text)',
        'EXECUTE')
      OR NOT has_function_privilege('service_role',
        'public.finalize_product_reference_field_label(uuid,text,smallint,text,uuid)',
@@ -243,13 +243,18 @@ BEGIN
     'Human A observed the product title','product-title',v_holdout.page_sha256,
     'human','review-guideline-v1'
   );
-  -- A second model is not a substitute for an independent human holdout review.
-  PERFORM public.record_product_reference_field_annotation(
-    v_holdout.page_id,'name','model-holdout-2',1,'present',
-    v_value,v_value,'primary_product_page',v_holdout.final_url,
-    'Model-generated evidence is not an independent human review','product-title',
-    v_holdout.page_sha256,'model','test-model-v1'
-  );
+  -- A model cannot contribute any annotation to a holdout page.
+  BEGIN
+    PERFORM public.record_product_reference_field_annotation(
+      v_holdout.page_id,'name','model-holdout-2',1,'present',
+      v_value,v_value,'primary_product_page',v_holdout.final_url,
+      'Model-generated evidence is not an independent human review','product-title',
+      v_holdout.page_sha256,'model','test-model-v1'
+    );
+    RAISE EXCEPTION 'Expected holdout annotation RPC to reject a model annotator';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'benchmark_holdout_requires_human_annotator' THEN RAISE; END IF;
+  END;
   BEGIN
     PERFORM public.finalize_product_reference_field_label(
       v_holdout.page_id,'name',1,NULL,NULL
