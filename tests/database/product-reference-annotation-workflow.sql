@@ -242,13 +242,20 @@ BEGIN
     'Human A observed the product title','product-title',v_holdout.page_sha256,
     'human','review-guideline-v1'
   );
+  -- A second model is not a substitute for an independent human holdout review.
+  PERFORM public.record_product_reference_field_annotation(
+    v_holdout.page_id,'name','model-holdout-2',1,'present',
+    v_value,v_value,'primary_product_page',v_holdout.final_url,
+    'Model-generated evidence is not an independent human review','product-title',
+    v_holdout.page_sha256,'model','test-model-v1'
+  );
   BEGIN
     PERFORM public.finalize_product_reference_field_label(
       v_holdout.page_id,'name',1,NULL,NULL
     );
-    RAISE EXCEPTION 'Expected holdout double-review gate to reject one annotator';
+    RAISE EXCEPTION 'Expected holdout gate to reject fewer than two human annotators';
   EXCEPTION WHEN raise_exception THEN
-    IF SQLERRM <> 'benchmark_holdout_requires_two_annotators' THEN RAISE; END IF;
+    IF SQLERRM <> 'benchmark_holdout_requires_two_human_annotators' THEN RAISE; END IF;
   END;
   PERFORM public.record_product_reference_field_annotation(
     v_holdout.page_id,'name','human-holdout-b',1,'present',
