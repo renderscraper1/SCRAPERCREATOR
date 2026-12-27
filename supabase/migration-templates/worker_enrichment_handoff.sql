@@ -235,8 +235,11 @@ BEGIN
       evidence=coalesce(evidence,'{}'::jsonb)||v_evidence_patch,
       ai_used=v_ai_used,ai_model=v_ai_model,
       ai_input_tokens=v_input_tokens,ai_output_tokens=v_output_tokens,
-      last_error=CASE WHEN v_result_status='failed' THEN coalesce(p_payload->>'last_error','central_enrichment_failed')
-        WHEN jsonb_array_length(v_missing)>0 THEN 'central_enrichment_incomplete' ELSE NULL END,
+      last_error=CASE
+        WHEN v_result_status='failed' THEN coalesce(p_payload->>'last_error','central_enrichment_failed')
+        WHEN jsonb_array_length(v_missing)>0 THEN coalesce(nullif(p_payload->>'last_error',''),'central_enrichment_incomplete')
+        ELSE NULL
+      END,
       updated_at=now(),fetched_at=now()
   WHERE url=v_url;
 
