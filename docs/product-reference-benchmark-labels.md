@@ -105,15 +105,25 @@ Review family/variant evidence without access to extractor outputs or strategy c
 
 Before finalizing a split, all pages that share a confirmed family or exact variant must be assigned consistently so no family/variant relationship crosses train, validation or holdout. GTIN-disjoint splits alone do not prove family-disjoint splits. If family review reveals cross-split leakage, rebuild the candidate manifest and selection hash before training or scoring; do not silently move pages after evaluation has begun.
 
-### Current candidate signals (not labels)
+### Confirmed example: Vogue Efecto Gel color shades
 
-The current route-only holdout review surfaced examples that require additional family evidence:
+The following holdout pair has independent family evidence and exact retailer-to-GTIN mapping:
 
-- Farmacorp pages for Vogue Efecto Gel shades (Eterna and Vida, both 14 ml) expose a shared product-line name and explicit tone values. This is a candidate sibling-variant signal, not a confirmed family assignment until an authoritative family source or explicit variant group is verified.
+- Official Vogue product page for [Eterna](https://www.cosmeticosvogue.com.co/esmalte-de-unas/esmaltes-unas-efecto-gel-larga-duracion-eterna) identifies it as an Efecto Gel shade.
+- Official Vogue product page for [Vida](https://www.cosmeticosvogue.com.co/esmalte-de-unas/esmaltes-unas-efecto-gel-larga-duracion-vida) identifies it as an Efecto Gel shade under the same product system.
+- Farmacorp's primary product pages map GTIN `7509552845099` to Eterna 14 ml and GTIN `7509552848205` to Vida 14 ml.
+- Both benchmark records are in the holdout partition. The candidate manifest contains no matching Efecto Gel family page in train or validation, so this reviewed pair does not create cross-split family leakage.
+
+The persisted namespaced family key is `cosmeticosvogue:efecto-gel-color`; variant keys are `shade=eterna;volume_ml=14` and `shade=vida;volume_ml=14`. The family scope is the colored Step 1 product, not the separate Brillo Diamante Step 2 item. The GTINs remain the exact sellable-product identities.
+
+### Remaining candidate signals (not labels)
+
+Other route-only observations still require additional evidence:
+
 - A DIPA page for a Colgate three-pack says that each toothpaste can be sold individually. This signals a possible pack-versus-unit relationship, but does not establish the family key or the GTIN mapping between the pack and each unit.
 - A Mishka page names a product line (Kamari) and gives capacity/material attributes. A line name alone does not identify other pages as siblings.
 
-These examples are review leads only. Do not populate `product_family_key`, `variant_key` or a confirmed review status from them without the required evidence.
+These remain review leads only. Do not populate `product_family_key`, `variant_key` or a confirmed review status from them without the required evidence.
 
 ## Annotation quality
 
