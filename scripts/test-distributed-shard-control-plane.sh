@@ -29,6 +29,14 @@ BEGIN
   END IF;
 END;
 $pgcrypto_schema$;
+
+DO $pgcrypto_ready$
+BEGIN
+  IF to_regprocedure('extensions.digest(bytea,text)') IS NULL THEN
+    RAISE EXCEPTION 'pgcrypto_digest_not_installed_in_extensions';
+  END IF;
+END;
+$pgcrypto_ready$;
 SQL
 
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
