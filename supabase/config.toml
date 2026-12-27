@@ -6,3 +6,6 @@ verify_jwt = false
 
 [functions.product-reference-benchmark-capture]
 verify_jwt = false
+
+[functions.product-reference-benchmark-annotation]
+verify_jwt = false
