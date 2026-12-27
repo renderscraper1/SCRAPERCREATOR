@@ -1,4 +1,4 @@
-import { planGeminiEnrichmentFields } from "../supabase/functions/universal-product-extractor/extraction-core.ts";
+import { extractVisibleProductFieldsFromExcerpt, planGeminiEnrichmentFields } from "../supabase/functions/universal-product-extractor/extraction-core.ts";
 
 function assertEqual(actual: unknown, expected: unknown, label: string): void {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) {
@@ -69,4 +69,59 @@ Deno.test("EAN-8 remains eligible when a valid GTIN-8 literal is visible", () =>
     { missingFields: ["ean"], skippedFields: [] },
     "valid GTIN-8",
   );
+});
+
+
+Deno.test("recovers an explicit product brand and category from a persisted visible-text excerpt", () => {
+  const excerpt = "Cargador Apple 35w Dual Usb-c Power Para iPhone E iPad Blanco " +
+    "Precio $184.999 Especificaciones Técnicas Marca: Apple Tipo de producto: Adaptador de corriente " +
+    "Potencia: 35W Categoría: Accesorios de computación Valoraciones (0)";
+  const fields = extractVisibleProductFieldsFromExcerpt(
+    excerpt,
+    "Cargador Apple 35w Dual Usb-c Power Para iPhone E iPad Blanco",
+    new URL("https://tiendamacro.com.ar/products/cargador-apple-35w"),
+  );
+  if (fields.brand !== "Apple" || fields.category !== "Accesorios de computación") {
+    throw new Error("explicit visible product labels were not recovered: " + JSON.stringify(fields));
+  }
+});
+
+Deno.test("recovers a singular product category while ignoring labels before the product title", () => {
+  const excerpt = "Categoría: Navegación Marca: Tienda de ejemplo Inicio Productos " +
+    "Gaseosa Seven Up de 2 Litros $4.800 SKU: 7791813777403 " +
+    "Categoría: Bebidas sin Alcohol Valoraciones (0) Productos relacionados";
+  const fields = extractVisibleProductFieldsFromExcerpt(
+    excerpt,
+    "Gaseosa Seven Up de 2 Litros",
+    new URL("https://pointlaventanita.com/product/seven-de-2-litros"),
+  );
+  if (fields.category !== "Bebidas sin Alcohol") {
+    throw new Error("product-scoped category was not recovered: " + JSON.stringify(fields));
+  }
+});
+
+Deno.test("rejects placeholder brands and campaign taxonomy labels", () => {
+  const excerpt = "Blippi Ball Pit Flexible Surprise Coleccionable 12 Cm " +
+    "Marca: Sin Marca SKU: W86102 Categoría: Ofertas y Combos Valoraciones (0)";
+  const fields = extractVisibleProductFieldsFromExcerpt(
+    excerpt,
+    "Blippi Ball Pit Flexible Surprise Coleccionable 12 Cm",
+    new URL("https://jugueteriascarrousel.com.ar/p/blippi-ball-pit"),
+  );
+  if (fields.brand !== "" || fields.category !== "") {
+    throw new Error("placeholder brand or campaign taxonomy escaped validation: " + JSON.stringify(fields));
+  }
+});
+
+Deno.test("does not borrow a label from related products or accept conflicting brand labels", () => {
+  const relatedExcerpt = "Product Alpha 500ml Products related Brand: OtherBrand SKU: 123";
+  const related = extractVisibleProductFieldsFromExcerpt(
+    relatedExcerpt,"Product Alpha 500ml",new URL("https://shop.example/product/alpha"),
+  );
+  if (related.brand !== "") throw new Error("related-product label leaked into current product");
+  const conflictExcerpt = "Product Alpha 500ml Brand: Acme SKU: 123 Brand: Contoso";
+  const conflict = extractVisibleProductFieldsFromExcerpt(
+    conflictExcerpt,"Product Alpha 500ml",new URL("https://shop.example/product/alpha"),
+  );
+  if (conflict.brand !== "") throw new Error("conflicting explicit brands must remain unresolved");
 });

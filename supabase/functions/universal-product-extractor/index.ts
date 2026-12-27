@@ -11,6 +11,7 @@ import {
   parseScripts, fromProductObject, extractMeta, extractItemprops, breadcrumbPath,
   splitCategory, detectPlatform, extractData, visibleText, confidenceScore,
   isUsableProductBrand, isUsableProductCategory, isSingleLevelCatalogCategoryContext,
+  extractVisibleProductFieldsFromExcerpt,
   buildProfileStrategyGuidanceShadow, isStrategyShadowSample,
   buildEanCandidateConsensusShadow, normalizeSiteProfileGuidancePayload,
 } from "./extraction-core.ts";
@@ -1236,6 +1237,59 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
       const rawFields=context.rawFields;
       const fieldsForAi=context.fieldsForAi;
       const peerResolvedFields=context.peerResolvedFields;
+      const evidence=record.evidence&&typeof record.evidence==="object"?{...record.evidence}:{};
+      const deterministicResolvedFields:string[]=[];
+      const urlForEvidence=(()=>{try{return validateUrl(String(job.url));}catch{return undefined;}})();
+      const excerptName=rawFields.name;
+      const excerptFields=extractVisibleProductFieldsFromExcerpt(
+        String(job.page_excerpt||""),excerptName,urlForEvidence,
+      );
+      for(const field of ["brand","category","subcategory"] as const){
+        const candidate=excerptFields[field];
+        if(!candidate||rawFields[field])continue;
+        rawFields[field]=candidate;
+        fieldsForAi[field]=candidate;
+        evidence[field]={
+          method:"visible_text_labelled_"+field,
+          confidence:field==="brand"?0.86:0.84,
+          source:"persisted_product_page_excerpt",
+        };
+        deterministicResolvedFields.push(field);
+      }
+      // Persist visible-label evidence before any Gemini attempt. If the quota
+      // pool defers this job, deterministic recovery is already durable.
+      if(deterministicResolvedFields.length){
+        const deterministicNow=new Date().toISOString();
+        const deterministicStatus=missingProductFields(rawFields).length?"partial":"complete";
+        const deterministicUpdate={
+          brand:rawFields.brand||null,
+          category:rawFields.category||null,
+          subcategory:rawFields.subcategory||null,
+          status:deterministicStatus,
+          confidence:confidenceScore(evidence),
+          evidence,
+          updated_at:deterministicNow,
+          fetched_at:deterministicNow,
+        };
+        const deterministicResponse=await dbFetch(
+          "product_extractions?url=eq."+encodeURIComponent(job.url),
+          {method:"PATCH",body:JSON.stringify(deterministicUpdate)},
+        );
+        if(!deterministicResponse.ok){
+          throw new Error("enrichment_deterministic_update_"+deterministicResponse.status);
+        }
+        Object.assign(record,deterministicUpdate);
+        try{
+          await dbFetch("product_extraction_runs",{
+            method:"POST",headers:{"Prefer":"return=minimal"},
+            body:JSON.stringify({
+              url:job.url,domain:job.domain,status:deterministicStatus,platform:record.platform,
+              ai_used:false,ai_model:null,ai_input_tokens:0,ai_output_tokens:0,
+              duration_ms:Date.now()-startedAt,error_code:null,
+            }),
+          });
+        }catch{/* field evidence is already persisted; run telemetry is best-effort */}
+      }
       const missingBefore=missingProductFields(fieldsForAi);
       if(!missingBefore.length){
         const queueResponse=await dbFetch("product_enrichment_queue?id=eq."+encodeURIComponent(job.id),{
@@ -1244,7 +1298,9 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
         });
         if(!queueResponse.ok)throw new Error("enrichment_queue_update_"+queueResponse.status);
         results.push({id:job.id,url:job.url,status:"resolved_by_existing_evidence",
-          peer_resolved_fields:peerResolvedFields,raw_fields_missing:missingProductFields(rawFields)});
+          peer_resolved_fields:peerResolvedFields,
+          deterministic_fields:deterministicResolvedFields,
+          raw_fields_missing:missingProductFields(rawFields)});
         continue;
       }
 
@@ -1255,10 +1311,10 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
         const retryAt=String(ai.retry_at||new Date(Date.now()+60*60_000).toISOString());
         await dbFetch("product_enrichment_queue?id=eq."+encodeURIComponent(job.id),{
           method:"PATCH",body:JSON.stringify({status:"pending",attempts:Math.max(0,Number(job.attempts||1)-1),
-            locked_at:null,last_error:aiError,next_attempt_at:retryAt,updated_at:new Date().toISOString()}),
+            missing_fields:missingProductFields(fieldsForAi),locked_at:null,last_error:aiError,next_attempt_at:retryAt,updated_at:new Date().toISOString()}),
         });
         results.push({id:job.id,url:job.url,status:"deferred_until_budget_reset",retry_at:retryAt,error:aiError,
-          peer_resolved_fields:peerResolvedFields});
+          peer_resolved_fields:peerResolvedFields,deterministic_fields:deterministicResolvedFields});
         continue;
       }
       const retryable=/^(gemini_rate_limited|gemini_timeout|gemini_request_failed|gemini_http_(408|429|500|502|503|504))$/.test(aiError);
@@ -1267,7 +1323,7 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
         const nextStatus=attempts>=maxAttempts?"failed":"pending";
         const delayMinutes=Math.min(360,Math.pow(2,Math.max(0,attempts-1)));
         await dbFetch("product_enrichment_queue?id=eq."+encodeURIComponent(job.id),{
-          method:"PATCH",body:JSON.stringify({status:nextStatus,locked_at:null,last_error:aiError,
+          method:"PATCH",body:JSON.stringify({status:nextStatus,missing_fields:missingProductFields(fieldsForAi),locked_at:null,last_error:aiError,
             next_attempt_at:new Date(Date.now()+delayMinutes*60_000).toISOString(),updated_at:new Date().toISOString()}),
         });
         results.push({id:job.id,url:job.url,status:nextStatus,error:aiError,
@@ -1287,7 +1343,6 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
         continue;
       }
 
-      const evidence=record.evidence&&typeof record.evidence==="object"?{...record.evidence}:{};
       if(ai.credential_id){evidence._gemini_usage={credential_id:ai.credential_id,project_id:ai.project_id,model:ai.model,telemetry_recorded:ai.telemetry_recorded!==false};}
       for(const [key,value] of Object.entries(ai.fields||{})){
         // AI only fills genuinely absent source fields. Peer context is not copied back.
@@ -1336,6 +1391,7 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
       results.push({id:job.id,url:job.url,status:"completed",product_status:rawStatus,
         fields_missing:effectiveMissing,raw_fields_missing:rawMissing,peer_resolved_fields:peerResolvedFields,
         ai_used:Boolean(ai.used),ai_skipped_fields:Array.isArray(ai.skipped_fields)?ai.skipped_fields:[],
+        deterministic_fields:deterministicResolvedFields,
         duration_ms:Date.now()-startedAt});
     }catch(error){
       const code=error instanceof Error?error.message.slice(0,120):"unknown_error";
