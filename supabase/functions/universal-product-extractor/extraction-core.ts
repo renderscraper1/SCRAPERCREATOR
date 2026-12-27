@@ -962,7 +962,7 @@ function visibleExcerptLabelValues(
     if (titleIndex < 0 || markerIndex - titleIndex > 3_500) continue;
     const productContext = source.slice(titleIndex, markerIndex);
     if (PRODUCT_EXCERPT_RELATED_BOUNDARY.test(productContext)) continue;
-    const candidate = cleanText(match[1]).replace(/[,:;|]+$/g, "").trim();
+    const candidate = cleanText(match[1]).replace(/[,:;|>»›→]+$/g, "").trim();
     if (!candidate || candidate.length > maxLength) continue;
     values.set(normalizedQualityLabel(candidate), candidate);
   }
