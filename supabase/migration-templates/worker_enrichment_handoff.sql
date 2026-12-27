@@ -218,7 +218,7 @@ BEGIN
   v_ai_used := coalesce(v_product.ai_used,false) OR coalesce((p_payload->>'ai_used')::boolean,false);
   v_ai_model := coalesce(v_product.ai_model,nullif(p_payload->>'ai_model',''));
   v_input_tokens := greatest(coalesce(v_product.ai_input_tokens,0),coalesce((p_payload->>'ai_input_tokens')::integer,0));
-  v_output_tokens := greatest(coalesce(v_product.ai_output_tokens,0),coalesce((p_payload->>'ai_output_tokens')::integer,0);
+  v_output_tokens := greatest(coalesce(v_product.ai_output_tokens,0),coalesce((p_payload->>'ai_output_tokens')::integer,0));
 
   UPDATE public.product_extractions
   SET ean=v_ean,ean_verified=v_ean_verified,
