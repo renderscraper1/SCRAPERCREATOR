@@ -12,7 +12,7 @@ if [[ -z "$MIGRATION_FILE" ]]; then
 fi
 
 # Install pgcrypto before any migration calls extensions.digest.
-psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
 CREATE SCHEMA IF NOT EXISTS extensions;
 -- A prior harness may already have installed pgcrypto in public. IF NOT EXISTS
 -- does not relocate an existing extension, so normalize its schema explicitly.
@@ -39,7 +39,7 @@ END;
 $pgcrypto_ready$;
 SQL
 
-psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
 DO $roles$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon NOLOGIN; END IF;
@@ -56,9 +56,20 @@ if [[ -z "$INDEX_MIGRATION_FILE" ]]; then
   exit 1
 fi
 
+TEST_DATABASE_NAME="distributed_shard_control_plane_test"
+ADMIN_DATABASE_URL="${DATABASE_URL%/*}/postgres"
+TEST_DATABASE_URL="${DATABASE_URL%/*}/$TEST_DATABASE_NAME"
+
+psql "$ADMIN_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS $TEST_DATABASE_NAME WITH (FORCE)"
+psql "$ADMIN_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c "CREATE DATABASE $TEST_DATABASE_NAME"
+cleanup() {
+  psql "$ADMIN_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS $TEST_DATABASE_NAME WITH (FORCE)" >/dev/null
+}
+trap cleanup EXIT
+
 # Create minimal product tables before compiling the inbox materializer,
 # whose PL/pgSQL function references these relations during creation.
-psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
 CREATE TABLE IF NOT EXISTS public.product_extractions (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   url text NOT NULL UNIQUE,
@@ -70,6 +81,9 @@ CREATE TABLE IF NOT EXISTS public.product_extractions (
   brand text,
   category text,
   subcategory text,
+  image_url text,
+  price numeric(14,4),
+  currency text,
   status text NOT NULL DEFAULT 'partial',
   confidence numeric(5,4) NOT NULL DEFAULT 0,
   evidence jsonb NOT NULL DEFAULT '{}'::jsonb,
@@ -113,33 +127,18 @@ CREATE TABLE IF NOT EXISTS public.product_extraction_queue (
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
-ALTER TABLE public.product_extractions
-  ADD COLUMN IF NOT EXISTS platform text,
-  ADD COLUMN IF NOT EXISTS subcategory text,
-  ADD COLUMN IF NOT EXISTS image_url text,
-  ADD COLUMN IF NOT EXISTS price numeric(14,4),
-  ADD COLUMN IF NOT EXISTS currency text,
-  ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'partial',
-  ADD COLUMN IF NOT EXISTS confidence numeric(5,4) NOT NULL DEFAULT 0,
-  ADD COLUMN IF NOT EXISTS evidence jsonb NOT NULL DEFAULT '{}'::jsonb,
-  ADD COLUMN IF NOT EXISTS ai_used boolean NOT NULL DEFAULT false,
-  ADD COLUMN IF NOT EXISTS ai_model text,
-  ADD COLUMN IF NOT EXISTS ai_input_tokens integer NOT NULL DEFAULT 0,
-  ADD COLUMN IF NOT EXISTS ai_output_tokens integer NOT NULL DEFAULT 0,
-  ADD COLUMN IF NOT EXISTS last_error text,
-  ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now(),
-  ADD COLUMN IF NOT EXISTS ean_verified boolean NOT NULL DEFAULT false;
+
 CREATE OR REPLACE FUNCTION public.product_extraction_queue_domain(p_url text)
 RETURNS text LANGUAGE sql IMMUTABLE AS $function$
   SELECT lower(regexp_replace(split_part(split_part(p_url,'://',2),'/',1),'^www[.]','','i'));
 $function$;
 SQL
 
-psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$MIGRATION_FILE"
-psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$INDEX_MIGRATION_FILE"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$MIGRATION_FILE"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$INDEX_MIGRATION_FILE"
 
 # Configure the isolated canary domain allowlist after control-plane tables exist.
-psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
 ALTER TABLE public.scraper_cluster_config
   ADD COLUMN IF NOT EXISTS canary_enabled boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS canary_domains text[] NOT NULL DEFAULT '{}'::text[];
@@ -149,11 +148,11 @@ WHERE singleton;
 SQL
 
 # Apply the existing durable result protocol before its enrichment policy extension.
-psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261224012000_cluster_result_inbox_materializer.sql"
-psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261224030000_cluster_canary_product_dispatch.sql"
-psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261225002000_distributed_enrichment_handoff.sql"
-psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261227101500_coordinator_enrichment_handoff.sql"
-psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261227103000_distributed_enrichment_ai_policy.sql"
-psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/distributed-shard-control-plane.sql"
-psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/distributed-enrichment-handoff.sql"
-psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/coordinator-enrichment-handoff.sql"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261224012000_cluster_result_inbox_materializer.sql"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261224030000_cluster_canary_product_dispatch.sql"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261225002000_distributed_enrichment_handoff.sql"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261227101500_coordinator_enrichment_handoff.sql"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261227103000_distributed_enrichment_ai_policy.sql"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/distributed-shard-control-plane.sql"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/distributed-enrichment-handoff.sql"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/coordinator-enrichment-handoff.sql"
