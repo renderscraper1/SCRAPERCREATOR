@@ -9,11 +9,11 @@ ALTER TABLE public.product_enrichment_queue
 -- Preserve prior permission only when the extraction stored explicit policy evidence.
 -- Missing/unknown policy stays denied.
 UPDATE public.product_enrichment_queue q
-SET ai_input_allowed = (p.evidence->'_content_policy'->>'ai_input_allowed') = 'true'
+SET ai_input_allowed = coalesce((p.evidence->'_content_policy'->>'ai_input_allowed') = 'true',false)
 FROM public.product_extractions p
 WHERE p.url=q.url
   AND q.ai_input_allowed IS DISTINCT FROM
-    ((p.evidence->'_content_policy'->>'ai_input_allowed') = 'true');
+    coalesce((p.evidence->'_content_policy'->>'ai_input_allowed') = 'true',false);
 
 CREATE TABLE IF NOT EXISTS public.scraper_cluster_enrichment_handoffs (
   handoff_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
