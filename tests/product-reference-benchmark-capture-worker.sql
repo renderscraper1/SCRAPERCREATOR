@@ -220,7 +220,7 @@ BEGIN
   FROM private.product_reference_benchmark_pages p
   WHERE p.page_id = v_second.page_id;
 
-  IF v_resume_url <> 'https://beta.example.test/product/1' THEN
+  IF v_resume_url IS DISTINCT FROM 'https://beta.example.test/product/1' THEN
     RAISE EXCEPTION 'benchmark_capture_resume_url_was_not_persisted: %', v_resume_url;
   END IF;
 
