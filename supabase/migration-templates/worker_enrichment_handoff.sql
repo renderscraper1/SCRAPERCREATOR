@@ -105,7 +105,8 @@ BEGIN
      OR jsonb_typeof(p_payload->'requested_fields') IS DISTINCT FROM 'array'
      OR jsonb_typeof(p_payload->'fields') IS DISTINCT FROM 'object'
      OR jsonb_typeof(p_payload->'field_evidence') IS DISTINCT FROM 'object'
-     OR jsonb_typeof(p_payload->'remaining_fields') IS DISTINCT FROM 'array' THEN
+     OR jsonb_typeof(p_payload->'remaining_fields') IS DISTINCT FROM 'array'
+     OR jsonb_typeof(p_payload->'ai_input_allowed') IS DISTINCT FROM 'boolean' THEN
     RAISE EXCEPTION 'invalid_central_enrichment_result_payload';
   END IF;
 
@@ -241,10 +242,15 @@ BEGIN
 
   UPDATE public.product_enrichment_queue
   SET status=CASE WHEN v_result_status='failed' THEN 'failed' ELSE 'completed' END,
-      missing_fields=v_missing,page_excerpt='',locked_at=NULL,
+      missing_fields=v_missing,
+      page_excerpt=CASE
+        WHEN (p_payload->>'ai_input_allowed')::boolean OR jsonb_array_length(v_missing)=0 THEN ''
+        ELSE page_excerpt
+      END,
+      locked_at=NULL,
       last_error=CASE
         WHEN v_result_status='failed' THEN coalesce(p_payload->>'last_error','central_enrichment_failed')
-        WHEN jsonb_array_length(v_missing)>0 THEN 'central_enrichment_incomplete'
+        WHEN jsonb_array_length(v_missing)>0 THEN coalesce(p_payload->>'last_error','central_enrichment_incomplete')
         ELSE NULL
       END,
       next_attempt_at=now(),updated_at=now()
