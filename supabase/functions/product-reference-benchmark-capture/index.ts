@@ -292,14 +292,14 @@ export async function fetchReferencePage(
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     if (!hostBelongsToRootDomain(current.hostname, rootDomain) ||
         normalizedHost(current.hostname) !== normalizedHost(initialUrl.hostname)) {
-      throw new CaptureError("cross_domain_redirect", "blocked", "allowed");
+      throw new CaptureError("cross_domain_redirect", "blocked", "allowed", 0, null, null, policyObservations);
     }
 
     let policy: RobotsPolicyDecision;
     try {
       policy = await dependencies.robotsPolicy(current, ROBOTS_USER_AGENT);
     } catch {
-      throw new CaptureError("robots_unavailable", "failed", "unknown", 1_800, null, current.toString());
+      throw new CaptureError("robots_unavailable", "failed", "unknown", 1_800, null, current.toString(), policyObservations);
     }
     policyObservations.push({
       host: normalizedHost(current.hostname),
@@ -417,7 +417,7 @@ export async function fetchReferencePage(
       clearTimeout(timer);
       try { await response.body?.cancel(); } catch { /* redirect body is not used */ }
       if (!location || hop === MAX_REDIRECTS) {
-        throw new CaptureError("redirect_limit", "blocked", "allowed", 0, response.status);
+        throw new CaptureError("redirect_limit", "blocked", "allowed", 0, response.status, null, policyObservations);
       }
 
       let next: URL;
@@ -430,13 +430,15 @@ export async function fetchReferencePage(
           "allowed",
           0,
           response.status,
+          null,
+          policyObservations,
         );
       }
-      if (!isSafeProductRedirect(current, next, rootDomain)) {
-        throw new CaptureError("cross_domain_redirect", "blocked", "allowed", 0, response.status);
+      if (!isSafeProductRedirect(current, next, rootDomain))
+        throw new CaptureError("cross_domain_redirect", "blocked", "allowed", 0, response.status, null, policyObservations);
       }
       if (next.pathname === "/" && initialUrl.pathname !== "/") {
-        throw new CaptureError("redirected_to_homepage", "indeterminate", "allowed", 0, response.status);
+        throw new CaptureError("redirected_to_homepage", "indeterminate", "allowed", 0, response.status, null, policyObservations);
       }
       current = next;
       continue;
@@ -451,20 +453,20 @@ export async function fetchReferencePage(
         throw new CaptureError("http_" + httpStatus, "failed", "allowed", retry, httpStatus, current.toString(), policyObservations);
       }
       if ([404, 410].includes(httpStatus)) {
-        throw new CaptureError("http_" + httpStatus, "indeterminate", "allowed", 0, httpStatus);
+        throw new CaptureError("http_" + httpStatus, "indeterminate", "allowed", 0, httpStatus, null, policyObservations);
       }
-      throw new CaptureError("http_" + httpStatus, "blocked", "allowed", 0, httpStatus);
+      throw new CaptureError("http_" + httpStatus, "blocked", "allowed", 0, httpStatus, null, policyObservations);
     }
 
     const contentType = response.headers.get("content-type") || "";
     if (!isAcceptedContentType(contentType)) {
       clearTimeout(timer);
       try { await response.body?.cancel(); } catch { /* unsupported body is not retained */ }
-      throw new CaptureError("unsupported_content_type", "indeterminate", "allowed", 0, response.status);
+      throw new CaptureError("unsupported_content_type", "indeterminate", "allowed", 0, response.status, null, policyObservations);
     }
     if (!response.body) {
       clearTimeout(timer);
-      throw new CaptureError("empty_response", "indeterminate", "allowed", 0, response.status);
+      throw new CaptureError("empty_response", "indeterminate", "allowed", 0, response.status, null, policyObservations);
     }
 
     let bytes: Uint8Array;
@@ -474,7 +476,7 @@ export async function fetchReferencePage(
       const code = sanitizeErrorCode(error instanceof Error ? error.message : "fetch_body_failed");
       clearTimeout(timer);
       if (code === "page_too_large") {
-        throw new CaptureError(code, "blocked", "allowed", 0, response.status);
+        throw new CaptureError(code, "blocked", "allowed", 0, response.status, null, policyObservations);
       }
       throw new CaptureError(code, "failed", "allowed", DEFAULT_RETRY_SECONDS, response.status, current.toString(), policyObservations);
     } finally {
@@ -503,7 +505,7 @@ export async function fetchReferencePage(
     return { ...base, metadata };
   }
 
-  throw new CaptureError("redirect_limit", "blocked", "allowed");
+  throw new CaptureError("redirect_limit", "blocked", "allowed", 0, null, null, policyObservations);
 }
 
 async function persistOutcome(job: CaptureJob, outcome: CaptureOutcome): Promise<any> {
