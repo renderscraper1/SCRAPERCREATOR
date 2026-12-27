@@ -11,6 +11,7 @@ import {
   parseScripts, fromProductObject, extractMeta, extractItemprops, breadcrumbPath,
   splitCategory, detectPlatform, extractData, visibleText, confidenceScore,
   isUsableProductBrand, isUsableProductCategory, isSingleLevelCatalogCategoryContext,
+  extractVisibleProductFieldsFromExcerpt,
   buildProfileStrategyGuidanceShadow, isStrategyShadowSample,
   buildEanCandidateConsensusShadow, normalizeSiteProfileGuidancePayload,
 } from "./extraction-core.ts";
@@ -1236,6 +1237,49 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
       const rawFields=context.rawFields;
       const fieldsForAi=context.fieldsForAi;
       const peerResolvedFields=context.peerResolvedFields;
+      const evidence=record.evidence&&typeof record.evidence==="object"?{...record.evidence}:{};
+      const deterministicResolvedFields:string[]=[];
+      const urlForEvidence=(()=>{try{return validateUrl(String(job.url));}catch{return undefined;}})();
+      const excerptName=rawFields.name||deriveUrlFallbackData(String(job.url)).name;
+      const excerptFields=extractVisibleProductFieldsFromExcerpt(
+        String(job.page_excerpt||""),excerptName,urlForEvidence,
+      );
+      for(const field of ["brand","category","subcategory"] as const){
+        const candidate=excerptFields[field];
+        if(!candidate||rawFields[field])continue;
+        rawFields[field]=candidate;
+        fieldsForAi[field]=candidate;
+        evidence[field]={
+          method:"visible_text_labelled_"+field,
+          confidence:field==="brand"?0.86:0.84,
+          source:"persisted_product_page_excerpt",
+        };
+        deterministicResolvedFields.push(field);
+      }
+      // Persist visible-label evidence before any Gemini attempt. If the quota
+      // pool defers this job, deterministic recovery is already durable.
+      if(deterministicResolvedFields.length){
+        const deterministicNow=new Date().toISOString();
+        const deterministicStatus=missingProductFields(rawFields).length?"partial":"complete";
+        const deterministicUpdate={
+          brand:rawFields.brand||null,
+          category:rawFields.category||null,
+          subcategory:rawFields.subcategory||null,
+          status:deterministicStatus,
+          confidence:confidenceScore(evidence),
+          evidence,
+          updated_at:deterministicNow,
+          fetched_at:deterministicNow,
+        };
+        const deterministicResponse=await dbFetch(
+          "product_extractions?url=eq."+encodeURIComponent(job.url),
+          {method:"PATCH",body:JSON.stringify(deterministicUpdate)},
+        );
+        if(!deterministicResponse.ok){
+          throw new Error("enrichment_deterministic_update_"+deterministicResponse.status);
+        }
+        Object.assign(record,deterministicUpdate);
+      }
       const missingBefore=missingProductFields(fieldsForAi);
       if(!missingBefore.length){
         const queueResponse=await dbFetch("product_enrichment_queue?id=eq."+encodeURIComponent(job.id),{
@@ -1244,7 +1288,9 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
         });
         if(!queueResponse.ok)throw new Error("enrichment_queue_update_"+queueResponse.status);
         results.push({id:job.id,url:job.url,status:"resolved_by_existing_evidence",
-          peer_resolved_fields:peerResolvedFields,raw_fields_missing:missingProductFields(rawFields)});
+          peer_resolved_fields:peerResolvedFields,
+          deterministic_fields:deterministicResolvedFields,
+          raw_fields_missing:missingProductFields(rawFields)});
         continue;
       }
 
@@ -1287,7 +1333,6 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
         continue;
       }
 
-      const evidence=record.evidence&&typeof record.evidence==="object"?{...record.evidence}:{};
       if(ai.credential_id){evidence._gemini_usage={credential_id:ai.credential_id,project_id:ai.project_id,model:ai.model,telemetry_recorded:ai.telemetry_recorded!==false};}
       for(const [key,value] of Object.entries(ai.fields||{})){
         // AI only fills genuinely absent source fields. Peer context is not copied back.
@@ -1336,6 +1381,7 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
       results.push({id:job.id,url:job.url,status:"completed",product_status:rawStatus,
         fields_missing:effectiveMissing,raw_fields_missing:rawMissing,peer_resolved_fields:peerResolvedFields,
         ai_used:Boolean(ai.used),ai_skipped_fields:Array.isArray(ai.skipped_fields)?ai.skipped_fields:[],
+        deterministic_fields:deterministicResolvedFields,
         duration_ms:Date.now()-startedAt});
     }catch(error){
       const code=error instanceof Error?error.message.slice(0,120):"unknown_error";
