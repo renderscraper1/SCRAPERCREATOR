@@ -268,8 +268,7 @@ BEGIN
     'source_queue_id',v_queue_id,
     'url',v_url,'domain',v_domain,
     'requested_fields',v_requested,
-    'page_excerpt',v_excerpt,
-    'ai_input_allowed',v_ai_input_allowed
+    'page_excerpt',v_excerpt
   )::text,'UTF8'),'sha256'),'hex');
 
   INSERT INTO public.scraper_cluster_enrichment_handoffs(
@@ -289,6 +288,15 @@ BEGIN
   IF NOT FOUND OR v_handoff.request_idempotency_key<>v_key
      OR v_handoff.request_sha256<>v_digest OR v_handoff.url<>v_url THEN
     RAISE EXCEPTION 'enrichment_handoff_replay_payload_conflict';
+  END IF;
+
+  -- Robots permission is mutable policy, not request identity. A retry can only
+  -- preserve or downgrade permission while the handoff is still awaiting work.
+  IF v_handoff.status='awaiting_enrichment' THEN
+    UPDATE public.scraper_cluster_enrichment_handoffs
+    SET ai_input_allowed=ai_input_allowed AND v_ai_input_allowed,updated_at=now()
+    WHERE handoff_id=v_handoff.handoff_id
+    RETURNING * INTO v_handoff;
   END IF;
 
   IF v_handoff.status='awaiting_enrichment' THEN
