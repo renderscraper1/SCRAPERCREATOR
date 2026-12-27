@@ -142,3 +142,34 @@ Deno.test("trims breadcrumb separators from explicit brand labels", () => {
     throw new Error("breadcrumb separator leaked into brand: " + JSON.stringify(fields));
   }
 });
+
+
+Deno.test("stops at hyphen-delimited product specification labels after the brand", () => {
+  const excerpt =
+    "Monomero Acrilico Uñas Esculpidas Acrilicas Acryfine 90ml " +
+    "Descripción Marca: Acryfine -Contenido: 90ml -Formato de venta: Unidad " +
+    "Código de barra: 151Y211301 Garantía: 10 DÍAS";
+  const fields = extractVisibleProductFieldsFromExcerpt(
+    excerpt,
+    "Monomero Acrilico Uñas Esculpidas Acrilicas Acryfine 90ml",
+    new URL("https://hotmax.com.ar/product/monomero-acryfine"),
+  );
+  if (fields.brand !== "Acryfine") {
+    throw new Error("product specification leaked into brand: " + JSON.stringify(fields));
+  }
+});
+
+Deno.test("stops category values before the product tags section", () => {
+  const excerpt =
+    "LUNA $ 169.000 DUQUE PEDRO • PLAZA & JANES EDITORES COLOMBIA S.A " +
+    "• NATIONAL GEOGRAPHIC Sin existencias SKU: 9788482987569 " +
+    "Categoría: CIENCIA Etiquetas: DUQUE PEDRO, NATIONAL GEOGRAPHIC Productos relacionados";
+  const fields = extractVisibleProductFieldsFromExcerpt(
+    excerpt,
+    "LUNA",
+    new URL("https://libreriainteruniversitaria2.com/product/luna"),
+  );
+  if (fields.category !== "CIENCIA") {
+    throw new Error("tag values leaked into category: " + JSON.stringify(fields));
+  }
+});
