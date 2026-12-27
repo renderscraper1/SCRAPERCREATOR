@@ -1,8 +1,17 @@
-import { parseRobotsPolicyText, isRobotsPathAllowed, robotsPolicyForUrl } from "./robots-policy.ts";
+import { hasExplicitAiInputPermission, parseRobotsPolicyText, isRobotsPathAllowed, robotsPolicyForUrl } from "./robots-policy.ts";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
+
+Deno.test("AI input requires an explicit positive Content-Signal", () => {
+  assert(hasExplicitAiInputPermission(["ai-input=yes"]), "Explicit ai-input=yes should permit AI input");
+  assert(hasExplicitAiInputPermission(["search=yes", " AI-INPUT=YES "]), "Signals should be normalized before matching");
+  assert(!hasExplicitAiInputPermission([]), "Missing ai-input signal must not grant permission");
+  assert(!hasExplicitAiInputPermission(["search=yes", "ai-train=no"]), "Unrelated signals must not grant AI input permission");
+  assert(!hasExplicitAiInputPermission(["ai-input=no"]), "Explicit ai-input=no must deny AI input");
+  assert(!hasExplicitAiInputPermission(["ai-input=unknown"]), "Unknown ai-input values must fail closed");
+});
 
 Deno.test("parses crawl pacing, visit-time and content-signal directives", () => {
   const parsed = parseRobotsPolicyText(`
