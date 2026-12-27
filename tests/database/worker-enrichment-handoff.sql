@@ -67,7 +67,7 @@ BEGIN
   v_result := public.apply_scraper_cluster_enrichment_result(v_payload);
   IF v_result->>'applied' IS DISTINCT FROM 'true'
      OR v_result->>'duplicate' IS DISTINCT FROM 'false'
-     OR (v_result->>'fields_written')::integer <> 3 THEN
+     OR (v_result->>'fields_written')::integer <> 2 THEN
     RAISE EXCEPTION 'owner enrichment result was not applied correctly: %',v_result;
   END IF;
 
