@@ -464,6 +464,16 @@ async function getRobotsPolicy(origin: string, userAgent: string): Promise<Robot
 }
 
 /**
+ * AI input requires an explicit positive Content-Signal. Missing signals are
+ * neutral, not permission; ai-input=no and unknown values remain denied.
+ */
+export function hasExplicitAiInputPermission(contentSignals: readonly string[]): boolean {
+  return contentSignals.some((signal) =>
+    String(signal).trim().toLowerCase() === "ai-input=yes"
+  );
+}
+
+/**
  * Returns path eligibility plus the directives needed by the shared request
  * budget. Invalid robots redirects and transient errors throw so queue work is
  * retried without fetching the product page.
