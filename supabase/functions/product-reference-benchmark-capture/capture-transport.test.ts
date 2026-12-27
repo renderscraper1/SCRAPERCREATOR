@@ -10,14 +10,14 @@ function assert(condition: unknown, message: string): asserts condition {
 }
 
 function makeJob(
-  referenceUrl = "https://shop.example.test/products/one",
+  referenceUrl = "https://shop.example.com/products/one",
   metadata: Record<string, unknown> = {},
 ): CaptureJob {
   return {
     page_id: "00000000-0000-4000-8000-000000000111",
     manifest_id: "00000000-0000-4000-8000-000000000222",
     reference_url: referenceUrl,
-    root_domain: "shop.example.test",
+    root_domain: "shop.example.com",
     partition_name: "holdout",
     reference_gtin: "7790000000001",
     product_family_key: null,
@@ -146,7 +146,7 @@ Deno.test("redirect budget deferral stores canonical hop and retry resumes only 
       fetchUrls.push(String(input));
       return new Response(null, {
         status: 301,
-        headers: { location: "https://www.shop.example.test/products/one" },
+        headers: { location: "https://www.shop.example.com/products/one" },
       });
     },
   });
@@ -157,7 +157,7 @@ Deno.test("redirect budget deferral stores canonical hop and retry resumes only 
     "origin_rate_limited",
   );
 
-  assert(firstError.resumeUrl === "https://www.shop.example.test/products/one",
+  assert(firstError.resumeUrl === "https://www.shop.example.com/products/one",
     "The canonical redirect target must be persisted as the resume URL");
   assert(firstError.policyObservations.length === 2,
     "Robots must be rechecked at the redirected host before deferral");
@@ -168,7 +168,7 @@ Deno.test("redirect budget deferral stores canonical hop and retry resumes only 
 
   const resumedUrls: string[] = [];
   const resumed = await fetchReferencePage(
-    makeJob("https://shop.example.test/products/one", {
+    makeJob("https://shop.example.com/products/one", {
       benchmark_capture: { resume_url: firstError.resumeUrl },
     }),
     Date.now(),
@@ -193,7 +193,7 @@ Deno.test("redirect budget deferral stores canonical hop and retry resumes only 
     }),
   );
 
-  assert(resumed.finalUrl === "https://www.shop.example.test/products/one",
+  assert(resumed.finalUrl === "https://www.shop.example.com/products/one",
     "A retry must begin at the previously validated canonical URL");
   assert(resumed.pageSha256 !== null && /^[0-9a-f]{64}$/.test(resumed.pageSha256),
     "A successful response must produce a SHA-256 digest");
@@ -219,7 +219,7 @@ Deno.test("cross-domain redirect is blocked before the foreign target is fetched
     "cross_domain_redirect",
   );
   assert(error.robotsStatus === "allowed", "The original origin passed its own robots check");
-  assert(fetched.length === 1 && fetched[0].includes("shop.example.test"),
+  assert(fetched.length === 1 && fetched[0].includes("shop.example.com"),
     "No request may be sent to the foreign redirect target");
 });
 
@@ -244,7 +244,7 @@ Deno.test("404 is indeterminate and 429 is retryable with its server delay", asy
     "http_429",
   );
   assert(throttled.retryAfterSeconds === 17, "429 Retry-After must be honoured");
-  assert(throttled.resumeUrl === "https://shop.example.test/products/one",
+  assert(throttled.resumeUrl === "https://shop.example.com/products/one",
     "Transient HTTP failures must preserve the current URL for retry");
 });
 
@@ -280,6 +280,6 @@ Deno.test("fetch timeout is retryable and resumes the same URL", async () => {
     "failed",
     "fetch_timeout",
   );
-  assert(error.resumeUrl === "https://shop.example.test/products/one",
+  assert(error.resumeUrl === "https://shop.example.com/products/one",
     "A timeout retry must restart at the same page URL");
 });
