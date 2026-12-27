@@ -153,3 +153,13 @@ Request-rate: 1/30
   assert(parsed.requestRate?.requests === 1 && parsed.requestRate.seconds === 30,
     "Request-rate after a blank line was dropped from the current group");
 });
+
+Deno.test("Request-rate parses second, minute and hour window units", () => {
+  const parsed = parseRobotsPolicyText(`
+User-agent: *
+Request-rate: 1/10m
+Request-rate: 2/1h
+`, "UniversalProductExtractor");
+  assert(parsed.requestRate?.requests === 2, "The most restrictive request-rate count was not selected");
+  assert(parsed.requestRate.seconds === 3600, "The hour unit was not converted to seconds");
+});
