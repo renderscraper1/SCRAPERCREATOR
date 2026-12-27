@@ -15,19 +15,19 @@ Claims are short-lived UUID leases. A batch has at most five URLs and at most on
 For each URL and every redirect hop, the worker:
 1. Calls the shared robotsPolicyForUrl implementation and fails closed on unavailable or denied robots policy.
 2. Enforces Visit-time in UTC using the existing shared visit-time-policy.ts implementation.
-3. Computes the strictest of the default one-second interval, Crawl-delay, and Request-rate; then atomically reserves the domain slot through reserve_scraper_cluster_origin_request.
+3. Computes the strictest of the default one-second interval, Crawl-delay, and Request-rate; then atomically reserves the domain slot through reserve_scraper_cluster_origin_request. If the origin budget or schedule defers a request, the worker records a bounded, validated same-host resume_url and retries from that exact hop later instead of replaying the previous redirect and consuming the budget twice.
 4. Uses manual redirects, allows only the same hostname or its canonical www alias, blocks HTTPS downgrades and redirects to the homepage, and rechecks robots on the next hop.
 5. Limits each response to 2.5 MB in memory and 12 seconds per hop. Only HTTP success with HTML/XHTML/JSON content is accepted.
 6. Computes SHA-256 over the raw response bytes. It persists the hash and bounded metadata, never the response body or a body excerpt.
 
 ## Content-Signal handling
 
-Every capture is retained only as benchmark reference evidence and has training_ingestion=prohibited. ai-train=no and ai-input=no are preserved in the capture metadata and mark the page evaluation-only; they must never enter model training or strategy-learning input.
+Every capture is retained only as benchmark reference evidence and has training_ingestion=prohibited. ai-train=no and ai-input=no are preserved in the capture metadata even when a capture attempt is deferred or fails, and mark the page evaluation-only; they must never enter model training or strategy-learning input.
 
 ## RPC contract
 
 - claim_product_reference_benchmark_capture_jobs: validates the candidate scope, returns bounded claims and lease tokens.
-- record_product_reference_benchmark_capture_result: accepts only a live matching lease and a hash-only outcome; enforces required evidence for captured.
+- record_product_reference_benchmark_capture_result: accepts only a live matching lease and a hash-only outcome; enforces required evidence for captured, rejects body-retention metadata and training-permission omissions, and persists only a bounded resume_url for scheduled retries.
 - get_product_reference_benchmark_capture_status: returns live counts only.
 
 All three RPCs are executable only by service_role; the worker additionally requires the existing extractor worker token in x-worker-token.
