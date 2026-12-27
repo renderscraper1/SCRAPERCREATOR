@@ -92,10 +92,16 @@ function robotsPatternMatches(path: string, pattern: string): boolean {
 }
 
 function parseRequestRate(value: string): RobotsRequestRate | null {
-  const match = /^(\d+)\s*\/\s*(\d+(?:\.\d+)?)$/.exec(value.trim());
+  const match = /^(\d+)\s*\/\s*(\d+(?:\.\d+)?)\s*(ms|s|m|h)?$/i.exec(value.trim());
   if (!match) return null;
   const requests = Number(match[1]);
-  const seconds = Number(match[2]);
+  const amount = Number(match[2]);
+  const unit = (match[3] || "s").toLowerCase();
+  const multiplier = unit === "ms" ? 0.001
+    : unit === "m" ? 60
+    : unit === "h" ? 3_600
+    : 1;
+  const seconds = amount * multiplier;
   if (!Number.isFinite(requests) || !Number.isFinite(seconds) ||
       requests < 1 || requests > 100_000 || seconds <= 0 || seconds > 86_400) {
     return null;
