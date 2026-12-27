@@ -55,7 +55,7 @@ test("worker coordinator transport uses bounded DNS deadlines and idempotent res
 });
 
 
-test("distributed product commands preserve category context without a worker-local category foreign key", async () => {
+test("distributed product commands preserve category context and pass coordinator identity to extraction", async () => {
   const source = await readFile(
     resolve(process.cwd(), "supabase/functions/universal-product-extractor/index.ts"),
     "utf8",
@@ -79,7 +79,7 @@ test("distributed product commands preserve category context without a worker-lo
   const processQueue = source.slice(processStart, processEnd);
   expect(processQueue).toContain("job.cluster_category_context");
   expect(processQueue).toContain("distributedCatalogContext || localCatalogContext");
-  expect(processQueue).toContain("extractOne(String(job.url), false, true, catalogContext)");
+  expect(processQueue).toContain("extractOne(String(job.url), false, true, catalogContext, outboxConfig)");
 });
 
 test("distributed partial results forward bounded evidence to the coordinator enrichment queue", async () => {
@@ -125,4 +125,20 @@ test("Gemini skips EAN requests when the page excerpt has no valid GTIN evidence
   expect(source).toContain("skipped_fields: skippedFields");
   expect(source).toContain("ai_skipped_fields");
   expect(core).toContain("export function planGeminiEnrichmentFields(");
+});
+
+test("legacy Visit-time directives fail closed before fetching product-page content", async () => {
+  const source = await readFile(
+    resolve(process.cwd(), "supabase/functions/universal-product-extractor/index.ts"),
+    "utf8",
+  );
+  const fetchStart = source.indexOf("async function fetchHtml(");
+  const fetchEnd = source.indexOf("async function ", fetchStart + 20);
+  expect(fetchStart).toBeGreaterThanOrEqual(0);
+  const fetchHtml = source.slice(fetchStart, fetchEnd > fetchStart ? fetchEnd : undefined);
+  const visitGate = fetchHtml.indexOf("robotsPolicy.visitTimes.length > 0");
+  const pageFetch = fetchHtml.indexOf("const controller = new AbortController()");
+  expect(visitGate).toBeGreaterThanOrEqual(0);
+  expect(pageFetch).toBeGreaterThan(visitGate);
+  expect(fetchHtml).toContain("robots_visit_time_unenforced");
 });

@@ -76,6 +76,7 @@ jobs:
           deno test supabase/functions/shard-data-migration-controller/deterministic-uuid.test.ts
           deno test supabase/functions/_shared/cluster-gates.test.ts
           deno test tests/enrichment-evidence.test.ts
+          deno test supabase/functions/_shared/robots-policy.test.ts
       - run: npm install --ignore-scripts --no-package-lock --no-audit --no-fund
       - run: npx playwright install --with-deps chromium
       - run: npm test
@@ -449,6 +450,14 @@ jobs:
           cp supabase/migration-templates/product_reference_benchmark_labels.sql "$migration_file"
           cmp -s "$migration_file" supabase/migration-templates/product_reference_benchmark_labels.sql
           echo "Generated private product reference benchmark labels migration: $migration_file"
+      - name: Generate the shared origin request budget migration with the Supabase CLI
+        shell: bash
+        run: |
+          migration_file="supabase/migrations/20261226223000_scraper_cluster_origin_request_budget.sql"
+          cp supabase/migration-templates/scraper_cluster_origin_request_budget.sql "$migration_file"
+          cmp -s "$migration_file" supabase/migration-templates/scraper_cluster_origin_request_budget.sql
+          echo "Generated shared origin request budget migration: $migration_file"
+
       - name: Generate the agent continuity memory migration with the Supabase CLI
         shell: bash
         run: |
@@ -557,6 +566,10 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
         run: bash scripts/test-product-reference-benchmark-labels.sh
+      - name: Test shared origin request budget on isolated PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
+        run: bash scripts/test-scraper-cluster-origin-request-budget.sh
       - name: Test agent continuity memory protocol on isolated PostgreSQL
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test

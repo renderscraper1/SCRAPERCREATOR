@@ -328,6 +328,98 @@ async function enqueueOutbox(req: Request, body: Dict): Promise<Response> {
       existing[0].target_shard_id !== routes[0].shard_id) return json({ error: "idempotency_key_conflict" }, 409);
   return json({ queued: true, duplicate: true, event: existing[0] });
 }
+async function reserveOriginBudget(shard: ShardRow, body: Dict): Promise<Response> {
+  const operationalError = shardOperational(shard);
+  if (operationalError) return operationalError;
+
+  let domain: string;
+  try {
+    domain = normalizeDomain(String(body.domain || ""));
+  } catch (error) {
+    return json({ error: error instanceof Error ? error.message : "invalid_domain" }, 400);
+  }
+
+  const config = await getConfig();
+  if (!isClusterDomainEnabled(config, domain)) {
+    return json({ error: "distributed_mode_disabled_for_domain", domain }, 409);
+  }
+
+  const routes = await readRows<{ shard_id: string; status: string }>(
+    "scraper_cluster_domain_routes?domain=eq." + encodeURIComponent(domain) +
+      "&select=shard_id,status&limit=1",
+  );
+  if (!routes.length || routes[0].status !== "active" || routes[0].shard_id !== shard.shard_id) {
+    return json({ error: "shard_does_not_own_domain", domain }, 409);
+  }
+
+  const intervalMs = Number(body.min_interval_ms);
+  if (!Number.isInteger(intervalMs) || intervalMs < 1_000 || intervalMs > 86_400_000) {
+    return json({ error: "min_interval_ms_out_of_range" }, 400);
+  }
+  const policyMetadata = body.policy_metadata && typeof body.policy_metadata === "object" &&
+      !Array.isArray(body.policy_metadata)
+    ? body.policy_metadata
+    : {};
+  if (JSON.stringify(policyMetadata).length > 4_096) {
+    return json({ error: "policy_metadata_too_large" }, 413);
+  }
+
+  const result = await dbRpc("reserve_scraper_cluster_origin_request", {
+    p_domain: domain,
+    p_min_interval_ms: intervalMs,
+    p_policy_metadata: policyMetadata,
+    p_shard_id: shard.shard_id,
+  }) as Dict;
+  if (!result || typeof result !== "object" || typeof result.granted !== "boolean") {
+    return json({ error: "origin_budget_reservation_invalid_response" }, 502);
+  }
+  return json(result);
+}
+async function deferProductTask(shard: ShardRow, body: Dict): Promise<Response> {
+  const operationalError = shardOperational(shard);
+  if (operationalError) return operationalError;
+
+  const taskId = uuid(body.task_id);
+  const rawUrl = String(body.url || "");
+  const retryAfterSeconds = Number(body.retry_after_seconds);
+  if (!taskId || !rawUrl || rawUrl.length > 2048) {
+    return json({ error: "product_task_defer_identity_invalid" }, 400);
+  }
+  if (!Number.isInteger(retryAfterSeconds) || retryAfterSeconds < 1 || retryAfterSeconds > 86_400) {
+    return json({ error: "product_task_defer_delay_out_of_range" }, 400);
+  }
+
+  let parsed: URL;
+  try { parsed = new URL(rawUrl); } catch { return json({ error: "product_task_defer_url_invalid" }, 400); }
+  let domain: string;
+  try { domain = normalizeDomain(parsed.hostname); } catch {
+    return json({ error: "product_task_defer_domain_invalid" }, 400);
+  }
+  const config = await getConfig();
+  if (!isClusterDomainEnabled(config, domain)) {
+    return json({ error: "distributed_mode_disabled_for_domain", domain }, 409);
+  }
+
+  const routes = await readRows<{ shard_id: string; status: string }>(
+    "scraper_cluster_domain_routes?domain=eq." + encodeURIComponent(domain) +
+      "&select=shard_id,status&limit=1",
+  );
+  if (!routes.length || routes[0].status !== "active" || routes[0].shard_id !== shard.shard_id) {
+    return json({ error: "shard_does_not_own_domain" }, 409);
+  }
+
+  const result = await dbRpc("defer_scraper_cluster_product_task", {
+    p_task_id: taskId,
+    p_domain: domain,
+    p_url: rawUrl,
+    p_shard_id: shard.shard_id,
+    p_retry_after_seconds: retryAfterSeconds,
+  }) as Dict;
+  if (!result || result.deferred !== true) {
+    return json({ error: "product_task_defer_not_confirmed" }, 502);
+  }
+  return json(result);
+}
 async function claimOutbox(shard: ShardRow, body: Dict): Promise<Response> {
   const operationalError = shardOperational(shard); if (operationalError) return operationalError;
   const config = await getConfig();
@@ -481,6 +573,8 @@ Deno.serve(async (req: Request) => {
     if (path === "/v1/routes/resolve") return await resolveRoute(req, body);
     if (path === "/v1/outbox/enqueue") return await enqueueOutbox(req, body);
     const shard = await authenticateShard(req);
+    if (path === "/v1/product/defer") return await deferProductTask(shard, body);
+    if (path === "/v1/origin-budget/reserve") return await reserveOriginBudget(shard, body);
     if (path === "/v1/heartbeat") return await heartbeat(req, body);
     if (path === "/v1/outbox/claim") return await claimOutbox(shard, body);
     if (path === "/v1/outbox/ack") return await ackOutbox(shard, body);

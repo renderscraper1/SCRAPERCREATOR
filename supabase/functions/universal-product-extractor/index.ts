@@ -1,4 +1,4 @@
-import { robotsAllowed as sharedRobotsAllowed } from "../_shared/robots-policy.ts";
+import { robotsPolicyForUrl } from "../_shared/robots-policy.ts";
 import { emptyResponseErrorCode, isEmptyResponseErrorCode, readLimitedResponseBody } from "../_shared/fetch-diagnostics.ts";
 import { buildEvidenceAwareEnrichmentContext, estimateGeminiInputTokenReservation, missingProductFields } from "../_shared/enrichment-planning.ts";
 import { shouldWriteExtractionRun, type ExtractionRunOrigin } from "../_shared/extraction-run-policy.ts";
@@ -67,10 +67,93 @@ function publishableKey(): string {
     parseKeyBag(env("SUPABASE_PUBLISHABLE_KEYS"), "default");
 }
 
-async function fetchHtml(start: URL): Promise<{ html: string; finalUrl: URL; status: number; contentType: string }> {
+type OriginBudgetIdentity = {
+  shard_id?: string;
+  coordinator_project_ref?: string;
+  coordinator_token?: string | null;
+} | null;
+
+async function reserveOriginRequestSlot(
+  url: URL,
+  policy: Awaited<ReturnType<typeof robotsPolicyForUrl>>,
+  identity: OriginBudgetIdentity,
+): Promise<void> {
+  const domain = url.hostname.toLowerCase().replace(/\.$/, "").replace(/^www\./, "");
+  const crawlDelayMs = policy.crawlDelaySeconds === null
+    ? 0
+    : Math.ceil(policy.crawlDelaySeconds * 1_000);
+  const requestRateMs = policy.requestRate
+    ? Math.ceil(policy.requestRate.seconds * 1_000 / policy.requestRate.requests)
+    : 0;
+  const minIntervalMs = Math.max(1_000, crawlDelayMs, requestRateMs);
+  const policyMetadata = {
+    crawl_delay_seconds: policy.crawlDelaySeconds,
+    request_rate: policy.requestRate,
+    visit_time: policy.visitTimes,
+    content_signals: policy.contentSignals,
+    pacing_interval_ms: minIntervalMs,
+  };
+
+  let result: Dict;
+  if (identity?.shard_id && identity.coordinator_project_ref && identity.coordinator_token) {
+    const endpoint = "https://" + identity.coordinator_project_ref +
+      ".supabase.co/functions/v1/scraper-cluster-coordinator/v1/origin-budget/reserve";
+    const response = await fetchCoordinatorWithRetry(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-shard-id": identity.shard_id,
+        "x-shard-token": identity.coordinator_token,
+      },
+      body: JSON.stringify({
+        domain,
+        min_interval_ms: minIntervalMs,
+        policy_metadata: policyMetadata,
+      }),
+    }, 10_000, 1);
+    if (!response.ok) throw new Error("origin_request_budget_http_" + response.status);
+    result = await response.json() as Dict;
+  } else if (isCoordinatorProject()) {
+    const response = await dbFetch("rpc/reserve_scraper_cluster_origin_request", {
+      method: "POST",
+      body: JSON.stringify({
+        p_domain: domain,
+        p_min_interval_ms: minIntervalMs,
+        p_policy_metadata: policyMetadata,
+      }),
+    });
+    if (!response.ok) throw new Error("origin_request_budget_rpc_" + response.status);
+    result = await response.json() as Dict;
+  } else {
+    throw new Error("origin_request_budget_identity_unavailable");
+  }
+
+  if (result.granted !== true) {
+    const waitSeconds = Math.max(
+      1,
+      Math.min(86_400, Math.ceil(Number(result.retry_after_ms || 1_000) / 1_000)),
+    );
+    throw new Error("origin_rate_limited_retry_after_" + waitSeconds);
+  }
+}
+
+async function fetchHtml(start: URL, budgetIdentity: OriginBudgetIdentity = null): Promise<{ html: string; finalUrl: URL; status: number; contentType: string; policy: Awaited<ReturnType<typeof robotsPolicyForUrl>> }> {
   let current = start;
   for (let hop = 0; hop <= 4; hop++) {
-    if (!(await sharedRobotsAllowed(current, ROBOTS_USER_AGENT))) throw new Error("robots_disallow");
+    const robotsPolicy = await robotsPolicyForUrl(current, ROBOTS_USER_AGENT);
+    if (!robotsPolicy.allowed) throw new Error("robots_disallow");
+    // Visit-time is a legacy, non-core robots extension whose timezone and
+    // adoption are not reliably standardized. Fail closed until scheduling is
+    // implemented; never guess a timezone and fetch outside an unknown window.
+    if (robotsPolicy.visitTimes.length > 0) {
+      throw new Error("robots_visit_time_unenforced");
+    }
+    // The experimental use=immediate signal permits interaction but forbids
+    // storing or reusing page content. Do not fetch the product page at all.
+    if (robotsPolicy.contentSignals.includes("use=immediate")) {
+      throw new Error("robots_content_use_immediate");
+    }
+    await reserveOriginRequestSlot(current, robotsPolicy, budgetIdentity);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 12_000);
     let response: Response;
@@ -115,7 +198,7 @@ async function fetchHtml(start: URL): Promise<{ html: string; finalUrl: URL; sta
     if (merged.byteLength === 0) throw new Error(emptyResponseErrorCode("zero_bytes", response.status, contentType));
     const html = new TextDecoder("utf-8", { fatal: false }).decode(merged);
     if (!html.trim()) throw new Error(emptyResponseErrorCode("whitespace_only", response.status, contentType));
-    return { html, finalUrl: current, status: response.status, contentType };
+    return { html, finalUrl: current, status: response.status, contentType, policy: robotsPolicy };
   }
   throw new Error("redirect_limit");
 }
@@ -875,10 +958,11 @@ async function persistUrlFallback(inputUrl: string, errorCode: string): Promise<
   return await saveExtraction(record, run, "url_fallback");
 }
 
-async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcerpt = false, catalogContext: Dict | null = null): Promise<Dict> {
+async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcerpt = false, catalogContext: Dict | null = null, budgetIdentity: OriginBudgetIdentity = null): Promise<Dict> {
   const started = Date.now();
   const startUrl = validateUrl(inputUrl);
-  const fetched = await fetchHtml(startUrl);
+  const resolvedBudgetIdentity = budgetIdentity ?? (isCoordinatorProject() ? null : await loadWorkerResultOutboxConfig());
+  const fetched = await fetchHtml(startUrl, resolvedBudgetIdentity);
   const finalUrl = fetched.finalUrl;
   const host = finalUrl.hostname.toLowerCase().replace(/^www\./, "");
   const profileGuidanceSampled = isStrategyShadowSample(finalUrl.toString());
@@ -888,6 +972,16 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
   const fields = extracted.fields;
   const platform = detectPlatform(fetched.html, new Headers(), profile?.platform);
   const evidence = extracted.evidence;
+  const contentSignals = fetched.policy.contentSignals.map((signal) => signal.trim().toLowerCase());
+  const aiInputAllowed = !contentSignals.some((signal) => signal === "ai-input=no");
+  const aiTrainAllowed = !contentSignals.some((signal) => signal === "ai-train=no");
+  evidence._content_policy = {
+    source: "robots.txt",
+    signals: contentSignals,
+    ai_input_allowed: aiInputAllowed,
+    ai_train_allowed: aiTrainAllowed,
+    training_restriction_applies_to: "training_or_fine_tuning_only",
+  };
   const urlFallback = deriveUrlFallbackData(finalUrl.toString());
   if (!fields.name && urlFallback.name) {
     fields.name = urlFallback.name;
@@ -955,14 +1049,19 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
   const required = ["ean","name","brand","category", ...(subcategoryNotApplicable ? [] : ["subcategory"])];
   const excerpt = visibleText(fetched.html);
   const needsAi = required.some((key) => !fields[key]);
-  const ai = useAi && needsAi
+  const ai = useAi && needsAi && aiInputAllowed
     ? await geminiFallback(
       finalUrl.toString(),
       fields,
       excerpt,
       subcategoryNotApplicable ? ["subcategory"] : [],
     )
-    : { used: false, error: null, input_tokens: 0, output_tokens: 0 };
+    : {
+      used: false,
+      error: useAi && needsAi && !aiInputAllowed ? "robots_content_signal_ai_input_denied" : null,
+      input_tokens: 0,
+      output_tokens: 0,
+    };
 
   if (ai.credential_id) {
     evidence._gemini_usage = { credential_id: ai.credential_id, project_id: ai.project_id, model: ai.model, telemetry_recorded: ai.telemetry_recorded !== false };
@@ -1058,7 +1157,7 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
     ai_error: ai.error || null,
     persisted,
     diagnostics: extracted.platformHints,
-    ...(includeEnrichmentExcerpt ? { enrichment_excerpt: excerpt } : {}),
+    ...(includeEnrichmentExcerpt && aiInputAllowed ? { enrichment_excerpt: excerpt } : {}),
   };
 }
 
@@ -1711,7 +1810,7 @@ async function processQueue(
         workerResultDomain(String(job.url)),
       );
       const catalogContext = distributedCatalogContext || localCatalogContext;
-      data = await extractOne(String(job.url), false, true, catalogContext);
+      data = await extractOne(String(job.url), false, true, catalogContext, outboxConfig);
       if (data.persisted !== true) throw new Error("product_extraction_not_persisted");
     } catch (error) {
       extractionError = error;
@@ -1800,7 +1899,82 @@ async function processQueue(
     const code = extractionError instanceof Error
       ? extractionError.message.slice(0, 120)
       : "unknown_error";
-    try { await persistUrlFallback(String(job.url), code); } catch { /* keep retry state as the source of truth */ }
+    const rateLimit = /^origin_rate_limited_retry_after_(\d+)$/.exec(code);
+    if (rateLimit) {
+      const retrySeconds = Math.max(1, Math.min(86_400, Number(rateLimit[1])));
+      const nextAttemptAt = new Date(Date.now() + retrySeconds * 1_000).toISOString();
+      const currentAttempts = Math.max(0, Number(job.attempts || 1));
+      const localPatch = await dbFetch(
+        "product_extraction_queue?id=eq." + encodeURIComponent(String(job.id)),
+        {
+          method: "PATCH",
+          body: JSON.stringify({
+            status: "pending",
+            attempts: Math.max(0, currentAttempts - 1),
+            locked_at: null,
+            last_error: "origin_rate_limit_deferred",
+            next_attempt_at: nextAttemptAt,
+            updated_at: new Date().toISOString(),
+          }),
+        },
+      );
+      if (!localPatch.ok) {
+        results.push({
+          id: job.id,
+          status: "defer_pending_recovery",
+          url: job.url,
+          error: "origin_rate_limit_local_defer_failed_" + localPatch.status,
+        });
+        continue;
+      }
+
+      if (outboxConfig?.shard_id && outboxConfig.coordinator_project_ref && outboxConfig.coordinator_token) {
+        const endpoint = "https://" + outboxConfig.coordinator_project_ref +
+          ".supabase.co/functions/v1/scraper-cluster-coordinator/v1/product/defer";
+        try {
+          const response = await fetchCoordinatorWithRetry(endpoint, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-shard-id": outboxConfig.shard_id,
+              "x-shard-token": outboxConfig.coordinator_token,
+            },
+            body: JSON.stringify({
+              task_id: job.id,
+              url: job.url,
+              retry_after_seconds: retrySeconds,
+            }),
+          }, 10_000, 1);
+          if (!response.ok) {
+            throw new Error("coordinator_task_defer_http_" + response.status);
+          }
+        } catch (error) {
+          // The central processing lease is recovered by the dispatcher if this
+          // authenticated deferral cannot be confirmed. The local row is safe.
+          results.push({
+            id: job.id,
+            status: "deferred_local_central_recovery_pending",
+            url: job.url,
+            retry_after_seconds: retrySeconds,
+            error: error instanceof Error ? error.message.slice(0, 120) : "coordinator_task_defer_failed",
+          });
+          continue;
+        }
+      }
+
+      results.push({
+        id: job.id,
+        status: "deferred",
+        url: job.url,
+        retry_after_seconds: retrySeconds,
+        attempt_consumed: false,
+      });
+      continue;
+    }
+
+    if (code !== "robots_content_use_immediate" && code !== "robots_visit_time_unenforced") {
+      try { await persistUrlFallback(String(job.url), code); } catch { /* keep retry state as the source of truth */ }
+    }
     let failedDomain = "";
     try { failedDomain = new URL(String(job.url)).hostname.toLowerCase().replace(/^www\./, ""); }
     catch { /* invalid URL already represented by the task error */ }
@@ -1823,7 +1997,9 @@ async function processQueue(
     } catch { /* the task/outbox state remains authoritative */ }
 
     const attempts = Number(job.attempts || 1);
-    const permanentHttpFailure = /^http_(401|403|404)(?:$|_)/i.test(code) || code === "robots_disallow";
+    const permanentHttpFailure = /^http_(401|403|404)(?:$|_)/i.test(code) ||
+      code === "robots_disallow" || code === "robots_content_use_immediate" ||
+      code === "robots_visit_time_unenforced";
     const repeatedEmptyResponse = isEmptyResponseErrorCode(code) && attempts >= 2;
     const terminal = permanentHttpFailure || repeatedEmptyResponse || attempts >= Number(job.max_attempts || 5);
     const nextStatus = terminal ? "failed" : "pending";
