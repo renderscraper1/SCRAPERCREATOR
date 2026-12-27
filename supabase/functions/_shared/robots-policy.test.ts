@@ -238,7 +238,9 @@ Deno.test("robots.txt canonical redirects may upgrade HTTP to HTTPS", async () =
         headers: { location: "https://www.http-upgrade-test.example/robots.txt" },
       });
     }
-    return new Response("User-agent: *\\nDisallow: /private\\n", {
+    return new Response(`User-agent: *
+Disallow: /private
+`, {
       status: 200,
       headers: { "content-type": "text/plain; charset=utf-8" },
     });
