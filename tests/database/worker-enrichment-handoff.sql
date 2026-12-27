@@ -41,6 +41,7 @@ BEGIN
     'domain','owner-enrichment-handoff.test',
     'idempotency_key','product-enrichment-result:'||v_shard||':'||v_queue_id::text,
     'result_status','completed',
+    'requested_fields',jsonb_build_array('category','subcategory'),
     'fields',jsonb_build_object(
       'ean',NULL,'name','Central Name','brand','Must Not Replace LocalBrand',
       'category','Computers','subcategory','Gaming'
