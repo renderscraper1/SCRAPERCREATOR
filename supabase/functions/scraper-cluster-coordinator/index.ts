@@ -4,6 +4,7 @@ import {
   isClusterDomainEnabled,
   isClusterWorkerDispatchReady,
 } from "../_shared/cluster-gates.ts";
+import { robotsPolicyForUrl } from "../_shared/robots-policy.ts";
 
 type Dict = Record<string, unknown>;
 type ShardRow = {
@@ -544,9 +545,28 @@ async function acceptEnrichmentRequest(shard: ShardRow, body: Dict): Promise<Res
   if (!routes.length || routes[0].status !== "active" || routes[0].shard_id !== shard.shard_id) {
     return json({ error: "shard_does_not_own_enrichment_domain", domain }, 409);
   }
+
+  // Legacy worker excerpts have no persisted ai_input_allowed provenance.
+  // Re-check the live origin policy centrally; unknown/temporary robots failures
+  // fail closed so stored text is never sent to Gemini without permission.
+  let aiInputAllowed = false;
+  try {
+    const pageUrl = new URL(String(payload.url || ""));
+    if (!["http:", "https:"].includes(pageUrl.protocol) ||
+        normalizeDomain(pageUrl.hostname) !== domain) {
+      return json({ error: "enrichment_page_url_domain_mismatch" }, 400);
+    }
+    const robots = await robotsPolicyForUrl(pageUrl, "UniversalProductExtractor");
+    aiInputAllowed = robots.allowed &&
+      !robots.contentSignals.some((signal) => signal.trim().toLowerCase() === "ai-input=no");
+  } catch (error) {
+    const reason = error instanceof Error ? error.message.slice(0, 120) : "robots_policy_unavailable";
+    return json({ error: "enrichment_ai_input_policy_unavailable", reason, retryable: true }, 503);
+  }
+
   const accepted = await dbRpc("accept_scraper_cluster_enrichment_handoff", {
     p_source_shard_id: shard.shard_id,
-    p_payload: payload,
+    p_payload: { ...payload, ai_input_allowed: aiInputAllowed },
   }) as Dict;
   if (accepted?.accepted !== true) {
     return json({ error: "enrichment_handoff_not_accepted", details: accepted || {} }, 409);
