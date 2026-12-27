@@ -21,6 +21,7 @@ on:
     branches: [main]
     paths:
       - "supabase/migrations/**"
+      - "supabase/functions/product-reference-benchmark-annotation/**"
       - "supabase/functions/universal-product-extractor/**"
       - "supabase/functions/ean-reference-shadow-collector/**"
       - "supabase/functions/site-catalog-discovery/**"
