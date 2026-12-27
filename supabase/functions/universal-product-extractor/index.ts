@@ -1304,7 +1304,29 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
         continue;
       }
 
-      const aiInputAllowed = job.ai_input_allowed === true;
+      let aiInputAllowed = job.ai_input_allowed === true;
+      if (aiInputAllowed) {
+        // Recheck immediately before provider input; permission may change after
+        // the worker's handoff request was accepted by the coordinator.
+        try {
+          const enrichmentUrl = validateUrl(String(job.url));
+          const livePolicy = await robotsPolicyForUrl(enrichmentUrl, ROBOTS_USER_AGENT);
+          aiInputAllowed = livePolicy.allowed &&
+            !livePolicy.contentSignals.some((signal) => signal.trim().toLowerCase() === "ai-input=no");
+        } catch {
+          aiInputAllowed = false;
+        }
+        if (!aiInputAllowed) {
+          const policyPatch = await dbFetch(
+            "product_enrichment_queue?id=eq." + encodeURIComponent(job.id) + "&status=eq.processing",
+            {
+              method:"PATCH",
+              body:JSON.stringify({ai_input_allowed:false,updated_at:new Date().toISOString()}),
+            },
+          );
+          if (!policyPatch.ok) throw new Error("enrichment_ai_policy_persist_failed_" + policyPatch.status);
+        }
+      }
       const ai = aiInputAllowed
         ? await geminiFallback(String(job.url),fieldsForAi,String(job.page_excerpt||""))
         : {
