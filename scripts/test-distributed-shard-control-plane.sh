@@ -14,8 +14,21 @@ fi
 # Install pgcrypto before any migration calls extensions.digest.
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
 CREATE SCHEMA IF NOT EXISTS extensions;
--- Keep the extension in the schema used by production migrations.
+-- A prior harness may already have installed pgcrypto in public. IF NOT EXISTS
+-- does not relocate an existing extension, so normalize its schema explicitly.
 CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
+DO $pgcrypto_schema$
+DECLARE v_schema text;
+BEGIN
+  SELECT n.nspname INTO v_schema
+  FROM pg_extension e
+  JOIN pg_namespace n ON n.oid=e.extnamespace
+  WHERE e.extname='pgcrypto';
+  IF v_schema IS DISTINCT FROM 'extensions' THEN
+    EXECUTE 'ALTER EXTENSION pgcrypto SET SCHEMA extensions';
+  END IF;
+END;
+$pgcrypto_schema$;
 SQL
 
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
