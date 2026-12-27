@@ -11,6 +11,13 @@ if [[ -z "$MIGRATION_FILE" ]]; then
   exit 1
 fi
 
+# Install pgcrypto before any migration calls extensions.digest.
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+CREATE SCHEMA IF NOT EXISTS extensions;
+-- Keep the extension in the schema used by production migrations.
+CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
+SQL
+
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
 DO $roles$
 BEGIN
@@ -37,8 +44,6 @@ psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$INDEX_MIGRATION_FILE"
 
 # Minimal isolated product schema for the coordinator's owner-aware handoff test.
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
-CREATE SCHEMA IF NOT EXISTS extensions;
-CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
 CREATE TABLE IF NOT EXISTS public.product_extractions (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   url text NOT NULL UNIQUE,
