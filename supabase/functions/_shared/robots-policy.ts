@@ -424,7 +424,7 @@ async function fetchRobotsPolicy(origin: string, userAgent: string): Promise<Rob
       const raw = await readRobotsBody(response);
       clearTimeout(timer);
       if (raw === null) return emptyPolicy(true);
-      if (/<(?:!doctype\\s+html|html[\\s>])/i.test(raw.slice(0, 4096))) return emptyPolicy(true);
+      if (/<(?:!doctype\s+html|html[\s>])/i.test(raw.slice(0, 4096))) return emptyPolicy(true);
       if (/one moment|verify you are human|checking your browser|cloudflare ray id/i.test(raw.slice(0, 4096))) {
         return emptyPolicy(true);
       }
