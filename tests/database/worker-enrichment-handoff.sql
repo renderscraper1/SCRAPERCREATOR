@@ -28,7 +28,7 @@ BEGIN
   INSERT INTO public.product_enrichment_queue(
     id,url,domain,page_excerpt,missing_fields,status,attempts,max_attempts,next_attempt_at
   ) VALUES (
-    v_queue_id,v_url,'owner-enrichment-handoff.test','',
+    v_queue_id,v_url,'owner-enrichment-handoff.test','worker cached source excerpt',
     '["category","subcategory"]'::jsonb,'handoff_pending',1,8,now()
   );
 
@@ -37,6 +37,7 @@ BEGIN
     'source_shard_id',v_shard,
     'source_queue_id',v_queue_id,
     'source_queue_attempt',1,
+    'ai_input_allowed',false,
     'url',v_url,
     'domain','owner-enrichment-handoff.test',
     'idempotency_key','product-enrichment-result:'||v_shard||':'||v_queue_id::text,
@@ -92,7 +93,7 @@ BEGIN
   SELECT * INTO v_queue FROM public.product_enrichment_queue WHERE id=v_queue_id;
   IF v_queue.status IS DISTINCT FROM 'completed'
      OR v_queue.missing_fields IS DISTINCT FROM '["ean"]'::jsonb
-     OR v_queue.page_excerpt IS DISTINCT FROM '' THEN
+     OR v_queue.page_excerpt IS DISTINCT FROM 'worker cached source excerpt' THEN
     RAISE EXCEPTION 'worker-local queue was not reconciled: %',to_jsonb(v_queue);
   END IF;
 
