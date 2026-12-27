@@ -173,3 +173,34 @@ Deno.test("stops category values before the product tags section", () => {
     throw new Error("tag values leaked into category: " + JSON.stringify(fields));
   }
 });
+
+
+Deno.test("allows a product description label after a related-products block", () => {
+  const excerpt =
+    "Reposera para la Playa de 5 Posiciones Cao Pintado 78 " +
+    "Hogar Jardin Reposeras Tasas y métodos de pagos Productos recomendados " +
+    "20 % OFF Termo Stanley Adventure To-Go 473Ml $135.000 " +
+    "28 % OFF Sopladora Dowen Pagio Aspiradora 600W $151.999 " +
+    "Calculá tu envío Ingresá tu código postal " +
+    "Descripción del producto > Marca: Descansar > Modelo: 50028 " +
+    "Características - Caño 7/8 - Pintura poliéster gris plata - 5 posiciones.";
+  const fields = extractVisibleProductFieldsFromExcerpt(
+    excerpt,
+    "Reposera para la Playa de 5 Posiciones Cao Pintado 78",
+    new URL("https://tiendamacro.com.ar/products/reposera-para-la-playa"),
+  );
+  if (fields.brand !== "Descansar") {
+    throw new Error("explicit brand in product description was rejected: " + JSON.stringify(fields));
+  }
+});
+
+Deno.test("continues rejecting related-product labels without a new product-description heading", () => {
+  const excerpt =
+    "Product Alpha 500ml Products related Brand: OtherBrand SKU: 123";
+  const fields = extractVisibleProductFieldsFromExcerpt(
+    excerpt,"Product Alpha 500ml",new URL("https://shop.example/product/alpha"),
+  );
+  if (fields.brand !== "") {
+    throw new Error("related-product brand leaked without product-description boundary");
+  }
+});

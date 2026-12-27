@@ -962,7 +962,18 @@ function visibleExcerptLabelValues(
     const titleIndex = lowerSource.lastIndexOf(lowerName, markerIndex);
     if (titleIndex < 0 || markerIndex - titleIndex > 3_500) continue;
     const productContext = source.slice(titleIndex, markerIndex);
-    if (PRODUCT_EXCERPT_RELATED_BOUNDARY.test(productContext)) continue;
+    const relatedBoundary = PRODUCT_EXCERPT_RELATED_BOUNDARY.exec(productContext);
+    if (relatedBoundary) {
+      const afterRelatedSection = productContext.slice(
+        relatedBoundary.index + relatedBoundary[0].length,
+      );
+      // Some product excerpts place recommendations before the long-form
+      // description. A subsequent explicit product-description heading safely
+      // re-establishes the current product scope; without it, keep failing closed.
+      if (!/(?:descripci[oó]n\s+del\s+producto|product\s+description|product\s+details)/i.test(afterRelatedSection)) {
+        continue;
+      }
+    }
     const candidate = cleanText(match[1]).replace(/[,:;|>»›→]+$/g, "").trim();
     if (!candidate || candidate.length > maxLength) continue;
     values.set(normalizedQualityLabel(candidate), candidate);
