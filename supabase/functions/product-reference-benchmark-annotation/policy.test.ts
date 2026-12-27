@@ -1,5 +1,6 @@
 import {
   canAnnotate,
+  canAnnotateRound,
   canFinalize,
   canViewAdjudicationContext,
   hasSpoofedReviewerIdentity,
@@ -42,4 +43,11 @@ Deno.test("only adjudicators and admins can view peer annotations for adjudicati
     "Adjudicators and admins must be able to inspect conflicting evidence");
   assert(!canViewAdjudicationContext("annotator") && !canViewAdjudicationContext("viewer"),
     "Ordinary annotators must not see peer annotations before submitting their own");
+});
+
+Deno.test("rounds after the initial independent review require an adjudicator", () => {
+  assert(canAnnotateRound("annotator", 1), "Regular reviewers may submit the first independent round");
+  assert(!canAnnotateRound("annotator", 2), "Regular reviewers cannot create adjudication rounds");
+  assert(canAnnotateRound("adjudicator", 2), "Adjudicators may submit the third-person review");
+  assert(!canAnnotateRound("admin", 6), "Rounds outside the database contract must be denied");
 });
