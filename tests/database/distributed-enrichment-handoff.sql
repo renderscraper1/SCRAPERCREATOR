@@ -61,7 +61,10 @@ BEGIN
       'image_url','https://distributed-enrichment-handoff.test/image.webp',
       'price',1234.50,
       'currency','ARS',
-      'evidence',jsonb_build_object('name',jsonb_build_object('method','json_ld','confidence',0.98)),
+      'evidence',jsonb_build_object(
+        'name',jsonb_build_object('method','json_ld','confidence',0.98),
+        '_content_policy',jsonb_build_object('ai_input_allowed',true,'ai_train_allowed',true)
+      ),
       'ai_used',false,
       'ai_input_tokens',0,
       'ai_output_tokens',0,
@@ -104,7 +107,8 @@ BEGIN
   IF v_enrichment.status <> 'pending'
      OR v_enrichment.domain <> v_domain
      OR v_enrichment.page_excerpt <> left(v_payload->'enrichment'->>'page_excerpt',7000)
-     OR v_enrichment.missing_fields <> jsonb_build_array('brand','subcategory') THEN
+     OR v_enrichment.missing_fields <> jsonb_build_array('brand','subcategory')
+     OR v_enrichment.ai_input_allowed IS DISTINCT FROM true THEN
     RAISE EXCEPTION 'coordinator enrichment queue content is incorrect: %',to_jsonb(v_enrichment);
   END IF;
   IF v_result->'outcome'->'enrichment_missing_fields' <> jsonb_build_array('brand','subcategory') THEN
