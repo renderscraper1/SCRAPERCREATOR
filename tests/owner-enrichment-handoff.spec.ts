@@ -80,11 +80,6 @@ test("coordinator handoff authenticates domain ownership and publishes a digest-
   expect(request).toContain("enrichment_ai_input_policy_unavailable");
   expect(centralMigration).toContain("ai_input_allowed boolean NOT NULL DEFAULT true");
   expect(centralMigration).toContain("'ai_input_allowed',v_handoff.ai_input_allowed");
-  expect(request).toContain("robotsPolicyForUrl(pageUrl");
-  expect(request).toContain('signal.trim().toLowerCase() === "ai-input=no"');
-  expect(request).toContain("enrichment_ai_input_policy_unavailable");
-  expect(centralMigration).toContain("ai_input_allowed boolean NOT NULL DEFAULT true");
-  expect(centralMigration).toContain("'ai_input_allowed',v_handoff.ai_input_allowed");
 
   expect(centralMigration).toContain("UNIQUE(source_shard_id,source_queue_id)");
   expect(centralMigration).toContain("request_sha256");
