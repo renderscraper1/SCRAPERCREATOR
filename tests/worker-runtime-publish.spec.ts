@@ -22,7 +22,7 @@ test("autonomous worker runtime publishes its durable result outbox before recor
   expect(publishAt).toBeGreaterThan(processAt);
   expect(successAt).toBeGreaterThan(publishAt);
   expect(runtimeAction).toContain("const published =");
-  expect(runtimeAction).toContain("consumed, processed, published");
+  expect(runtimeAction).toContain("consumed, processed, enrichment_handoff, enrichment_results, published");
 });
 
 
