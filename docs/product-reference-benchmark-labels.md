@@ -51,4 +51,25 @@ Every page also receives product-family and variant review. Different GTINs can 
 
 ## Candidate frame status
 
-The first deterministic candidate frame is recorded in Supabase project memory as `SCRAPERCREATOR-RM1-CANDIDATE-FRAME-V1`: 1,046 canonical pages across 70 domains and eight platform labels, split into 646 train / 200 validation / 200 holdout. Domain and GTIN overlap checks returned zero. This is a candidate sampling frame, not yet a labelled or frozen multi-field benchmark.
+The current deterministic candidate frame is `SCRAPERCREATOR-RM1-CANDIDATE-FRAME-V2`: 1,023 canonical pages across 70 root domains and 75 exact origins, split into 646 train / 185 validation / 192 holdout. The frame contains approximately 874 distinct reference GTINs. Domain and GTIN split-overlap checks returned zero at candidate-frame construction. This remains a candidate sampling frame until page captures, family/variant review, independent field annotations, adjudication and freeze checks are complete.
+
+The first controlled production capture was a single holdout canary. It is a transport/connectivity proof only: it does not constitute a labelled example, does not update the extractor and does not increase project maturity.
+
+
+## Enforced annotation workflow
+
+Annotation and adjudication are handled by three service-role-only RPCs introduced by \`20261227043000_product_reference_annotation_workflow.sql\`:
+
+- \`record_product_reference_field_annotation(...)\` writes one individual observation. It accepts field values and their source/evidence, never an extractor result or strategy output. The page must already be captured, robots-allowed, confirmed as a product detail page, and have a completed family/variant review. Product-page evidence must point to the captured final/reference URL and match its SHA-256.
+- \`finalize_product_reference_field_label(...)\` creates the single canonical page/field label from the annotations for one round. Holdout fields require two distinct annotators. If their values disagree, a separate human adjudicator must create a later-round annotation before a final label can be selected.
+- \`freeze_product_reference_benchmark_manifest(...)\` freezes only a complete manifest: expected page/domain counts match; all pages are captured and reviewed; all nine fields have labels; holdout fields have two distinct reviewers; restricted and holdout labels are evaluation-only; and there is no cross-split GTIN, family or family/variant leakage.
+
+### Blind review and content restrictions
+
+Initial reviewers must not be shown extractor outputs, strategy candidates or confidence scores. This prevents the system's own prediction from becoming its reference answer.
+
+\`AI-input=no\` forbids sending the retailer's page content to a model annotator. Human review can still be used where otherwise permitted, but the resulting annotation and label are marked \`evaluation_only\`. \`AI-train=no\` also marks the record evaluation-only. Every holdout annotation and final label is always evaluation-only, independently of the site's other content signals. These restrictions are enforced when annotations are recorded and are checked again before a manifest can be frozen.
+
+The nine fields remain independently labelled. In particular, \`ean_visible_on_page\` is a page-level boolean based on the captured retailer page, while \`product_gtin_identity\` is an independently sourced identity string. A known GTIN does not prove that the retailer page visibly publishes it.
+
+Each annotation stores its scope, source URL, evidence excerpt, locator and evidence page hash where applicable. The availability states remain explicit: \`present\`, \`absent_not_published\`, \`not_applicable\` and \`indeterminate\`. Parser failure alone must never be labelled as \`absent_not_published\`.
