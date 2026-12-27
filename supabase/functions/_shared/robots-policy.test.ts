@@ -111,3 +111,45 @@ Allow: /
   assert(parsed.contentSignals.includes("ai-train=no"), "Global ai-train=no was ignored");
   assert(parsed.contentSignals.includes("ai-input=no"), "Global ai-input=no was ignored");
 });
+
+Deno.test("path-scoped Content-Signal overrides the global signal only on matching pages", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(
+    `User-agent: *
+Content-Signal: ai-input=no, ai-train=no
+Content-Signal: /about/ ai-input=yes, use=reference
+Allow: /
+`,
+    { status: 200, headers: { "content-type": "text/plain; charset=utf-8" } },
+  );
+  try {
+    const about = await robotsPolicyForUrl(
+      new URL("https://path-signal-test.example/about/product"),
+      "UniversalProductExtractor",
+    );
+    const blog = await robotsPolicyForUrl(
+      new URL("https://path-signal-test.example/blog/product"),
+      "UniversalProductExtractor",
+    );
+    assert(about.contentSignals.includes("ai-input=yes"), "Path-scoped AI input permission did not override the global signal");
+    assert(about.contentSignals.includes("ai-train=no"), "Global AI training restriction was lost");
+    assert(about.contentSignals.includes("use=reference"), "Path-scoped content-use metadata was not retained");
+    assert(blog.contentSignals.includes("ai-input=no"), "Global AI input restriction was not retained outside the path");
+    assert(!blog.contentSignals.includes("ai-input=yes"), "Path-scoped permission leaked to unrelated pages");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+Deno.test("blank lines do not split a robots group before a new user-agent", () => {
+  const parsed = parseRobotsPolicyText(`
+User-agent: *
+Disallow: /private
+
+Crawl-delay: 7
+Request-rate: 1/30
+`, "UniversalProductExtractor");
+  assert(parsed.crawlDelaySeconds === 7, "Crawl-delay after a blank line was dropped from the current group");
+  assert(parsed.requestRate?.requests === 1 && parsed.requestRate.seconds === 30,
+    "Request-rate after a blank line was dropped from the current group");
+});
