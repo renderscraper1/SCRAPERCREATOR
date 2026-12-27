@@ -207,6 +207,13 @@ Deno.test("cross-domain redirect is blocked before the foreign target is fetched
   const fetched: string[] = [];
   const error = await expectCaptureError(
     fetchReferencePage(makeJob(), Date.now(), dependencies({
+      robotsPolicy: async () => ({
+        allowed: true,
+        crawlDelaySeconds: null,
+        requestRate: null,
+        visitTimes: [],
+        contentSignals: ["ai-train=no"],
+      }),
       fetchPage: async (input) => {
         fetched.push(String(input));
         return new Response(null, {
@@ -219,6 +226,10 @@ Deno.test("cross-domain redirect is blocked before the foreign target is fetched
     "cross_domain_redirect",
   );
   assert(error.robotsStatus === "allowed", "The original origin passed its own robots check");
+  assert(
+    error.policyObservations[0]?.content_signals?.includes("ai-train=no"),
+    "A blocked redirect must preserve the content-restriction signal observed before it",
+  );
   assert(fetched.length === 1 && fetched[0].includes("shop.example.com"),
     "No request may be sent to the foreign redirect target");
 });
@@ -226,12 +237,23 @@ Deno.test("cross-domain redirect is blocked before the foreign target is fetched
 Deno.test("404 is indeterminate and 429 is retryable with its server delay", async () => {
   const notFound = await expectCaptureError(
     fetchReferencePage(makeJob(), Date.now(), dependencies({
+      robotsPolicy: async () => ({
+        allowed: true,
+        crawlDelaySeconds: null,
+        requestRate: null,
+        visitTimes: [],
+        contentSignals: ["ai-train=no"],
+      }),
       fetchPage: async () => new Response("not found", { status: 404 }),
     })),
     "indeterminate",
     "http_404",
   );
   assert(notFound.httpStatus === 404, "404 evidence must retain the status code");
+  assert(
+    notFound.policyObservations[0]?.content_signals?.includes("ai-train=no"),
+    "A 404 result must preserve robots content signals for evaluation-only handling",
+  );
 
   const throttled = await expectCaptureError(
     fetchReferencePage(makeJob(), Date.now(), dependencies({
