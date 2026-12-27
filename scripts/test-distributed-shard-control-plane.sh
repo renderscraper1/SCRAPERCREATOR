@@ -11,6 +11,24 @@ if [[ -z "$MIGRATION_FILE" ]]; then
   exit 1
 fi
 
+INDEX_MIGRATION_FILE="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_scraper_cluster_inbox_source_shard_index.sql' -print -quit)"
+
+if [[ -z "$INDEX_MIGRATION_FILE" ]]; then
+  echo "FAIL: distributed shard inbox foreign-key index migration was not found" >&2
+  exit 1
+fi
+
+TEST_DATABASE_NAME="distributed_shard_control_plane_test"
+ADMIN_DATABASE_URL="${DATABASE_URL%/*}/postgres"
+TEST_DATABASE_URL="${DATABASE_URL%/*}/$TEST_DATABASE_NAME"
+
+psql "$ADMIN_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS $TEST_DATABASE_NAME WITH (FORCE)"
+psql "$ADMIN_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c "CREATE DATABASE $TEST_DATABASE_NAME"
+cleanup() {
+  psql "$ADMIN_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS $TEST_DATABASE_NAME WITH (FORCE)" >/dev/null
+}
+trap cleanup EXIT
+
 # Install pgcrypto before any migration calls extensions.digest.
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
 CREATE SCHEMA IF NOT EXISTS extensions;
@@ -48,24 +66,6 @@ BEGIN
 END;
 $roles$;
 SQL
-
-INDEX_MIGRATION_FILE="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_scraper_cluster_inbox_source_shard_index.sql' -print -quit)"
-
-if [[ -z "$INDEX_MIGRATION_FILE" ]]; then
-  echo "FAIL: distributed shard inbox foreign-key index migration was not found" >&2
-  exit 1
-fi
-
-TEST_DATABASE_NAME="distributed_shard_control_plane_test"
-ADMIN_DATABASE_URL="${DATABASE_URL%/*}/postgres"
-TEST_DATABASE_URL="${DATABASE_URL%/*}/$TEST_DATABASE_NAME"
-
-psql "$ADMIN_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS $TEST_DATABASE_NAME WITH (FORCE)"
-psql "$ADMIN_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c "CREATE DATABASE $TEST_DATABASE_NAME"
-cleanup() {
-  psql "$ADMIN_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS $TEST_DATABASE_NAME WITH (FORCE)" >/dev/null
-}
-trap cleanup EXIT
 
 # Create minimal product tables before compiling the inbox materializer,
 # whose PL/pgSQL function references these relations during creation.
