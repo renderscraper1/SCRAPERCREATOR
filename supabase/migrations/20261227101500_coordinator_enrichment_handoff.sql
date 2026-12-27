@@ -3,6 +3,9 @@
 SET lock_timeout = '1500ms';
 SET statement_timeout = '30s';
 
+ALTER TABLE public.product_enrichment_queue
+  ADD COLUMN IF NOT EXISTS ai_input_allowed boolean NOT NULL DEFAULT true;
+
 CREATE TABLE IF NOT EXISTS public.scraper_cluster_enrichment_handoffs (
   handoff_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   source_shard_id text NOT NULL REFERENCES public.scraper_cluster_shards(shard_id) ON DELETE RESTRICT,
@@ -13,6 +16,7 @@ CREATE TABLE IF NOT EXISTS public.scraper_cluster_enrichment_handoffs (
   request_idempotency_key text NOT NULL,
   request_sha256 text NOT NULL CHECK (request_sha256 ~ '^[0-9a-f]{64}$'),
   requested_fields jsonb NOT NULL CHECK (jsonb_typeof(requested_fields)='array'),
+  ai_input_allowed boolean NOT NULL DEFAULT false,
   status text NOT NULL DEFAULT 'awaiting_enrichment'
     CHECK (status IN ('awaiting_enrichment','result_queued','acknowledged','stale','failed')),
   result_event_id uuid,
@@ -106,6 +110,7 @@ BEGIN
       'idempotency_key',v_key,
       'result_status',CASE WHEN coalesce(v_queue.status,'completed')='failed' THEN 'failed' ELSE 'completed' END,
       'requested_fields',v_handoff.requested_fields,
+      'ai_input_allowed',v_handoff.ai_input_allowed,
       'fields',v_fields,
       'field_evidence',v_field_evidence,
       'remaining_fields',v_remaining,
@@ -169,6 +174,7 @@ DECLARE
   v_domain text;
   v_key text;
   v_excerpt text;
+  v_ai_input_allowed boolean;
   v_requested jsonb;
   v_missing jsonb;
   v_digest text;
@@ -182,7 +188,8 @@ DECLARE
 BEGIN
   IF p_source_shard_id IS NULL OR length(p_source_shard_id)<2
      OR p_payload IS NULL OR jsonb_typeof(p_payload) IS DISTINCT FROM 'object'
-     OR p_payload->>'schema_version' IS DISTINCT FROM '1' THEN
+     OR p_payload->>'schema_version' IS DISTINCT FROM '1'
+     OR jsonb_typeof(p_payload->'ai_input_allowed') IS DISTINCT FROM 'boolean' THEN
     RAISE EXCEPTION 'invalid_enrichment_handoff_request';
   END IF;
 
@@ -191,6 +198,7 @@ BEGIN
   v_url := nullif(btrim(p_payload->>'url'),'');
   v_domain := lower(regexp_replace(btrim(coalesce(p_payload->>'domain','')),'^www[.]','','i'));
   v_excerpt := left(coalesce(p_payload->>'page_excerpt',''),7000);
+  v_ai_input_allowed := (p_payload->>'ai_input_allowed')::boolean;
   v_key := 'product-enrichment-request:'||p_source_shard_id||':'||coalesce(v_queue_id::text,'');
   IF v_queue_id IS NULL OR v_attempt IS NULL OR v_attempt<1
      OR v_url IS NULL OR length(v_url)>2048 OR v_domain=''
@@ -251,15 +259,16 @@ BEGIN
     'source_queue_id',v_queue_id,
     'url',v_url,'domain',v_domain,
     'requested_fields',v_requested,
-    'page_excerpt',v_excerpt
+    'page_excerpt',v_excerpt,
+    'ai_input_allowed',v_ai_input_allowed
   )::text,'UTF8'),'hex');
 
   INSERT INTO public.scraper_cluster_enrichment_handoffs(
     source_shard_id,source_queue_id,source_queue_attempt,url,domain,
-    request_idempotency_key,request_sha256,requested_fields,status
+    request_idempotency_key,request_sha256,requested_fields,ai_input_allowed,status
   ) VALUES (
     p_source_shard_id,v_queue_id,v_attempt,v_url,v_domain,
-    v_key,v_digest,v_requested,'awaiting_enrichment'
+    v_key,v_digest,v_requested,v_ai_input_allowed,'awaiting_enrichment'
   )
   ON CONFLICT (source_shard_id,source_queue_id) DO NOTHING;
   GET DIAGNOSTICS v_inserted=ROW_COUNT;
@@ -276,18 +285,37 @@ BEGIN
   IF v_handoff.status='awaiting_enrichment' THEN
     IF jsonb_array_length(v_missing)>0 THEN
       INSERT INTO public.product_enrichment_queue(
-        url,domain,page_excerpt,missing_fields,status,attempts,max_attempts,
+        url,domain,page_excerpt,missing_fields,ai_input_allowed,status,attempts,max_attempts,
         next_attempt_at,locked_at,last_error,created_at,updated_at
       ) VALUES (
-        v_url,v_domain,v_excerpt,v_missing,'pending',0,8,now(),NULL,NULL,now(),now()
+        v_url,v_domain,v_excerpt,v_missing,v_ai_input_allowed,'pending',0,8,now(),NULL,NULL,now(),now()
       )
-      ON CONFLICT (url) DO NOTHING;
+      ON CONFLICT (url) DO UPDATE SET
+        domain=EXCLUDED.domain,
+        page_excerpt=EXCLUDED.page_excerpt,
+        missing_fields=EXCLUDED.missing_fields,
+        ai_input_allowed=EXCLUDED.ai_input_allowed,
+        status=CASE WHEN public.product_enrichment_queue.status IN ('completed','failed') THEN 'pending'
+                    ELSE public.product_enrichment_queue.status END,
+        attempts=CASE WHEN public.product_enrichment_queue.status IN ('completed','failed') THEN 0
+                      ELSE public.product_enrichment_queue.attempts END,
+        next_attempt_at=CASE WHEN public.product_enrichment_queue.status IN ('completed','failed') THEN now()
+                             ELSE public.product_enrichment_queue.next_attempt_at END,
+        locked_at=CASE WHEN public.product_enrichment_queue.status IN ('completed','failed') THEN NULL
+                       ELSE public.product_enrichment_queue.locked_at END,
+        last_error=CASE WHEN public.product_enrichment_queue.status IN ('completed','failed') THEN NULL
+                        ELSE public.product_enrichment_queue.last_error END,
+        updated_at=now()
+      WHERE public.product_enrichment_queue.status <> 'processing';
 
       SELECT * INTO v_queue
       FROM public.product_enrichment_queue
       WHERE url=v_url
-      FOR SHARE;
+      FOR UPDATE;
       IF NOT FOUND THEN RAISE EXCEPTION 'enrichment_handoff_central_queue_missing'; END IF;
+      IF v_queue.status='processing' AND NOT v_ai_input_allowed THEN
+        RAISE EXCEPTION 'enrichment_queue_already_processing_under_unknown_ai_policy';
+      END IF;
       v_status:=v_queue.status;
       IF v_status IN ('completed','failed') THEN
         v_result_count:=public.publish_scraper_cluster_enrichment_handoff_results(v_url);
