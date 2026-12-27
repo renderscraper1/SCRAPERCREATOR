@@ -11,10 +11,10 @@ import {
 } from "./capture-policy.ts";
 
 type Dict = Record<string, any>;
-type CaptureStatus = "captured" | "blocked" | "failed" | "indeterminate";
-type RobotsStatus = "allowed" | "disallowed" | "unknown";
+export type CaptureStatus = "captured" | "blocked" | "failed" | "indeterminate";
+export type RobotsStatus = "allowed" | "disallowed" | "unknown";
 
-type CaptureJob = {
+export type CaptureJob = {
   page_id: string;
   manifest_id: string;
   reference_url: string;
@@ -30,7 +30,7 @@ type CaptureJob = {
   page_capture_metadata: Dict;
 };
 
-type CaptureOutcome = {
+export type CaptureOutcome = {
   status: CaptureStatus;
   robotsStatus: RobotsStatus;
   finalUrl: string | null;
@@ -57,7 +57,7 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
 };
 
-class CaptureError extends Error {
+export class CaptureError extends Error {
   readonly captureStatus: Exclude<CaptureStatus, "captured">;
   readonly robotsStatus: RobotsStatus;
   readonly retryAfterSeconds: number;
@@ -222,9 +222,28 @@ function makeResultMetadata(
   };
 }
 
-async function fetchReferencePage(
+export type CaptureFetchDependencies = {
+  robotsPolicy: typeof robotsPolicyForUrl;
+  visitTimeRetryAfterSeconds: typeof visitTimeRetryAfterSeconds;
+  reserveOriginRequest: (args: Dict) => Promise<Dict>;
+  fetchPage: typeof fetch;
+  maxPageBytes: number;
+  fetchTimeoutMs: number;
+};
+
+const defaultCaptureFetchDependencies: CaptureFetchDependencies = {
+  robotsPolicy: robotsPolicyForUrl,
+  visitTimeRetryAfterSeconds,
+  reserveOriginRequest: (args) => rpc("reserve_scraper_cluster_origin_request", args),
+  fetchPage: (input, init) => fetch(input, init),
+  maxPageBytes: MAX_PAGE_BYTES,
+  fetchTimeoutMs: FETCH_TIMEOUT_MS,
+};
+
+export async function fetchReferencePage(
   job: CaptureJob,
   startedAt: number,
+  dependencies: CaptureFetchDependencies = defaultCaptureFetchDependencies,
 ): Promise<CaptureOutcome> {
   let initialUrl: URL;
   try {
@@ -264,7 +283,7 @@ async function fetchReferencePage(
 
     let policy: RobotsPolicyDecision;
     try {
-      policy = await robotsPolicyForUrl(current, ROBOTS_USER_AGENT);
+      policy = await dependencies.robotsPolicy(current, ROBOTS_USER_AGENT);
     } catch {
       throw new CaptureError("robots_unavailable", "failed", "unknown", 1_800, null, current.toString());
     }
@@ -282,7 +301,7 @@ async function fetchReferencePage(
 
     let visitRetrySeconds: number;
     try {
-      visitRetrySeconds = visitTimeRetryAfterSeconds(policy.visitTimes, new Date());
+      visitRetrySeconds = dependencies.visitTimeRetryAfterSeconds(policy.visitTimes, new Date());
     } catch {
       throw new CaptureError("robots_visit_time_invalid", "blocked", "allowed", 0, null, null, policyObservations);
     }
@@ -315,7 +334,7 @@ async function fetchReferencePage(
 
     let budget: Dict;
     try {
-      budget = await rpc("reserve_scraper_cluster_origin_request", {
+      budget = await dependencies.reserveOriginRequest({
         p_domain: rootDomain,
         p_min_interval_ms: minimumIntervalMs,
         p_policy_metadata: {
@@ -325,7 +344,7 @@ async function fetchReferencePage(
           request_rate: policy.requestRate,
           visit_times: policy.visitTimes,
         },
-        p_shard_id: env("SCRAPER_CLUSTER_SHARD_ID") || null,
+        p_shard_id: null,
       });
     } catch {
       throw new CaptureError(
@@ -352,10 +371,10 @@ async function fetchReferencePage(
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), dependencies.fetchTimeoutMs);
     let response: Response;
     try {
-      response = await fetch(current.toString(), {
+      response = await dependencies.fetchPage(current.toString(), {
         method: "GET",
         redirect: "manual",
         signal: controller.signal,
@@ -437,7 +456,7 @@ async function fetchReferencePage(
 
     let bytes: Uint8Array;
     try {
-      bytes = await readLimitedResponseBody(response.body, MAX_PAGE_BYTES, controller.signal);
+      bytes = await readLimitedResponseBody(response.body, dependencies.maxPageBytes, controller.signal);
     } catch (error) {
       const code = sanitizeErrorCode(error instanceof Error ? error.message : "fetch_body_failed");
       clearTimeout(timer);
@@ -582,6 +601,7 @@ async function collectBatch(batchSize: number): Promise<Dict> {
   };
 }
 
+if (import.meta.main) {
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS_HEADERS });
   if (req.method === "GET") {
@@ -626,3 +646,4 @@ Deno.serve(async (req: Request) => {
     return json({ error: code }, 502);
   }
 });
+}
