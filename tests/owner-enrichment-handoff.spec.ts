@@ -48,7 +48,7 @@ test("worker applies enrichment results to only empty source fields before ackno
     "utf8",
   );
   expect(workerMigration).toContain("WHERE source_queue_id=v_source_queue_id AND idempotency_key=v_key");
-  expect(workerMigration).toContain("IF nullif(btrim(v_brand),'') IS NULL");
+  expect(workerMigration).toContain("AND nullif(btrim(v_brand),'') IS NULL");
   expect(workerMigration).toContain("evidence=coalesce(evidence,'{}'::jsonb)||v_evidence_patch");
   expect(workerMigration).toContain("central_enrichment_result_replay_conflict");
 });
