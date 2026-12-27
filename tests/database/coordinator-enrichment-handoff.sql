@@ -45,6 +45,7 @@ BEGIN
     'source_queue_attempt',1,
     'url',v_url,
     'domain',v_domain,
+    'ai_input_allowed',true,
     'missing_fields',jsonb_build_array('brand','category','unsupported_field'),
     'page_excerpt','One Product Description Brand Apple Category Electronics',
     'idempotency_key','product-enrichment-request:'||v_shard||':'||v_queue_id::text
@@ -58,7 +59,7 @@ BEGIN
   END IF;
   IF NOT EXISTS (
     SELECT 1 FROM public.product_enrichment_queue
-    WHERE url=v_url AND status='pending'
+    WHERE url=v_url AND status='pending' AND ai_input_allowed=true
       AND missing_fields=jsonb_build_array('brand','category')
   ) THEN
     RAISE EXCEPTION 'central Gemini queue row was not created from bounded worker evidence';
