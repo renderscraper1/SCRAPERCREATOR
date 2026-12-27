@@ -7,6 +7,7 @@ on:
       - "supabase/functions/ean-reference-shadow-collector/**"
       - "supabase/functions/site-catalog-discovery/**"
       - "supabase/functions/scraper-cluster-coordinator/**"
+      - "supabase/functions/product-reference-benchmark-capture/**"
       - "supabase/functions/_shared/**"
       - "supabase/migrations/**"
       - "supabase/migration-templates/**"
@@ -24,6 +25,7 @@ on:
       - "supabase/functions/ean-reference-shadow-collector/**"
       - "supabase/functions/site-catalog-discovery/**"
       - "supabase/functions/scraper-cluster-coordinator/**"
+      - "supabase/functions/product-reference-benchmark-capture/**"
       - "supabase/functions/_shared/**"
       - "scripts/**"
       - "tests/**"
@@ -71,6 +73,9 @@ jobs:
           deno check supabase/functions/_shared/strategy-learning.ts
           deno check supabase/functions/_shared/cluster-routing.ts
           deno check supabase/functions/scraper-cluster-coordinator/index.ts
+          deno check supabase/functions/product-reference-benchmark-capture/index.ts
+          deno test supabase/functions/product-reference-benchmark-capture/capture-policy.test.ts
+          deno test supabase/functions/product-reference-benchmark-capture/capture-transport.test.ts
           deno check supabase/functions/shard-data-import/index.ts
           deno check supabase/functions/shard-data-migration-controller/index.ts
           deno test supabase/functions/shard-data-migration-controller/deterministic-uuid.test.ts
