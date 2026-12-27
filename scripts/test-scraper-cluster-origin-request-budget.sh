@@ -61,12 +61,16 @@ psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -c \
 TMP_DIR="$(mktemp -d)"
 cleanup() { rm -rf "$TMP_DIR"; }
 trap cleanup EXIT
+pids=()
 for worker in 1 2 3 4; do
   psql "$DATABASE_URL" -X -A -t -v ON_ERROR_STOP=1 -c \
     "SELECT public.reserve_scraper_cluster_origin_request('origin-budget-concurrency.example',5000,'{}'::jsonb)" \
     > "$TMP_DIR/$worker.json" &
+  pids+=("$!")
 done
-wait
+for pid in "${pids[@]}"; do
+  wait "$pid"
+done
 granted_count="$(grep -h -o '"granted": true' "$TMP_DIR"/*.json | wc -l | tr -d ' ')"
 if [[ "$granted_count" != "1" ]]; then
   echo "FAIL: expected exactly one concurrent grant, received $granted_count" >&2
