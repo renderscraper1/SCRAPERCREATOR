@@ -492,10 +492,31 @@ export async function fetchReferencePage(
     }
 
     if (!bytes.byteLength) {
-      throw new CaptureError("empty_response", "indeterminate", "allowed", 0, response.status);
+      throw new CaptureError(
+        "empty_response",
+        "indeterminate",
+        "allowed",
+        0,
+        response.status,
+        null,
+        policyObservations,
+      );
     }
 
-    const pageSha256 = await sha256Hex(bytes);
+    let pageSha256: string;
+    try {
+      pageSha256 = await sha256Hex(bytes);
+    } catch {
+      throw new CaptureError(
+        "sha256_failed",
+        "failed",
+        "allowed",
+        DEFAULT_RETRY_SECONDS,
+        response.status,
+        current.toString(),
+        policyObservations,
+      );
+    }
     const base = {
       status: "captured" as const,
       robotsStatus: "allowed" as const,
