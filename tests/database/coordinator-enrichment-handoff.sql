@@ -127,7 +127,8 @@ BEGIN
   BEGIN
     PERFORM public.accept_scraper_cluster_enrichment_handoff(
       'different-worker',
-      jsonb_set(v_payload,'{source_queue_id}',to_jsonb(gen_random_uuid()::text))
+      jsonb_set(jsonb_set(v_payload,'{source_queue_id}',to_jsonb(gen_random_uuid()::text)),
+        '{idempotency_key}',to_jsonb('product-enrichment-request:different-worker:'||gen_random_uuid()::text))
     );
     RAISE EXCEPTION 'wrong owner handoff unexpectedly accepted';
   EXCEPTION WHEN OTHERS THEN
