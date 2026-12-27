@@ -181,7 +181,7 @@ DECLARE
   v_result_count integer := 0;
 BEGIN
   IF p_source_shard_id IS NULL OR length(p_source_shard_id)<2
-     OR p_payload IS NULL OR jsonb_typeof(p_payload)<>'object'
+     OR p_payload IS NULL OR jsonb_typeof(p_payload) IS DISTINCT FROM 'object'
      OR p_payload->>'schema_version' IS DISTINCT FROM '1' THEN
     RAISE EXCEPTION 'invalid_enrichment_handoff_request';
   END IF;
@@ -195,7 +195,7 @@ BEGIN
   IF v_queue_id IS NULL OR v_attempt IS NULL OR v_attempt<1
      OR v_url IS NULL OR length(v_url)>2048 OR v_domain=''
      OR public.product_extraction_queue_domain(v_url) IS DISTINCT FROM v_domain
-     OR jsonb_typeof(p_payload->'missing_fields')<>'array'
+     OR jsonb_typeof(p_payload->'missing_fields') IS DISTINCT FROM 'array'
      OR v_excerpt='' THEN
     RAISE EXCEPTION 'invalid_enrichment_handoff_identity_or_evidence';
   END IF;
