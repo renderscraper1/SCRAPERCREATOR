@@ -45,7 +45,7 @@ For each label, preserve source scope, source URL when applicable, evidence exce
 
 ## Annotation quality
 
-Annotators must be blind to extractor outputs and strategy candidates during initial labelling. Every holdout page is independently annotated twice; a deterministic sample of train/validation pages receives a second annotation. Conflicts are adjudicated before labels are frozen.
+Annotators must be blind to extractor outputs and strategy candidates during initial labelling. Every holdout page-field is independently annotated by two distinct human reviewers; model outputs do not count as a second reviewer. A deterministic sample of train/validation pages receives a second annotation. Conflicts are adjudicated by a separate human reviewer before labels are frozen.
 
 Every page also receives product-family and variant review. Different GTINs can identify sibling variants, so GTIN-disjoint partitions alone do not prove family/variant disjointness. Ambiguous variant scope stays indeterminate and is excluded from scoring until resolved.
 
@@ -61,7 +61,7 @@ The first controlled production capture was a single holdout canary. It is a tra
 Annotation and adjudication are handled by three service-role-only RPCs introduced by \`20261227043000_product_reference_annotation_workflow.sql\`:
 
 - \`record_product_reference_field_annotation(...)\` writes one individual observation. It accepts field values and their source/evidence, never an extractor result or strategy output. The page must already be captured, robots-allowed, confirmed as a product detail page, and have a completed family/variant review. Product-page evidence must point to the captured final/reference URL and match its SHA-256.
-- \`finalize_product_reference_field_label(...)\` creates the single canonical page/field label from the annotations for one round. Holdout fields require two distinct annotators. If their values disagree, a separate human adjudicator must create a later-round annotation before a final label can be selected.
+- \`finalize_product_reference_field_label(...)\` creates the single canonical page/field label from the annotations for one round. Holdout fields require two distinct human annotators; model annotations do not count. If their values disagree, a separate human adjudicator must create a later-round annotation before a final label can be selected.
 - \`freeze_product_reference_benchmark_manifest(...)\` freezes only a complete manifest: expected page/domain counts match; all pages are captured and reviewed; all nine fields have labels; holdout fields have two distinct reviewers; restricted and holdout labels are evaluation-only; and there is no cross-split GTIN, family or family/variant leakage.
 
 ### Blind review and content restrictions
