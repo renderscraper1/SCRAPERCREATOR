@@ -1,6 +1,7 @@
 import {
   canAnnotate,
   canFinalize,
+  canViewAdjudicationContext,
   hasSpoofedReviewerIdentity,
 } from "./policy.ts";
 
@@ -198,6 +199,23 @@ async function handler(request: Request): Promise<Response> {
       });
     if (!rpc.ok) return json({ error: "annotation_rejected" }, 422);
     return json({ ok: true, annotation_id: await parseJson(rpc) });
+  }
+
+  if (body.action === "get_adjudication_context") {
+    if (!canViewAdjudicationContext(reviewer.reviewer_role)) {
+      return json({ error: "adjudication_context_permission_denied" }, 403);
+    }
+    if (!validCommonFields(body)) return json({ error: "invalid_adjudication_context_request" }, 400);
+    const rpc = await serviceRpc(baseUrl, service,
+      "list_product_reference_field_annotations_for_adjudication", {
+        p_page_id: body.page_id,
+        p_field_name: body.field_name,
+        p_annotation_round: Number(body.annotation_round ?? 1),
+      });
+    if (!rpc.ok) return json({ error: "adjudication_context_unavailable" }, 422);
+    const annotations = await parseJson(rpc);
+    if (!Array.isArray(annotations)) return json({ error: "adjudication_context_unavailable" }, 502);
+    return json({ ok: true, annotations });
   }
 
   if (body.action === "finalize") {
