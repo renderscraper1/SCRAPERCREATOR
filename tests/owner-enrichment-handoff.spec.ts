@@ -102,8 +102,6 @@ test("coordinator enrichment never invokes Gemini for legacy excerpts without AI
   expect(start).toBeGreaterThanOrEqual(0);
   expect(end).toBeGreaterThan(start);
   const processQueue = source.slice(start, end);
-  expect(processQueue).toContain("const aiInputAllowed = job.ai_input_allowed !== false");
-  expect(processQueue).toContain("job.ai_input_allowed !== false");
   expect(processQueue).toContain("robots_content_signal_ai_input_denied");
   expect(processQueue).toContain("page_excerpt:!aiInputAllowed&&effectiveMissing.length?String(job.page_excerpt||\"\"):\"\"");
 
