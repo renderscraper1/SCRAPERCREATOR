@@ -63,6 +63,7 @@ class CaptureError extends Error {
   readonly retryAfterSeconds: number;
   readonly httpStatus: number | null;
   readonly resumeUrl: string | null;
+  readonly policyObservations: Dict[];
 
   constructor(
     code: string,
@@ -71,6 +72,7 @@ class CaptureError extends Error {
     retryAfterSeconds = 0,
     httpStatus: number | null = null,
     resumeUrl: string | null = null,
+    policyObservations: Dict[] = [],
   ) {
     super(code);
     this.name = "CaptureError";
@@ -79,6 +81,7 @@ class CaptureError extends Error {
     this.retryAfterSeconds = retryAfterSeconds;
     this.httpStatus = httpStatus;
     this.resumeUrl = resumeUrl;
+    this.policyObservations = policyObservations;
   }
 }
 
@@ -274,14 +277,14 @@ async function fetchReferencePage(
       content_signals: policy.contentSignals.slice(0, 8).map((value) => value.slice(0, 64)),
     });
     if (!policy.allowed) {
-      throw new CaptureError("robots_disallowed", "blocked", "disallowed");
+      throw new CaptureError("robots_disallowed", "blocked", "disallowed", 0, null, null, policyObservations);
     }
 
     let visitRetrySeconds: number;
     try {
       visitRetrySeconds = visitTimeRetryAfterSeconds(policy.visitTimes, new Date());
     } catch {
-      throw new CaptureError("robots_visit_time_invalid", "blocked", "allowed");
+      throw new CaptureError("robots_visit_time_invalid", "blocked", "allowed", 0, null, null, policyObservations);
     }
     if (visitRetrySeconds > 0) {
       throw new CaptureError(
@@ -291,6 +294,7 @@ async function fetchReferencePage(
         visitRetrySeconds,
         null,
         current.toString(),
+        policyObservations,
       );
     }
 
@@ -302,6 +306,10 @@ async function fetchReferencePage(
         sanitizeErrorCode(error instanceof Error ? error.message : "robots_pacing_invalid"),
         "blocked",
         "allowed",
+        0,
+        null,
+        null,
+        policyObservations,
       );
     }
 
@@ -327,6 +335,7 @@ async function fetchReferencePage(
         DEFAULT_RETRY_SECONDS,
         null,
         current.toString(),
+        policyObservations,
       );
     }
 
@@ -339,7 +348,7 @@ async function fetchReferencePage(
         86_400,
         Math.ceil(Number(budget?.retry_after_ms || 1_000) / 1_000),
       ));
-      throw new CaptureError("origin_rate_limited", "failed", "allowed", retry, null, current.toString());
+      throw new CaptureError("origin_rate_limited", "failed", "allowed", retry, null, current.toString(), policyObservations);
     }
 
     const controller = new AbortController();
@@ -367,6 +376,7 @@ async function fetchReferencePage(
         DEFAULT_RETRY_SECONDS,
         null,
         current.toString(),
+        policyObservations,
       );
     }
 
@@ -406,7 +416,7 @@ async function fetchReferencePage(
       clearTimeout(timer);
       try { await response.body?.cancel(); } catch { /* error body is not used */ }
       if ([408, 425, 429].includes(httpStatus) || httpStatus >= 500) {
-        throw new CaptureError("http_" + httpStatus, "failed", "allowed", retry, httpStatus, current.toString());
+        throw new CaptureError("http_" + httpStatus, "failed", "allowed", retry, httpStatus, current.toString(), policyObservations);
       }
       if ([404, 410].includes(httpStatus)) {
         throw new CaptureError("http_" + httpStatus, "indeterminate", "allowed", 0, httpStatus);
@@ -434,7 +444,7 @@ async function fetchReferencePage(
       if (code === "page_too_large") {
         throw new CaptureError(code, "blocked", "allowed", 0, response.status);
       }
-      throw new CaptureError(code, "failed", "allowed", DEFAULT_RETRY_SECONDS, response.status, current.toString());
+      throw new CaptureError(code, "failed", "allowed", DEFAULT_RETRY_SECONDS, response.status, current.toString(), policyObservations);
     } finally {
       clearTimeout(timer);
     }
@@ -516,7 +526,7 @@ async function collectOne(job: CaptureJob): Promise<Dict> {
           ? job.page_capture_metadata.benchmark_capture.resume_url
           : null),
     };
-    const metadata = makeResultMetadata(job, outcomeWithoutMetadata, [], startedAt);
+    const metadata = makeResultMetadata(job, outcomeWithoutMetadata, captureError.policyObservations, startedAt);
     const outcome: CaptureOutcome = { ...outcomeWithoutMetadata, metadata };
     const persisted = await persistOutcome(job, outcome);
     return {
