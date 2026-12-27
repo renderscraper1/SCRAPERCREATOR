@@ -46,14 +46,19 @@ BEGIN
   END IF;
 
   IF NOT has_table_privilege('service_role','private.product_reference_benchmark_reviewers','SELECT')
-     OR NOT has_table_privilege('service_role','private.product_reference_benchmark_reviewers','INSERT')
-     OR NOT has_table_privilege('service_role','private.product_reference_benchmark_reviewers','UPDATE') THEN
-    RAISE EXCEPTION 'benchmark_reviewer_service_role_access_missing';
+     OR NOT has_column_privilege('service_role','private.product_reference_benchmark_reviewers','auth_user_id','INSERT')
+     OR has_column_privilege('service_role','private.product_reference_benchmark_reviewers','auth_user_id','UPDATE')
+     OR NOT has_column_privilege('service_role','private.product_reference_benchmark_reviewers','reviewer_role','UPDATE')
+     OR NOT has_column_privilege('service_role','private.product_reference_benchmark_reviewers','is_active','UPDATE') THEN
+    RAISE EXCEPTION 'benchmark_reviewer_service_role_access_missing_or_identity_mutable';
   END IF;
 
   IF has_function_privilege('anon','public.get_current_product_reference_benchmark_reviewer()','EXECUTE')
      OR has_function_privilege('service_role','public.get_current_product_reference_benchmark_reviewer()','EXECUTE')
-     OR NOT has_function_privilege('authenticated','public.get_current_product_reference_benchmark_reviewer()','EXECUTE') THEN
+     OR NOT has_function_privilege('authenticated','public.get_current_product_reference_benchmark_reviewer()','EXECUTE')
+     OR has_function_privilege('anon','public.list_product_reference_field_annotations_for_adjudication(uuid,text,smallint)','EXECUTE')
+     OR has_function_privilege('authenticated','public.list_product_reference_field_annotations_for_adjudication(uuid,text,smallint)','EXECUTE')
+     OR NOT has_function_privilege('service_role','public.list_product_reference_field_annotations_for_adjudication(uuid,text,smallint)','EXECUTE') THEN
     RAISE EXCEPTION 'benchmark_reviewer_rpc_grants_invalid';
   END IF;
 
