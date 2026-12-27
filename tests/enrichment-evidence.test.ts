@@ -125,3 +125,20 @@ Deno.test("does not borrow a label from related products or accept conflicting b
   );
   if (conflict.brand !== "") throw new Error("conflicting explicit brands must remain unresolved");
 });
+
+
+Deno.test("trims breadcrumb separators from explicit brand labels", () => {
+  const excerpt =
+    "Reposera para la Playa de 5 Posiciones Cao Pintado 78 " +
+    "Hogar Jardin Reposeras " +
+    "Descripción del producto > Marca: Descansar > Modelo: 50028 " +
+    "Características - Caño 7/8 - Pintura poliéster gris plata";
+  const fields = extractVisibleProductFieldsFromExcerpt(
+    excerpt,
+    "Reposera para la Playa de 5 Posiciones Cao Pintado 78",
+    new URL("https://tiendamacro.com.ar/products/reposera-para-la-playa"),
+  );
+  if (fields.brand !== "Descansar") {
+    throw new Error("breadcrumb separator leaked into brand: " + JSON.stringify(fields));
+  }
+});
