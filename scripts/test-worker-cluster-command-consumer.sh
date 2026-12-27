@@ -11,8 +11,9 @@ HEARTBEAT_TIMEOUT="$ROOT_DIR/supabase/migrations/20261224070000_worker_heartbeat
 RUNTIME_READY="$ROOT_DIR/supabase/migrations/20261224080000_worker_runtime_readiness_capability.sql"
 HEARTBEAT_TIMEOUT_30="$ROOT_DIR/supabase/migrations/20261224090000_worker_heartbeat_dns_timeout_30s.sql"
 CATEGORY_CONTEXT="$ROOT_DIR/supabase/migrations/20261224100000_worker_cluster_category_context.sql"
+ENRICHMENT_HANDOFF="$ROOT_DIR/supabase/migration-templates/worker_enrichment_handoff.sql"
 
-for file in "$BOOTSTRAP" "$OUTBOX" "$CONSUMER" "$HEARTBEAT_TIMEOUT" "$RUNTIME_READY" "$HEARTBEAT_TIMEOUT_30" "$CATEGORY_CONTEXT"; do
+for file in "$BOOTSTRAP" "$OUTBOX" "$CONSUMER" "$HEARTBEAT_TIMEOUT" "$RUNTIME_READY" "$HEARTBEAT_TIMEOUT_30" "$CATEGORY_CONTEXT" "$ENRICHMENT_HANDOFF"; do
   if [[ ! -f "$file" ]]; then echo "FAIL: required worker migration missing: $file" >&2; exit 1; fi
 done
 
@@ -94,4 +95,6 @@ psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$HEARTBEAT_TIMEOUT"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$RUNTIME_READY"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$HEARTBEAT_TIMEOUT_30"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$CATEGORY_CONTEXT"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ENRICHMENT_HANDOFF"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/worker-cluster-command-consumer.sql"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/worker-enrichment-handoff.sql"
