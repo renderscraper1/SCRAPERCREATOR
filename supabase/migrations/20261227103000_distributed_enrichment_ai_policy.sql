@@ -1,6 +1,5 @@
 -- Fail-closed AI-input policy propagation for distributed product enrichment.
--- A worker excerpt is eligible for Gemini only when the originating extraction
--- persisted an explicit robots content-signal permission.
+-- Only explicit robots content-signal permission can route an excerpt to Gemini.
 SET lock_timeout='1500ms';
 SET statement_timeout='30s';
 
@@ -266,7 +265,7 @@ BEGIN
       END IF;
 
       v_page_excerpt := left(coalesce(v_enrichment->>'page_excerpt',''),7000);
-      -- Missing or malformed policy provenance is fail-closed: never send this excerpt to Gemini.
+      -- Missing policy provenance is fail-closed; only explicit robots permission can route text to Gemini.
       v_ai_input_allowed := (v_extraction->'evidence'->'_content_policy'->>'ai_input_allowed') = 'true';
       SELECT coalesce(jsonb_agg(to_jsonb(field) ORDER BY field),'[]'::jsonb)
       INTO v_missing_fields
