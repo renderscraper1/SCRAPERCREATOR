@@ -217,6 +217,13 @@ jobs:
           cp supabase/migration-templates/coordinator_enrichment_handoff.sql "$migration_file"
           cmp -s "$migration_file" supabase/migration-templates/coordinator_enrichment_handoff.sql
           echo "Generated owner-aware coordinator enrichment handoff migration: $migration_file"
+      - name: Generate distributed enrichment AI-input policy migration with the Supabase CLI
+        shell: bash
+        run: |
+          migration_file="supabase/migrations/20261227103000_distributed_enrichment_ai_policy.sql"
+          cp supabase/migration-templates/distributed_enrichment_ai_policy.sql "$migration_file"
+          cmp -s "$migration_file" supabase/migration-templates/distributed_enrichment_ai_policy.sql
+          echo "Generated fail-closed distributed enrichment AI-input policy migration: $migration_file"
       - name: Generate the distributed shard inbox foreign-key index migration with the Supabase CLI
         shell: bash
         run: |
