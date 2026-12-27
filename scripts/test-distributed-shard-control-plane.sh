@@ -82,10 +82,16 @@ ALTER TABLE public.scraper_cluster_config
   ADD COLUMN IF NOT EXISTS canary_enabled boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS canary_domains text[] NOT NULL DEFAULT '{}'::text[];
 UPDATE public.scraper_cluster_config
-SET canary_enabled=true,canary_domains=ARRAY['fixture-shop.example']
+SET canary_enabled=true,canary_domains=ARRAY['fixture-shop.example','distributed-enrichment-handoff.test','owner-enrichment-handoff.test']
 WHERE singleton;
 SQL
 
+# Apply the existing durable result protocol before its enrichment policy extension.
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261224012000_cluster_result_inbox_materializer.sql"
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261224030000_cluster_canary_product_dispatch.sql"
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261225002000_distributed_enrichment_handoff.sql"
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261227101500_coordinator_enrichment_handoff.sql"
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261227103000_distributed_enrichment_ai_policy.sql"
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/distributed-shard-control-plane.sql"
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/distributed-enrichment-handoff.sql"
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/tests/database/coordinator-enrichment-handoff.sql"
