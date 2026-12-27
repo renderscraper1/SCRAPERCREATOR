@@ -165,9 +165,8 @@ function selectRobotsGroups(
     const commentAt = sourceLine.indexOf("#");
     const line = (commentAt >= 0 ? sourceLine.slice(0, commentAt) : sourceLine).trim();
     if (!line) {
-      // Empty lines do not end a robots group once it has directives. A new
-      // User-agent record is the actual group boundary.
-      if (agents.length && !hasDirectives) flush();
+      // RFC 9309 allows empty lines between user-agent lines and their rules.
+      // Only a subsequent User-agent record or EOF terminates the group.
       continue;
     }
 
