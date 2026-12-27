@@ -1,0 +1,61 @@
+name: Product reference benchmark capture safety tests
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "supabase/functions/product-reference-benchmark-capture/**"
+      - "supabase/functions/_shared/robots-policy.ts"
+      - "supabase/functions/_shared/visit-time-policy.ts"
+      - "supabase/functions/_shared/fetch-diagnostics.ts"
+      - "supabase/functions/universal-product-extractor/extraction-core.ts"
+      - "supabase/migrations/*product_reference_benchmark_capture_worker.sql"
+      - "tests/product-reference-benchmark-capture-worker.sql"
+      - ".github/workflows/product-reference-benchmark-capture-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark-capture-policy:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: benchmark_capture_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d benchmark_capture_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: 2.9.9
+      - name: Type-check dedicated benchmark worker
+        run: deno check supabase/functions/product-reference-benchmark-capture/index.ts
+      - name: Test benchmark capture safety and HTTP transport
+        run: deno test supabase/functions/product-reference-benchmark-capture/capture-policy.test.ts supabase/functions/product-reference-benchmark-capture/capture-transport.test.ts
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+      - name: Apply migration twice and test its claim/record state machine on isolated PostgreSQL
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h localhost -p 5432 -U postgres -d benchmark_capture_test -v ON_ERROR_STOP=1 -f tests/product-reference-benchmark-capture-worker.sql
+      - name: Verify migration safety contract
+        shell: bash
+        run: |
+          ! grep -Eiq '(insert[[:space:]]+into|update)[[:space:]]+public[.](product_extractions|product_extraction_queue)|html[[:space:]]+text' supabase/migrations/*product_reference_benchmark_capture_worker.sql
+          grep -q 'capture_lease_token' supabase/migrations/*product_reference_benchmark_capture_worker.sql
+          grep -q 'training ingestion is prohibited' supabase/migrations/*product_reference_benchmark_capture_worker.sql

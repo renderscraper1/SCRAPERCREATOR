@@ -3,3 +3,6 @@ verify_jwt = false
 
 [functions.scraper-cluster-coordinator]
 verify_jwt = false
+
+[functions.product-reference-benchmark-capture]
+verify_jwt = false
