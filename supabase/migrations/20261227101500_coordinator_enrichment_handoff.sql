@@ -297,6 +297,9 @@ BEGIN
     SET ai_input_allowed=ai_input_allowed AND v_ai_input_allowed,updated_at=now()
     WHERE handoff_id=v_handoff.handoff_id
     RETURNING * INTO v_handoff;
+    -- The handoff stores a monotonic permission decision. Retries must use
+    -- that effective value, never the incoming request value, to update queue state.
+    v_ai_input_allowed := v_handoff.ai_input_allowed;
   END IF;
 
   IF v_handoff.status='awaiting_enrichment' THEN
