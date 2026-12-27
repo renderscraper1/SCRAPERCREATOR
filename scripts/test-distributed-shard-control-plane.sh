@@ -56,10 +56,6 @@ if [[ -z "$INDEX_MIGRATION_FILE" ]]; then
   exit 1
 fi
 
-# Install pgcrypto before applying migrations that call extensions.digest.
-psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
-SQL
-
 # Create minimal product tables before compiling the inbox materializer,
 # whose PL/pgSQL function references these relations during creation.
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
@@ -100,6 +96,20 @@ CREATE TABLE IF NOT EXISTS public.product_enrichment_queue (
   next_attempt_at timestamptz NOT NULL DEFAULT now(),
   locked_at timestamptz,
   last_error text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS public.product_extraction_queue (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  url text NOT NULL UNIQUE,
+  status text NOT NULL DEFAULT 'pending'
+    CHECK(status IN ('pending','processing','completed','failed')),
+  attempts integer NOT NULL DEFAULT 0,
+  max_attempts integer NOT NULL DEFAULT 5,
+  next_attempt_at timestamptz NOT NULL DEFAULT now(),
+  locked_at timestamptz,
+  last_error text,
+  cluster_category_context jsonb,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
