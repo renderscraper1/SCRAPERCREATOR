@@ -164,7 +164,8 @@ BEGIN
       WHERE lower(signal.value)='use=reference'
     );
   v_evaluation_only := v_page.partition_name='holdout'
-    OR v_ai_train_no OR v_ai_input_no OR v_reference_only;
+    OR v_ai_train_no OR v_ai_input_no OR v_reference_only
+    OR coalesce(v_page.capture_metadata #>> '{benchmark_capture,evaluation_only}','false')='true';
 
   IF p_annotator_type='model'
      AND v_ai_input_no
@@ -573,6 +574,7 @@ BEGIN
       coalesce(p.capture_metadata #>> '{benchmark_capture,ai_train_no}','false')='true'
       OR coalesce(p.capture_metadata #>> '{benchmark_capture,ai_input_no}','false')='true'
       OR coalesce(p.capture_metadata #>> '{benchmark_capture,reference_only_signal}','false')='true'
+      OR coalesce(p.capture_metadata #>> '{benchmark_capture,evaluation_only}','false')='true'
       OR EXISTS (
         SELECT 1
         FROM jsonb_array_elements_text(
