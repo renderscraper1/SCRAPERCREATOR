@@ -52,10 +52,8 @@ fi
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
 SQL
 
-psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$MIGRATION_FILE"
-psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$INDEX_MIGRATION_FILE"
-
-# Minimal isolated product schema for the coordinator's owner-aware handoff test.
+# Create minimal product tables before compiling the inbox materializer,
+# whose PL/pgSQL function references these relations during creation.
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
 CREATE TABLE IF NOT EXISTS public.product_extractions (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -101,12 +99,20 @@ CREATE OR REPLACE FUNCTION public.product_extraction_queue_domain(p_url text)
 RETURNS text LANGUAGE sql IMMUTABLE AS $function$
   SELECT lower(regexp_replace(split_part(split_part(p_url,'://',2),'/',1),'^www[.]','','i'));
 $function$;
+SQL
+
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$MIGRATION_FILE"
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$INDEX_MIGRATION_FILE"
+
+# Configure the isolated canary domain allowlist after control-plane tables exist.
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
 ALTER TABLE public.scraper_cluster_config
   ADD COLUMN IF NOT EXISTS canary_enabled boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS canary_domains text[] NOT NULL DEFAULT '{}'::text[];
 UPDATE public.scraper_cluster_config
 SET canary_enabled=true,canary_domains=ARRAY['fixture-shop.example','distributed-enrichment-handoff.test','owner-enrichment-handoff.test']
 WHERE singleton;
+SQL
 SQL
 
 # Apply the existing durable result protocol before its enrichment policy extension.
