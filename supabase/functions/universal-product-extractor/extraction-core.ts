@@ -920,6 +920,97 @@ export function isUsableProductBrand(value: unknown, baseUrl?: URL): boolean {
   return true;
 }
 
+
+const PRODUCT_EXCERPT_STOP_LABELS = [
+  "sku", "ean", "gtin", "isbn", "codigo(?:\\s+de\\s+barras?)?", "c[oó]digo(?:\\s+de\\s+barras?)?",
+  "categor[ií]as?", "category", "subcategor[ií]a", "subcategory", "marca", "brand", "fabricante",
+  "manufacturer", "vendor", "precio", "price", "tipo(?:\\s+de\\s+producto)?", "modelo",
+  "condici[oó]n(?:\\s+del\\s+(?:[ií]tem|art[ií]culo))?", "formato(?:\\s+de\\s+venta)?",
+  "peso", "altura", "largo", "ancho", "color", "disponibilidad", "stock", "valoraciones",
+  "reviews", "descripci[oó]n", "description", "especificaciones", "specifications",
+  "beneficios", "uso", "referencia", "estado", "weight", "ean13", "volumen", "cantidad",
+  "presentaci[oó]n", "garant[ií]a",
+].join("|");
+
+const PRODUCT_EXCERPT_RELATED_BOUNDARY =
+  /\\b(?:productos relacionados|productos recomendados|related products|also you may like|tambien te puede interesar|también te puede interesar|te puede interesar)\\b/i;
+
+function visibleExcerptLabelValues(
+  source: string,
+  productName: string,
+  labelPattern: string,
+  maxLength: number,
+): string[] {
+  const values = new Map<string, string>();
+  const regex = new RegExp(
+    "(?:^|\\\\s)(?:" + labelPattern + ")\\\\s*[:#]\\\\s*(.{1," + maxLength + "}?)" +
+    "(?=\\\\s+(?:" + PRODUCT_EXCERPT_STOP_LABELS + ")\\\\b(?:\\\\s*[:#])?|\\\\s+[$€£]\\\\s*\\\\d|$)",
+    "gi",
+  );
+  const lowerSource = source.toLocaleLowerCase("es-AR");
+  const lowerName = productName.toLocaleLowerCase("es-AR");
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(source)) !== null) {
+    const markerIndex = match.index ?? 0;
+    const titleIndex = lowerSource.lastIndexOf(lowerName, markerIndex);
+    if (titleIndex < 0 || markerIndex - titleIndex > 3_500) continue;
+    const productContext = source.slice(titleIndex, markerIndex);
+    if (PRODUCT_EXCERPT_RELATED_BOUNDARY.test(productContext)) continue;
+    const candidate = cleanText(match[1]).replace(/[,:;|]+$/g, "").trim();
+    if (!candidate || candidate.length > maxLength) continue;
+    values.set(normalizedQualityLabel(candidate), candidate);
+  }
+  return [...values.values()];
+}
+
+/**
+ * Recover only explicitly labelled product attributes from the persisted,
+ * bounded visible-text excerpt. A nearby exact product-name anchor is required
+ * so navigation and recommendation labels elsewhere on the page are ignored.
+ * Values pass the same quality gates as HTML extraction. This never infers
+ * fields from URLs, retailer names, or neighbouring products.
+ */
+export function extractVisibleProductFieldsFromExcerpt(
+  pageExcerpt: string,
+  productName: string,
+  baseUrl?: URL,
+): { brand: string; category: string; subcategory: string } {
+  const result = { brand: "", category: "", subcategory: "" };
+  const source = String(pageExcerpt || "").replace(/\\s+/g, " ").trim().slice(0, 7_000);
+  const name = cleanText(productName);
+  if (source.length < 8 || name.length < 4) return result;
+  if (!source.toLocaleLowerCase("es-AR").includes(name.toLocaleLowerCase("es-AR"))) return result;
+
+  const brands = visibleExcerptLabelValues(
+    source, name, "marca|brand|fabricante|manufacturer|vendor", 100,
+  );
+  if (brands.length === 1 && isUsableProductBrand(brands[0], baseUrl)) {
+    result.brand = brands[0];
+  }
+
+  const categories = visibleExcerptLabelValues(
+    source, name, "categor[ií]a|category", 120,
+  );
+  if (categories.length === 1) {
+    const split = splitCategory(categories[0]);
+    if (isUsableProductCategory(split.category)) {
+      result.category = split.category;
+      if (split.subcategory && isUsableProductCategory(split.subcategory)) {
+        result.subcategory = split.subcategory;
+      }
+    }
+  }
+
+  const subcategories = visibleExcerptLabelValues(
+    source, name, "subcategor[ií]a|subcategory", 100,
+  );
+  if (!result.subcategory && subcategories.length === 1 && isUsableProductCategory(subcategories[0])) {
+    result.subcategory = subcategories[0];
+  }
+  return result;
+}
+
+
 export function detectPlatform(html: string, headers: Headers, profilePlatform?: string): string {
   const source = html.slice(0, 1_500_000).toLowerCase();
   const server = (headers.get("server") || "").toLowerCase();
