@@ -101,6 +101,7 @@ DECLARE
   v_result jsonb;
   v_rejected boolean := false;
   v_has_privilege boolean;
+  v_resume_url text;
 BEGIN
   SELECT count(*), count(DISTINCT root_domain)
     INTO v_count, v_domains
@@ -199,16 +200,38 @@ BEGIN
   PERFORM public.record_product_reference_benchmark_capture_result(
     p_page_id => v_second.page_id,
     p_lease_token => v_second.lease_token,
-    p_capture_status => 'blocked',
+    p_capture_status => 'failed',
     p_robots_status => 'allowed',
-    p_error_code => 'unit_test_blocked',
+    p_error_code => 'unit_test_origin_rate_limited',
+    p_retry_after_seconds => 3600,
     p_result_metadata => jsonb_build_object(
       'training_ingestion', 'prohibited',
       'html_retained', false,
       'body_retained', false,
-      'product_extractions_written', false
+      'product_extractions_written', false,
+      'resume_url', 'https://beta.example.test/product/1',
+      'ai_train_no', true,
+      'evaluation_only', true
     )
   );
+
+  SELECT p.capture_metadata #>> '{benchmark_capture,resume_url}'
+    INTO v_resume_url
+  FROM private.product_reference_benchmark_pages p
+  WHERE p.page_id = v_second.page_id;
+
+  IF v_resume_url <> 'https://beta.example.test/product/1' THEN
+    RAISE EXCEPTION 'benchmark_capture_resume_url_was_not_persisted: %', v_resume_url;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM private.product_reference_benchmark_pages p
+    WHERE p.page_id = v_second.page_id
+      AND p.capture_metadata #>> '{benchmark_capture,ai_train_no}' = 'true'
+      AND p.capture_metadata #>> '{benchmark_capture,evaluation_only}' = 'true'
+  ) THEN
+    RAISE EXCEPTION 'benchmark_capture_content_signal_was_not_persisted';
+  END IF;
 
   IF NOT has_function_privilege('service_role',
     'public.claim_product_reference_benchmark_capture_jobs(integer,integer,text)', 'EXECUTE') THEN
@@ -227,7 +250,8 @@ DECLARE
 BEGIN
   v_status := public.get_product_reference_benchmark_capture_status();
   IF (v_status->>'captured')::integer <> 1
-     OR (v_status->>'blocked')::integer <> 1
+     OR (v_status->>'failed')::integer <> 1
+     OR (v_status->>'blocked')::integer <> 0
      OR (v_status->>'leased')::integer <> 0 THEN
     RAISE EXCEPTION 'benchmark_capture_status_aggregate_failed: %', v_status;
   END IF;
