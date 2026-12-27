@@ -970,7 +970,7 @@ function visibleExcerptLabelValues(
       // Some product excerpts place recommendations before the long-form
       // description. A subsequent explicit product-description heading safely
       // re-establishes the current product scope; without it, keep failing closed.
-      if (!/(?:descripci[oó]n\\s+del\\s+producto|product\\s+description|product\\s+details)/i.test(afterRelatedSection)) {
+      if (!/(?:descripci[oó]n\s+del\s+producto|product\s+description|product\s+details)/i.test(afterRelatedSection)) {
         continue;
       }
     }
