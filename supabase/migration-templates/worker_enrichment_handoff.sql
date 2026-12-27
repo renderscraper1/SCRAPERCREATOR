@@ -102,6 +102,7 @@ DECLARE
 BEGIN
   IF p_payload IS NULL OR jsonb_typeof(p_payload)<>'object'
      OR p_payload->>'schema_version' IS DISTINCT FROM '1'
+     OR jsonb_typeof(p_payload->'requested_fields')<>'array'
      OR jsonb_typeof(p_payload->'fields')<>'object'
      OR jsonb_typeof(p_payload->'field_evidence')<>'object'
      OR jsonb_typeof(p_payload->'remaining_fields')<>'array' THEN
@@ -173,7 +174,8 @@ BEGIN
   v_subcategory := v_product.subcategory;
   v_ean_verified := v_product.ean_verified;
 
-  IF nullif(btrim(v_ean),'') IS NULL AND nullif(btrim(v_fields->>'ean'),'') IS NOT NULL THEN
+  IF p_payload->'requested_fields' @> '["ean"]'::jsonb
+     AND nullif(btrim(v_ean),'') IS NULL AND nullif(btrim(v_fields->>'ean'),'') IS NOT NULL THEN
     v_ean := nullif(btrim(v_fields->>'ean'),'');
     v_ean_verified := coalesce((p_payload->>'ean_verified')::boolean,false);
     v_applied := v_applied+1;
@@ -181,25 +183,29 @@ BEGIN
       v_evidence_patch := v_evidence_patch || jsonb_build_object('ean',v_field_evidence->'ean');
     END IF;
   END IF;
-  IF nullif(btrim(v_name),'') IS NULL AND nullif(btrim(v_fields->>'name'),'') IS NOT NULL THEN
+  IF p_payload->'requested_fields' @> '["name"]'::jsonb
+     AND nullif(btrim(v_name),'') IS NULL AND nullif(btrim(v_fields->>'name'),'') IS NOT NULL THEN
     v_name := nullif(btrim(v_fields->>'name'),''); v_applied:=v_applied+1;
     IF v_field_evidence->'name' IS NOT NULL AND v_field_evidence->'name'<>'null'::jsonb THEN
       v_evidence_patch := v_evidence_patch || jsonb_build_object('name',v_field_evidence->'name');
     END IF;
   END IF;
-  IF nullif(btrim(v_brand),'') IS NULL AND nullif(btrim(v_fields->>'brand'),'') IS NOT NULL THEN
+  IF p_payload->'requested_fields' @> '["brand"]'::jsonb
+     AND nullif(btrim(v_brand),'') IS NULL AND nullif(btrim(v_fields->>'brand'),'') IS NOT NULL THEN
     v_brand := nullif(btrim(v_fields->>'brand'),''); v_applied:=v_applied+1;
     IF v_field_evidence->'brand' IS NOT NULL AND v_field_evidence->'brand'<>'null'::jsonb THEN
       v_evidence_patch := v_evidence_patch || jsonb_build_object('brand',v_field_evidence->'brand');
     END IF;
   END IF;
-  IF nullif(btrim(v_category),'') IS NULL AND nullif(btrim(v_fields->>'category'),'') IS NOT NULL THEN
+  IF p_payload->'requested_fields' @> '["category"]'::jsonb
+     AND nullif(btrim(v_category),'') IS NULL AND nullif(btrim(v_fields->>'category'),'') IS NOT NULL THEN
     v_category := nullif(btrim(v_fields->>'category'),''); v_applied:=v_applied+1;
     IF v_field_evidence->'category' IS NOT NULL AND v_field_evidence->'category'<>'null'::jsonb THEN
       v_evidence_patch := v_evidence_patch || jsonb_build_object('category',v_field_evidence->'category');
     END IF;
   END IF;
-  IF nullif(btrim(v_subcategory),'') IS NULL AND nullif(btrim(v_fields->>'subcategory'),'') IS NOT NULL THEN
+  IF p_payload->'requested_fields' @> '["subcategory"]'::jsonb
+     AND nullif(btrim(v_subcategory),'') IS NULL AND nullif(btrim(v_fields->>'subcategory'),'') IS NOT NULL THEN
     v_subcategory := nullif(btrim(v_fields->>'subcategory'),''); v_applied:=v_applied+1;
     IF v_field_evidence->'subcategory' IS NOT NULL AND v_field_evidence->'subcategory'<>'null'::jsonb THEN
       v_evidence_patch := v_evidence_patch || jsonb_build_object('subcategory',v_field_evidence->'subcategory');
