@@ -261,7 +261,7 @@ BEGIN
     'requested_fields',v_requested,
     'page_excerpt',v_excerpt,
     'ai_input_allowed',v_ai_input_allowed
-  )::text,'UTF8'),'hex');
+  )::text,'UTF8'),'sha256'),'hex');
 
   INSERT INTO public.scraper_cluster_enrichment_handoffs(
     source_shard_id,source_queue_id,source_queue_attempt,url,domain,
