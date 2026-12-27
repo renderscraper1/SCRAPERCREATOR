@@ -927,6 +927,7 @@ const PRODUCT_EXCERPT_STOP_LABELS = [
   "categor[ií]as?", "category", "subcategor[ií]a", "subcategory", "marca", "brand", "fabricante",
   "manufacturer", "vendor", "precio", "price", "tipo(?:\\s+de\\s+producto)?", "modelo",
   "condici[oó]n(?:\\s+del\\s+(?:[ií]tem|art[ií]culo))?", "formato(?:\\s+de\\s+venta)?",
+  "contenido(?:\\s+neto)?", "volumen(?:\\s+de\\s+la\\s+unidad)?", "etiquetas?", "es\\s+a\\s+prueba\\s+de\\s+agua",
   "peso", "altura", "largo", "ancho", "color", "disponibilidad", "stock", "uso", "referencia",
   "estado", "weight", "ean13", "volumen", "cantidad", "presentaci[oó]n", "garant[ií]a",
 ].join("|");
@@ -950,7 +951,7 @@ function visibleExcerptLabelValues(
   const values = new Map<string, string>();
   const regex = new RegExp(
     "(?:^|\\s)(?:" + labelPattern + ")\\s*[:#]\\s*(.{1," + maxLength + "}?)" +
-    "(?=\\s+(?:(?:" + PRODUCT_EXCERPT_STOP_LABELS + ")\\b\\s*[:#]|(?:" + PRODUCT_EXCERPT_STOP_HEADINGS + ")\\b)|\\s+[$€£]\\s*\\d|$)",
+    "(?=\\s+(?:[-–—|>»›→]\\s*)?(?:(?:" + PRODUCT_EXCERPT_STOP_LABELS + ")\\b\\s*[:#]|(?:" + PRODUCT_EXCERPT_STOP_HEADINGS + ")\\b)|\\s+[$€£]\\s*\\d|$)",
     "gi",
   );
   const lowerSource = source.toLocaleLowerCase("es-AR");
