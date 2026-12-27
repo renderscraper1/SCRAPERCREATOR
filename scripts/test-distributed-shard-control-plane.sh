@@ -113,7 +113,6 @@ UPDATE public.scraper_cluster_config
 SET canary_enabled=true,canary_domains=ARRAY['fixture-shop.example','distributed-enrichment-handoff.test','owner-enrichment-handoff.test']
 WHERE singleton;
 SQL
-SQL
 
 # Apply the existing durable result protocol before its enrichment policy extension.
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261224012000_cluster_result_inbox_materializer.sql"
