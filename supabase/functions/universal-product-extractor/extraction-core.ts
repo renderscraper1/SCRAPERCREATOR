@@ -921,6 +921,7 @@ export function isUsableProductBrand(value: unknown, baseUrl?: URL): boolean {
 }
 
 
+
 const PRODUCT_EXCERPT_STOP_LABELS = [
   "sku", "ean", "gtin", "isbn", "codigo(?:\\s+de\\s+barras?)?", "c[oó]digo(?:\\s+de\\s+barras?)?",
   "categor[ií]as?", "category", "subcategor[ií]a", "subcategory", "marca", "brand", "fabricante",
@@ -933,7 +934,7 @@ const PRODUCT_EXCERPT_STOP_LABELS = [
 ].join("|");
 
 const PRODUCT_EXCERPT_RELATED_BOUNDARY =
-  /\\b(?:productos relacionados|productos recomendados|related products|also you may like|tambien te puede interesar|también te puede interesar|te puede interesar)\\b/i;
+  /\b(?:productos relacionados|productos recomendados|related products|products related|also you may like|tambien te puede interesar|también te puede interesar|te puede interesar)\b/i;
 
 function visibleExcerptLabelValues(
   source: string,
@@ -943,8 +944,8 @@ function visibleExcerptLabelValues(
 ): string[] {
   const values = new Map<string, string>();
   const regex = new RegExp(
-    "(?:^|\\\\s)(?:" + labelPattern + ")\\\\s*[:#]\\\\s*(.{1," + maxLength + "}?)" +
-    "(?=\\\\s+(?:" + PRODUCT_EXCERPT_STOP_LABELS + ")\\\\b(?:\\\\s*[:#])?|\\\\s+[$€£]\\\\s*\\\\d|$)",
+    "(?:^|\\s)(?:" + labelPattern + ")\\s*[:#]\\s*(.{1," + maxLength + "}?)" +
+    "(?=\\s+(?:" + PRODUCT_EXCERPT_STOP_LABELS + ")\\b(?:\\s*[:#])?|\\s+[$€£]\\s*\\d|$)",
     "gi",
   );
   const lowerSource = source.toLocaleLowerCase("es-AR");
@@ -976,7 +977,7 @@ export function extractVisibleProductFieldsFromExcerpt(
   baseUrl?: URL,
 ): { brand: string; category: string; subcategory: string } {
   const result = { brand: "", category: "", subcategory: "" };
-  const source = String(pageExcerpt || "").replace(/\\s+/g, " ").trim().slice(0, 7_000);
+  const source = String(pageExcerpt || "").replace(/\s+/g, " ").trim().slice(0, 7_000);
   const name = cleanText(productName);
   if (source.length < 8 || name.length < 4) return result;
   if (!source.toLocaleLowerCase("es-AR").includes(name.toLocaleLowerCase("es-AR"))) return result;
