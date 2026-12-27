@@ -335,3 +335,26 @@ Deno.test("robots HTML bodies fail closed even when the content-type is mislabel
     globalThis.fetch = originalFetch;
   }
 });
+
+
+Deno.test("blank lines between user-agent and rules do not discard the group", () => {
+  const parsed = parseRobotsPolicyText(`
+User-agent: *
+
+Disallow: /basket/
+Disallow: /checkout/
+Disallow: /search/
+ 
+User-agent: Pinterestbot
+Crawl-delay: 1
+`, "UniversalProductExtractor");
+
+  assert(!isRobotsPathAllowed("/basket/cart", parsed.rules),
+    "A site-wide Disallow after a blank line was ignored");
+  assert(!isRobotsPathAllowed("/checkout/start", parsed.rules),
+    "A second site-wide Disallow after a blank line was ignored");
+  assert(isRobotsPathAllowed("/departments/item/123.prd", parsed.rules),
+    "An unmatched product detail path should remain allowed");
+  assert(parsed.crawlDelaySeconds === null,
+    "A Pinterestbot-only Crawl-delay leaked into the UniversalProductExtractor group");
+});
