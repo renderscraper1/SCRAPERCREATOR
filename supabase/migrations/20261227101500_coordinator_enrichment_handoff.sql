@@ -105,6 +105,7 @@ BEGIN
       'domain',v_handoff.domain,
       'idempotency_key',v_key,
       'result_status',CASE WHEN coalesce(v_queue.status,'completed')='failed' THEN 'failed' ELSE 'completed' END,
+      'requested_fields',v_handoff.requested_fields,
       'fields',v_fields,
       'field_evidence',v_field_evidence,
       'remaining_fields',v_remaining,
