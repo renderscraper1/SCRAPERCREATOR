@@ -1,4 +1,4 @@
-import { robotsPolicyForUrl } from "../_shared/robots-policy.ts";
+import { hasExplicitAiInputPermission, robotsPolicyForUrl } from "../_shared/robots-policy.ts";
 import { visitTimeRetryAfterSeconds } from "../_shared/visit-time-policy.ts";
 import { emptyResponseErrorCode, isEmptyResponseErrorCode, readLimitedResponseBody } from "../_shared/fetch-diagnostics.ts";
 import { buildEvidenceAwareEnrichmentContext, estimateGeminiInputTokenReservation, missingProductFields } from "../_shared/enrichment-planning.ts";
@@ -1311,8 +1311,7 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
         try {
           const enrichmentUrl = validateUrl(String(job.url));
           const livePolicy = await robotsPolicyForUrl(enrichmentUrl, ROBOTS_USER_AGENT);
-          aiInputAllowed = livePolicy.allowed &&
-            !livePolicy.contentSignals.some((signal) => signal.trim().toLowerCase() === "ai-input=no");
+          aiInputAllowed = livePolicy.allowed && hasExplicitAiInputPermission(livePolicy.contentSignals);
         } catch {
           aiInputAllowed = false;
         }
