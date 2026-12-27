@@ -163,3 +163,112 @@ Request-rate: 2/1h
   assert(parsed.requestRate?.requests === 2, "The most restrictive request-rate count was not selected");
   assert(parsed.requestRate.seconds === 3600, "The hour unit was not converted to seconds");
 });
+
+
+Deno.test("follows a canonical www robots.txt redirect and applies its rules to the original host", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls: string[] = [];
+  globalThis.fetch = async (input) => {
+    const requestedUrl = String(input);
+    calls.push(requestedUrl);
+    if (requestedUrl === "https://canonical-redirect-test.example/robots.txt") {
+      return new Response(null, {
+        status: 301,
+        headers: { location: "https://www.canonical-redirect-test.example/robots.txt" },
+      });
+    }
+    if (requestedUrl === "https://www.canonical-redirect-test.example/robots.txt") {
+      return new Response(
+        "User-agent: *\\nDisallow: /products/private\\nAllow: /\\nContent-Signal: ai-train=no\\n",
+        { status: 200, headers: { "content-type": "text/plain; charset=utf-8" } },
+      );
+    }
+    return new Response("unexpected fetch target", { status: 500 });
+  };
+  try {
+    const policy = await robotsPolicyForUrl(
+      new URL("https://canonical-redirect-test.example/products/private/item"),
+      "UniversalProductExtractor",
+    );
+    assert(calls.length === 2, "The canonical www robots target was not fetched exactly once");
+    assert(calls[0] === "https://canonical-redirect-test.example/robots.txt", "The original robots URL was not requested first");
+    assert(calls[1] === "https://www.canonical-redirect-test.example/robots.txt", "The canonical www robots URL was not followed");
+    assert(!policy.allowed, "The redirected robots policy was not applied to the original product path");
+    assert(policy.contentSignals.includes("ai-train=no"), "Content-Signal was lost after the canonical redirect");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+Deno.test("robots.txt redirects to an unrelated authority remain fail closed", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(null, {
+    status: 302,
+    headers: { location: "https://unrelated-robots-host.example/robots.txt" },
+  });
+  try {
+    let rejected = false;
+    try {
+      await robotsPolicyForUrl(
+        new URL("https://cross-authority-redirect-test.example/products/1"),
+        "UniversalProductExtractor",
+      );
+    } catch (error) {
+      rejected = error instanceof Error && error.message === "robots_unavailable";
+    }
+    assert(rejected, "An unrelated authority must not be fetched as a robots redirect target");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+Deno.test("robots.txt redirects may upgrade HTTP to HTTPS but never downgrade HTTPS", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(null, {
+    status: 301,
+    headers: { location: "http://www.downgrade-test.example/robots.txt" },
+  });
+  try {
+    let rejected = false;
+    try {
+      await robotsPolicyForUrl(
+        new URL("https://downgrade-test.example/products/1"),
+        "UniversalProductExtractor",
+      );
+    } catch (error) {
+      rejected = error instanceof Error && error.message === "robots_unavailable";
+    }
+    assert(rejected, "An HTTPS-to-HTTP robots redirect must fail closed");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+Deno.test("robots.txt canonical www redirect loops fail closed", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const requestedUrl = String(input);
+    return new Response(null, {
+      status: 302,
+      headers: {
+        location: requestedUrl.startsWith("https://loop-test.example/")
+          ? "https://www.loop-test.example/robots.txt"
+          : "https://loop-test.example/robots.txt",
+      },
+    });
+  };
+  try {
+    let rejected = false;
+    try {
+      await robotsPolicyForUrl(
+        new URL("https://loop-test.example/products/1"),
+        "UniversalProductExtractor",
+      );
+    } catch (error) {
+      rejected = error instanceof Error && error.message === "robots_unavailable";
+    }
+    assert(rejected, "A redirect loop must fail closed");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
