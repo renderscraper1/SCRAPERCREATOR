@@ -42,8 +42,8 @@ jobs:
           deno-version: 2.9.9
       - name: Type-check dedicated benchmark worker
         run: deno check supabase/functions/product-reference-benchmark-capture/index.ts
-      - name: Test benchmark capture safety policy
-        run: deno test supabase/functions/product-reference-benchmark-capture/capture-policy.test.ts
+      - name: Test benchmark capture safety and HTTP transport
+        run: deno test supabase/functions/product-reference-benchmark-capture/capture-policy.test.ts supabase/functions/product-reference-benchmark-capture/capture-transport.test.ts
       - name: Install PostgreSQL client
         run: |
           sudo apt-get update
