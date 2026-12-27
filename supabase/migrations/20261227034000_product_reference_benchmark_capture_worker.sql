@@ -46,6 +46,7 @@ RETURNS TABLE (
   reference_gtin text,
   product_family_key text,
   variant_key text,
+  variant_review_status text,
   lease_token uuid,
   lease_expires_at timestamptz,
   capture_attempts smallint,
@@ -95,8 +96,8 @@ BEGIN
       CASE p.partition_name WHEN 'holdout' THEN 0 WHEN 'validation' THEN 1 ELSE 2 END,
       p.created_at,
       p.page_id
-    FOR UPDATE OF p SKIP LOCKED
-    LIMIT 1;
+    LIMIT 1
+    FOR UPDATE OF p SKIP LOCKED;
 
     IF NOT FOUND THEN
       EXIT;
@@ -117,12 +118,12 @@ BEGIN
     RETURNING
       p.page_id, p.manifest_id, p.reference_url, p.root_domain,
       p.partition_name, p.reference_gtin, p.product_family_key, p.variant_key,
-      p.capture_lease_token, p.capture_lease_expires_at, p.capture_attempts,
+      p.variant_review_status, p.capture_lease_token, p.capture_lease_expires_at, p.capture_attempts,
       p.capture_metadata
     INTO
       page_id, manifest_id, reference_url, root_domain,
       partition_name, reference_gtin, product_family_key, variant_key,
-      lease_token, lease_expires_at, capture_attempts, page_capture_metadata;
+      variant_review_status, lease_token, lease_expires_at, capture_attempts, page_capture_metadata;
 
     v_domains := array_append(v_domains, v_candidate.root_domain);
     RETURN NEXT;
@@ -157,10 +158,10 @@ BEGIN
   IF p_page_id IS NULL OR p_lease_token IS NULL THEN
     RAISE EXCEPTION 'benchmark_capture_lease_identity_invalid';
   END IF;
-  IF p_capture_status NOT IN ('captured', 'blocked', 'failed', 'indeterminate') THEN
+  IF p_capture_status IS NULL OR p_capture_status NOT IN ('captured', 'blocked', 'failed', 'indeterminate') THEN
     RAISE EXCEPTION 'benchmark_capture_status_invalid';
   END IF;
-  IF p_robots_status NOT IN ('allowed', 'disallowed', 'unknown') THEN
+  IF p_robots_status IS NULL OR p_robots_status NOT IN ('allowed', 'disallowed', 'unknown') THEN
     RAISE EXCEPTION 'benchmark_capture_robots_status_invalid';
   END IF;
   IF p_final_url IS NOT NULL AND (
@@ -174,8 +175,15 @@ BEGIN
   IF p_page_sha256 IS NOT NULL AND p_page_sha256 !~ '^[0-9a-f]{64}$' THEN
     RAISE EXCEPTION 'benchmark_capture_hash_invalid';
   END IF;
-  IF jsonb_typeof(v_metadata) <> 'object' OR pg_column_size(v_metadata) > 4096 THEN
+  IF jsonb_typeof(v_metadata) <> 'object' OR pg_column_size(v_metadata) > 8192 THEN
     RAISE EXCEPTION 'benchmark_capture_result_metadata_invalid';
+  END IF;
+  IF v_metadata->>'training_ingestion' IS DISTINCT FROM 'prohibited' THEN
+    RAISE EXCEPTION 'benchmark_capture_training_ingestion_must_be_prohibited';
+  END IF;
+  IF v_metadata->>'html_retained' IS DISTINCT FROM 'false'
+     OR v_metadata->>'body_retained' IS DISTINCT FROM 'false' THEN
+    RAISE EXCEPTION 'benchmark_capture_body_retention_prohibited';
   END IF;
   IF p_capture_status = 'captured' AND (
     p_robots_status <> 'allowed'
@@ -251,30 +259,36 @@ AS $function$
     'pending', count(*) FILTER (WHERE p.capture_status = 'pending'),
     'leased', count(*) FILTER (
       WHERE p.capture_lease_token IS NOT NULL
-        AND p.capture_lease_expires_at > clock_timestamp()
+        AND p.capture_lease_expires_at > now()
     ),
     'captured', count(*) FILTER (WHERE p.capture_status = 'captured'),
     'blocked', count(*) FILTER (WHERE p.capture_status = 'blocked'),
     'failed', count(*) FILTER (WHERE p.capture_status = 'failed'),
     'indeterminate', count(*) FILTER (WHERE p.capture_status = 'indeterminate'),
     'eligible_pending', count(*) FILTER (
-      WHERE p.capture_status IN ('pending', 'failed')
+      WHERE m.status IN ('candidate', 'annotating')
+        AND p.capture_status IN ('pending', 'failed')
         AND p.robots_status = 'allowed'
         AND p.variant_review_status <> 'ambiguous'
         AND p.capture_attempts < 8
-        AND (p.capture_next_attempt_at IS NULL OR p.capture_next_attempt_at <= clock_timestamp())
+        AND (p.capture_next_attempt_at IS NULL OR p.capture_next_attempt_at <= now())
+        AND (p.capture_lease_expires_at IS NULL OR p.capture_lease_expires_at <= now())
         AND p.capture_metadata #>> '{product_page_url_review,classification}' = 'confirmed_product_detail'
         AND p.capture_metadata #>> '{url_type_review,classification}' = 'confirmed_product_detail'
     ),
     'evaluation_only_ai_train_no', count(*) FILTER (
-      WHERE p.capture_metadata #>> '{product_page_url_review,evaluation_only}' = 'true'
+      WHERE (
+        p.capture_metadata #>> '{product_page_url_review,evaluation_only}' = 'true'
+        OR p.capture_metadata #>> '{benchmark_capture,ai_train_no}' = 'true'
+      )
         AND p.capture_metadata #>> '{product_page_url_review,classification}' = 'confirmed_product_detail'
         AND p.capture_metadata #>> '{url_type_review,classification}' = 'confirmed_product_detail'
     ),
-    'html_retained': false,
-    'product_extractions_written': false
+    'html_retained', false,
+    'product_extractions_written', false
   )
-  FROM private.product_reference_benchmark_pages p;
+  FROM private.product_reference_benchmark_pages p
+  JOIN private.product_reference_benchmark_manifests m ON m.manifest_id = p.manifest_id;
 $function$;
 
 REVOKE ALL ON FUNCTION public.claim_product_reference_benchmark_capture_jobs(integer, integer, text)
