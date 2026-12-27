@@ -114,7 +114,7 @@ test("coordinator enrichment never invokes Gemini for legacy excerpts without AI
     "utf8",
   );
   expect(materializerMigration).toMatch(
-    /v_ai_input_allowed\s*:=\s*coalesce\\(\s*\\(v_extraction->'evidence'->'_content_policy'->>'ai_input_allowed'\\)\s*=\s*'true'\s*,\s*false\s*\\)\s*;/,
+    /v_ai_input_allowed\s*:=\s*coalesce\(\s*\(v_extraction->'evidence'->'_content_policy'->>'ai_input_allowed'\)\s*=\s*'true'\s*,\s*false\s*\)\s*;/,
   );
   const generatedMaterializerMigration = await readFile(
     resolve(process.cwd(), "supabase/migrations/20261227103000_distributed_enrichment_ai_policy.sql"),
