@@ -4,7 +4,7 @@ SET lock_timeout = '1500ms';
 SET statement_timeout = '30s';
 
 ALTER TABLE public.product_enrichment_queue
-  ADD COLUMN IF NOT EXISTS ai_input_allowed boolean NOT NULL DEFAULT true;
+  ADD COLUMN IF NOT EXISTS ai_input_allowed boolean NOT NULL DEFAULT false;
 
 CREATE TABLE IF NOT EXISTS public.scraper_cluster_enrichment_handoffs (
   handoff_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
