@@ -81,6 +81,9 @@ $function$;
 ALTER TABLE public.scraper_cluster_config
   ADD COLUMN IF NOT EXISTS canary_enabled boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS canary_domains text[] NOT NULL DEFAULT '{}'::text[];
+UPDATE public.scraper_cluster_config
+SET canary_enabled=true,canary_domains=ARRAY['fixture-shop.example']
+WHERE singleton;
 SQL
 
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261227101500_coordinator_enrichment_handoff.sql"
