@@ -12,30 +12,24 @@ function assert(condition: unknown, message: string): asserts condition {
 
 Deno.test("uses the strictest origin pacing requirement", () => {
   const interval = minimumOriginIntervalMs({
-    allowed: true,
     crawlDelaySeconds: 3,
     requestRate: { requests: 2, seconds: 20 },
-    visitTimes: [],
-    contentSignals: [],
   });
   assert(interval === 10_000, "Request-rate must dominate the smaller crawl delay");
 });
 
 Deno.test("defaults to at least one request per second", () => {
   assert(minimumOriginIntervalMs({
-    allowed: true,
     crawlDelaySeconds: null,
     requestRate: null,
-    visitTimes: [],
-    contentSignals: [],
   }) === 1_000, "The shared origin budget must never allow a sub-second interval");
 });
 
 Deno.test("fails closed on invalid or excessive robots pacing", () => {
   for (const policy of [
-    { allowed: true, crawlDelaySeconds: -1, requestRate: null, visitTimes: [], contentSignals: [] },
-    { allowed: true, crawlDelaySeconds: null, requestRate: { requests: 0, seconds: 60 }, visitTimes: [], contentSignals: [] },
-    { allowed: true, crawlDelaySeconds: 86_401, requestRate: null, visitTimes: [], contentSignals: [] },
+    { crawlDelaySeconds: -1, requestRate: null },
+    { crawlDelaySeconds: null, requestRate: { requests: 0, seconds: 60 } },
+    { crawlDelaySeconds: 86_401, requestRate: null },
   ]) {
     let rejected = false;
     try {
