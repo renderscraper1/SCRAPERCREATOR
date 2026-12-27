@@ -234,7 +234,10 @@ export type CaptureFetchDependencies = {
 const defaultCaptureFetchDependencies: CaptureFetchDependencies = {
   robotsPolicy: robotsPolicyForUrl,
   visitTimeRetryAfterSeconds,
-  reserveOriginRequest: (args) => rpc("reserve_scraper_cluster_origin_request", args),
+  reserveOriginRequest: (args) => rpc("reserve_scraper_cluster_origin_request", {
+    ...args,
+    p_shard_id: env("SCRAPER_CLUSTER_SHARD_ID") || null,
+  }),
   fetchPage: (input, init) => fetch(input, init),
   maxPageBytes: MAX_PAGE_BYTES,
   fetchTimeoutMs: FETCH_TIMEOUT_MS,
@@ -344,7 +347,6 @@ export async function fetchReferencePage(
           request_rate: policy.requestRate,
           visit_times: policy.visitTimes,
         },
-        p_shard_id: null,
       });
     } catch {
       throw new CaptureError(
