@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-: "\${DATABASE_URL:?DATABASE_URL must point to the disposable PostgreSQL test service}"
+: "${DATABASE_URL:?DATABASE_URL must point to the disposable PostgreSQL test service}"
 
-ROOT_DIR="$(cd "$(dirname "\${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BASE_MIGRATION="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_product_reference_benchmark_labels.sql' -print -quit)"
 WORKFLOW_MIGRATION="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_product_reference_annotation_workflow.sql' -print -quit)"
 TEST_SQL="$ROOT_DIR/tests/database/product-reference-annotation-workflow.sql"
 TEST_DATABASE="product_reference_annotation_workflow_test"
-TEST_DATABASE_URL="\${DATABASE_URL%/*}/$TEST_DATABASE"
+TEST_DATABASE_URL="${DATABASE_URL%/*}/$TEST_DATABASE"
 
 if [[ -z "$BASE_MIGRATION" || -z "$WORKFLOW_MIGRATION" || ! -f "$TEST_SQL" ]]; then
   echo "FAIL: base labels migration, annotation workflow migration and SQL regression are required" >&2
@@ -18,7 +18,7 @@ fi
 for migration_file in "$BASE_MIGRATION" "$WORKFLOW_MIGRATION"; do
   migration_bytes="$(wc -c < "$migration_file")"
   if (( migration_bytes > 900000 )); then
-    echo "FAIL: migration $migration_file is \${migration_bytes} bytes; maximum is 900 KB" >&2
+    echo "FAIL: migration $migration_file is ${migration_bytes} bytes; maximum is 900 KB" >&2
     exit 1
   fi
 done
