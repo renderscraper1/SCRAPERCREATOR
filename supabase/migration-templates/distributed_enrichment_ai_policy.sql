@@ -266,7 +266,10 @@ BEGIN
 
       v_page_excerpt := left(coalesce(v_enrichment->>'page_excerpt',''),7000);
       -- Missing policy provenance is fail-closed; only explicit robots permission can route text to Gemini.
-      v_ai_input_allowed := (v_extraction->'evidence'->'_content_policy'->>'ai_input_allowed') = 'true';
+      v_ai_input_allowed := coalesce(
+        (v_extraction->'evidence'->'_content_policy'->>'ai_input_allowed') = 'true',
+        false
+      );
       SELECT coalesce(jsonb_agg(to_jsonb(field) ORDER BY field),'[]'::jsonb)
       INTO v_missing_fields
       FROM (
