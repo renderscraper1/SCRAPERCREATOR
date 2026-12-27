@@ -927,10 +927,15 @@ const PRODUCT_EXCERPT_STOP_LABELS = [
   "categor[ií]as?", "category", "subcategor[ií]a", "subcategory", "marca", "brand", "fabricante",
   "manufacturer", "vendor", "precio", "price", "tipo(?:\\s+de\\s+producto)?", "modelo",
   "condici[oó]n(?:\\s+del\\s+(?:[ií]tem|art[ií]culo))?", "formato(?:\\s+de\\s+venta)?",
-  "peso", "altura", "largo", "ancho", "color", "disponibilidad", "stock", "valoraciones",
-  "reviews", "descripci[oó]n", "description", "especificaciones", "specifications",
-  "beneficios", "uso", "referencia", "estado", "weight", "ean13", "volumen", "cantidad",
-  "presentaci[oó]n", "garant[ií]a",
+  "peso", "altura", "largo", "ancho", "color", "disponibilidad", "stock", "uso", "referencia",
+  "estado", "weight", "ean13", "volumen", "cantidad", "presentaci[oó]n", "garant[ií]a",
+].join("|");
+
+const PRODUCT_EXCERPT_STOP_HEADINGS = [
+  "valoraciones", "reviews", "descripci[oó]n", "description", "especificaciones",
+  "specifications", "beneficios", "productos relacionados", "productos recomendados",
+  "related products", "products related", "also you may like",
+  "tambien te puede interesar", "también te puede interesar", "te puede interesar",
 ].join("|");
 
 const PRODUCT_EXCERPT_RELATED_BOUNDARY =
@@ -945,7 +950,7 @@ function visibleExcerptLabelValues(
   const values = new Map<string, string>();
   const regex = new RegExp(
     "(?:^|\\s)(?:" + labelPattern + ")\\s*[:#]\\s*(.{1," + maxLength + "}?)" +
-    "(?=\\s+(?:" + PRODUCT_EXCERPT_STOP_LABELS + ")\\b(?:\\s*[:#])?|\\s+[$€£]\\s*\\d|$)",
+    "(?=\\s+(?:(?:" + PRODUCT_EXCERPT_STOP_LABELS + ")\\b\\s*[:#]|(?:" + PRODUCT_EXCERPT_STOP_HEADINGS + ")\\b)|\\s+[$€£]\\s*\\d|$)",
     "gi",
   );
   const lowerSource = source.toLocaleLowerCase("es-AR");
