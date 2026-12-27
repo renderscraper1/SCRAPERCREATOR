@@ -4,7 +4,7 @@ import {
   isClusterDomainEnabled,
   isClusterWorkerDispatchReady,
 } from "../_shared/cluster-gates.ts";
-import { robotsPolicyForUrl } from "../_shared/robots-policy.ts";
+import { hasExplicitAiInputPermission, robotsPolicyForUrl } from "../_shared/robots-policy.ts";
 
 type Dict = Record<string, unknown>;
 type ShardRow = {
@@ -557,8 +557,7 @@ async function acceptEnrichmentRequest(shard: ShardRow, body: Dict): Promise<Res
       return json({ error: "enrichment_page_url_domain_mismatch" }, 400);
     }
     const robots = await robotsPolicyForUrl(pageUrl, "UniversalProductExtractor");
-    aiInputAllowed = robots.allowed &&
-      !robots.contentSignals.some((signal) => signal.trim().toLowerCase() === "ai-input=no");
+    aiInputAllowed = robots.allowed && hasExplicitAiInputPermission(robots.contentSignals);
   } catch (error) {
     const reason = error instanceof Error ? error.message.slice(0, 120) : "robots_policy_unavailable";
     return json({ error: "enrichment_ai_input_policy_unavailable", reason, retryable: true }, 503);
