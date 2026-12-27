@@ -102,10 +102,10 @@ DECLARE
 BEGIN
   IF p_payload IS NULL OR jsonb_typeof(p_payload)<>'object'
      OR p_payload->>'schema_version' IS DISTINCT FROM '1'
-     OR jsonb_typeof(p_payload->'requested_fields')<>'array'
-     OR jsonb_typeof(p_payload->'fields')<>'object'
-     OR jsonb_typeof(p_payload->'field_evidence')<>'object'
-     OR jsonb_typeof(p_payload->'remaining_fields')<>'array' THEN
+     OR jsonb_typeof(p_payload->'requested_fields') IS DISTINCT FROM 'array'
+     OR jsonb_typeof(p_payload->'fields') IS DISTINCT FROM 'object'
+     OR jsonb_typeof(p_payload->'field_evidence') IS DISTINCT FROM 'object'
+     OR jsonb_typeof(p_payload->'remaining_fields') IS DISTINCT FROM 'array' THEN
     RAISE EXCEPTION 'invalid_central_enrichment_result_payload';
   END IF;
 
