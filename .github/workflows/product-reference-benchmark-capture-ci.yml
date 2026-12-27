@@ -1,0 +1,37 @@
+name: Product reference benchmark capture safety tests
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "supabase/functions/product-reference-benchmark-capture/**"
+      - "supabase/functions/_shared/robots-policy.ts"
+      - "supabase/functions/_shared/visit-time-policy.ts"
+      - "supabase/functions/_shared/fetch-diagnostics.ts"
+      - "supabase/functions/universal-product-extractor/extraction-core.ts"
+      - "supabase/migrations/*product_reference_benchmark_capture_worker.sql"
+      - ".github/workflows/product-reference-benchmark-capture-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark-capture-policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: 2.9.9
+      - name: Type-check dedicated benchmark worker
+        run: deno check supabase/functions/product-reference-benchmark-capture/index.ts
+      - name: Test benchmark capture safety policy
+        run: deno test supabase/functions/product-reference-benchmark-capture/capture-policy.test.ts
+      - name: Verify migration safety contract
+        shell: bash
+        run: |
+          ! grep -Eiq 'product_extractions|product_extraction_queue|html[[:space:]]+text' supabase/migrations/*product_reference_benchmark_capture_worker.sql
+          grep -q 'capture_lease_token' supabase/migrations/*product_reference_benchmark_capture_worker.sql
+          grep -q 'training ingestion is prohibited' supabase/migrations/*product_reference_benchmark_capture_worker.sql
