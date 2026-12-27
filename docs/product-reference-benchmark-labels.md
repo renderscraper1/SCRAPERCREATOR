@@ -61,7 +61,7 @@ The first controlled production capture was a single holdout canary. It is a tra
 Annotation and adjudication are handled by three service-role-only RPCs introduced by \`20261227043000_product_reference_annotation_workflow.sql\`:
 
 - \`record_product_reference_field_annotation(...)\` writes one individual observation. It accepts field values and their source/evidence, never an extractor result or strategy output. The page must already be captured, robots-allowed, confirmed as a product detail page, and have a completed family/variant review. Product-page evidence must point to the captured final/reference URL and match its SHA-256.
-- \`finalize_product_reference_field_label(...)\` creates the single canonical page/field label from the annotations for one round. Holdout fields require two distinct human annotators; model annotations do not count. If their values disagree, a separate human adjudicator must create a later-round annotation before a final label can be selected.
+- \`finalize_product_reference_field_label(...)\` creates the single canonical page/field label from the annotations for one round. Holdout pages reject model and deterministic annotations entirely. Every holdout field requires two distinct human annotators. If their values disagree, a separate human adjudicator must create a later-round annotation before a final label can be selected.
 - \`freeze_product_reference_benchmark_manifest(...)\` freezes only a complete manifest: expected page/domain counts match; all pages are captured and reviewed; all nine fields have labels; holdout fields have two distinct reviewers; restricted and holdout labels are evaluation-only; and there is no cross-split GTIN, family or family/variant leakage.
 
 ### Blind review and content restrictions
