@@ -1304,7 +1304,13 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
         continue;
       }
 
-      const ai=await geminiFallback(String(job.url),fieldsForAi,String(job.page_excerpt||""));
+      const aiInputAllowed = job.ai_input_allowed !== false;
+      const ai = aiInputAllowed
+        ? await geminiFallback(String(job.url),fieldsForAi,String(job.page_excerpt||""))
+        : {
+          used:false,error:null,input_tokens:0,output_tokens:0,fields:{},
+          skipped_fields:missingBefore,policy_denied:true,
+        };
       const aiError=String(ai.error||"");
       if(aiError==="gemini_api_key_not_configured"||aiError==="gemini_all_projects_temporarily_exhausted"||
         aiError==="gemini_rate_limited"||aiError==="gemini_quota_tracking_unavailable"){
@@ -1369,7 +1375,10 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
         ai_used:Boolean(ai.used)||Boolean(record.ai_used),ai_model:ai.model||record.ai_model||null,
         ai_input_tokens:Number(record.ai_input_tokens||0)+Number(ai.input_tokens||0),
         ai_output_tokens:Number(record.ai_output_tokens||0)+Number(ai.output_tokens||0),
-        last_error:effectiveMissing.length?"ai_returned_no_new_evidence":null,updated_at:now,fetched_at:now,
+        last_error:!aiInputAllowed&&effectiveMissing.length
+          ?"robots_content_signal_ai_input_denied"
+          :effectiveMissing.length?"ai_returned_no_new_evidence":null,
+        updated_at:now,fetched_at:now,
       };
       const updateResponse=await dbFetch("product_extractions?url=eq."+encodeURIComponent(job.url),{
         method:"PATCH",body:JSON.stringify(update),
@@ -1384,8 +1393,13 @@ async function processEnrichmentQueue(batchSize:number):Promise<Dict>{
         });
       }catch{/* persisted product fields remain the source of truth */}
       const queueResponse=await dbFetch("product_enrichment_queue?id=eq."+encodeURIComponent(job.id),{
-        method:"PATCH",body:JSON.stringify({status:"completed",locked_at:null,last_error:null,page_excerpt:"",
-          missing_fields:effectiveMissing,updated_at:now}),
+        method:"PATCH",body:JSON.stringify({
+          status:"completed",locked_at:null,
+          last_error:!aiInputAllowed&&effectiveMissing.length?"robots_content_signal_ai_input_denied":
+            effectiveMissing.length?"ai_returned_no_new_evidence":null,
+          page_excerpt:!aiInputAllowed&&effectiveMissing.length?String(job.page_excerpt||""):"",
+          missing_fields:effectiveMissing,updated_at:now,
+        }),
       });
       if(!queueResponse.ok)throw new Error("enrichment_queue_update_"+queueResponse.status);
       results.push({id:job.id,url:job.url,status:"completed",product_status:rawStatus,
@@ -1591,7 +1605,6 @@ async function submitWorkerEnrichmentHandoffs(requestedLimit = 1): Promise<Dict>
           method: "PATCH",
           body: JSON.stringify({
             status: "handoff_pending",
-            page_excerpt: "",
             locked_at: null,
             last_error: null,
             next_attempt_at: new Date(Date.now() + 6 * 60 * 60_000).toISOString(),
