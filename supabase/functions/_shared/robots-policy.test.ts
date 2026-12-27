@@ -206,10 +206,14 @@ Content-Signal: ai-train=no
 
 Deno.test("robots.txt redirects to an unrelated authority remain fail closed", async () => {
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => new Response(null, {
-    status: 302,
-    headers: { location: "https://unrelated-robots-host.example/robots.txt" },
-  });
+  const calls: string[] = [];
+  globalThis.fetch = async (input) => {
+    calls.push(String(input));
+    return new Response(null, {
+      status: 302,
+      headers: { location: "https://unrelated-robots-host.example/robots.txt" },
+    });
+  };
   try {
     let rejected = false;
     try {
@@ -220,7 +224,8 @@ Deno.test("robots.txt redirects to an unrelated authority remain fail closed", a
     } catch (error) {
       rejected = error instanceof Error && error.message === "robots_unavailable";
     }
-    assert(rejected, "An unrelated authority must not be fetched as a robots redirect target");
+    assert(rejected, "An unrelated authority must fail closed");
+    assert(calls.length === 1, "The extractor attempted to fetch an unrelated redirect authority");
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -304,6 +309,28 @@ Deno.test("robots.txt canonical www redirect loops fail closed", async () => {
       rejected = error instanceof Error && error.message === "robots_unavailable";
     }
     assert(rejected, "A redirect loop must fail closed");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+Deno.test("robots HTML bodies fail closed even when the content-type is mislabeled", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(
+    "<!doctype html><html><body>Welcome to the store</body></html>",
+    { status: 200, headers: { "content-type": "text/plain; charset=utf-8" } },
+  );
+  try {
+    let rejected = false;
+    try {
+      await robotsPolicyForUrl(
+        new URL("https://mislabelled-html-robots-test.example/products/1"),
+        "UniversalProductExtractor",
+      );
+    } catch (error) {
+      rejected = error instanceof Error && error.message === "robots_unavailable";
+    }
+    assert(rejected, "An HTML body must not be accepted as a robots policy because its header says text/plain");
   } finally {
     globalThis.fetch = originalFetch;
   }
