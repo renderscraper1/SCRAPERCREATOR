@@ -134,9 +134,18 @@ BEGIN
     SELECT 1
     FROM pg_catalog.pg_auth_members AS m
     WHERE m.member = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'agent_gateway_owner')
-       OR m.roleid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'agent_gateway_owner')
   ) THEN
-    RAISE EXCEPTION 'gateway function owner must not inherit or grant membership in other roles';
+    RAISE EXCEPTION 'gateway function owner must not inherit membership in other roles';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_auth_members AS m
+    JOIN pg_catalog.pg_roles AS member_role ON member_role.oid = m.member
+    WHERE m.roleid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'agent_gateway_owner')
+      AND member_role.rolname IN ('anon','authenticated','service_role','authenticator')
+  ) THEN
+    RAISE EXCEPTION 'application/API roles must not be able to SET ROLE to agent_gateway_owner';
   END IF;
 
   -- ACL contract: only authenticated users can execute the public facade.
