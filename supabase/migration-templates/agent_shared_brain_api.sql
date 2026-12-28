@@ -1143,6 +1143,12 @@ GRANT EXECUTE ON FUNCTION public.agent_append_event(text, text, jsonb, text, big
 GRANT EXECUTE ON FUNCTION public.agent_save_checkpoint(jsonb, bigint, uuid) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.agent_update_task_status(text, text, text, bigint, uuid) TO authenticated;
 
+COMMENT ON FUNCTION public.agent_whoami() IS 'Returns only the logical agent principal and the authenticated connection bound to auth.uid().';
+COMMENT ON FUNCTION public.agent_startup_packet(text) IS 'Read-only task-scoped startup packet for the authenticated agent.';
+COMMENT ON FUNCTION public.agent_claim_task(text, uuid) IS 'Atomically claims a task with a per-connection idempotency key and fencing generation.';
+COMMENT ON FUNCTION public.agent_append_event(text, text, jsonb, text, bigint, jsonb, text[], uuid) IS 'Appends a bounded continuity event with authenticated actor attribution in the same transaction.';
+COMMENT ON FUNCTION public.agent_save_checkpoint(jsonb, bigint, uuid) IS 'Saves a task-scoped checkpoint only while the authenticated connection holds the active lease.';
+
 -- Transfer function ownership after all definitions and grants are in place.
 -- Public wrappers now execute with this non-login, NOBYPASSRLS role rather than postgres.
 ALTER FUNCTION private.agent_actor_context() OWNER TO agent_gateway_owner;
@@ -1165,8 +1171,3 @@ ALTER FUNCTION public.agent_update_task_status(text, text, text, bigint, uuid) O
 
 REVOKE CREATE ON SCHEMA private, public FROM agent_gateway_owner;
 
-COMMENT ON FUNCTION public.agent_whoami() IS 'Returns only the logical agent principal and the authenticated connection bound to auth.uid().';
-COMMENT ON FUNCTION public.agent_startup_packet(text) IS 'Read-only task-scoped startup packet for the authenticated agent.';
-COMMENT ON FUNCTION public.agent_claim_task(text, uuid) IS 'Atomically claims a task with a per-connection idempotency key and fencing generation.';
-COMMENT ON FUNCTION public.agent_append_event(text, text, jsonb, text, bigint, jsonb, text[], uuid) IS 'Appends a bounded continuity event with authenticated actor attribution in the same transaction.';
-COMMENT ON FUNCTION public.agent_save_checkpoint(jsonb, bigint, uuid) IS 'Saves a task-scoped checkpoint only while the authenticated connection holds the active lease.';
