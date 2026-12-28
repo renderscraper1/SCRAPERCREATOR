@@ -36,6 +36,9 @@ cp "$ROOT_DIR/deno.json" "$WORK_DIR/deno.json"
 cp "$ROOT_DIR/supabase/functions/agent-shared-brain-mcp/index.ts" \
   "$WORK_DIR/supabase/functions/agent-shared-brain-mcp/index.ts"
 
+# Generate a disposable ES256 JWK in the temporary project; never commit or reuse it.
+(cd "$WORK_DIR" && supabase gen signing-key --algorithm ES256)
+
 cat > "$WORK_DIR/supabase/migrations/20261225000000_mcp_oauth_e2e_extensions.sql" <<'SQL'
 CREATE SCHEMA IF NOT EXISTS extensions;
 CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
