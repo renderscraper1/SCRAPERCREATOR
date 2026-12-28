@@ -21,8 +21,16 @@ const consolePackageSource = await readFile(
   new URL("../apps/agent-console/package.json", import.meta.url),
   "utf8",
 );
-const renderBlueprint = await readFile(
-  new URL("../render.yaml", import.meta.url),
+const freeBridgeSource = await readFile(
+  new URL("../apps/agent-console/src/FreeBridge.jsx", import.meta.url),
+  "utf8",
+);
+const freeBridgeStyles = await readFile(
+  new URL("../apps/agent-console/src/free-bridge.css", import.meta.url),
+  "utf8",
+);
+const agentConsoleReadme = await readFile(
+  new URL("../apps/agent-console/README.md", import.meta.url),
   "utf8",
 );
 
@@ -123,13 +131,32 @@ test("the OAuth console prevents open redirects and uses only a publishable brow
 });
 
 
-test("the agent console Render blueprint is static, free of backend compute and has safe SPA routing", async () => {
-  expect(renderBlueprint).toContain("runtime: static");
-  expect(renderBlueprint).toContain("rootDir: apps/agent-console");
-  expect(renderBlueprint).toContain("staticPublishPath: dist");
-  expect(renderBlueprint).toContain("source: /*");
-  expect(renderBlueprint).toContain("destination: /index.html");
-  expect(renderBlueprint).toContain("VITE_SUPABASE_PUBLISHABLE_KEY");
-  expect(renderBlueprint).not.toMatch(/service_role|SERVICE_ROLE|SECRET_KEY/i);
-  expect(renderBlueprint).not.toContain("plan:");
+test("the primary agent console route supports personal ChatGPT Free through explicit manual handoff", async () => {
+  expect(consoleSource).toContain('path === "/bridge"');
+  expect(consoleSource).toContain("FreeBridgePage");
+  expect(freeBridgeSource).toContain('supabase.auth.getUser()');
+  expect(freeBridgeSource).toContain('supabase.rpc("agent_whoami")');
+  expect(freeBridgeSource).toContain('supabase.rpc("agent_list_claimable_tasks"');
+  expect(freeBridgeSource).toContain('supabase.rpc("agent_claim_task"');
+  expect(freeBridgeSource).toContain('supabase.rpc("agent_startup_packet"');
+  expect(freeBridgeSource).toContain("navigator.clipboard.writeText(prompt)");
+  expect(freeBridgeSource).toContain('handoff: "manual_chatgpt_free"');
+  expect(freeBridgeSource).toContain('supabase.rpc("agent_append_event"');
+  expect(freeBridgeSource).toContain('supabase.rpc("agent_save_checkpoint"');
+  expect(freeBridgeSource).toContain('supabase.rpc("agent_update_task_status"');
+  expect(freeBridgeSource).toContain('supabase.rpc("agent_renew_task_lease"');
+  expect(freeBridgeSource).toContain("supabase.auth.signOut()");
+  expect(freeBridgeSource).not.toMatch(/SERVICE_ROLE|SECRET_KEY|service_role|OPENAI_API_KEY/i);
+  expect(freeBridgeStyles.length).toBeGreaterThan(1000);
+  expect(agentConsoleReadme).toContain("ChatGPT Free manual handoff");
+  expect(agentConsoleReadme).toContain("manual copy/paste bridge");
+  expect(agentConsoleReadme).toContain("Do not add dependencies on");
+});
+
+test("the ChatGPT Free path does not rely on the optional OAuth/MCP flow", async () => {
+  expect(consoleSource).toContain('if (path === "/oauth/consent") return <ConsentPage />');
+  expect(consoleSource).toContain('if (path === "/bridge" || path === "/workspace") return <FreeBridgePage />');
+  expect(freeBridgeSource).not.toContain("oauth.");
+  expect(freeBridgeSource).not.toContain("MCP_URL");
+  expect(freeBridgeSource).not.toContain("OPENAI_API_KEY");
 });
