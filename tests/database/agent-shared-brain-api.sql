@@ -68,6 +68,13 @@ VALUES
     'Only coordinator acceptance may set completed.',
     'Claim, append evidence, then attempt a forbidden completion.',
     ARRAY[]::text[], jsonb_build_object('test', 'worker-acceptance-boundary')
+  ),
+  (
+    'scrapercreator', 'SC-API-WORKER-DEPENDENT-CHILD', 'Child task waits for coordinator acceptance',
+    'queued', 4, 'Verify submitted work does not unlock dependencies.',
+    'Only the completed parent makes this task claimable.',
+    'Wait for coordinator acceptance of the parent task.',
+    ARRAY['SC-API-WORKER-CANNOT-ACCEPT']::text[], jsonb_build_object('test', 'submitted-is-not-accepted')
   );
 
 RESET ROLE;
@@ -87,6 +94,7 @@ DECLARE
   v_status jsonb;
   v_worker_claim jsonb;
   v_worker_task jsonb;
+  v_worker_event jsonb;
   v_reclaim jsonb;
   v_release jsonb;
   v_event_id uuid;
@@ -357,14 +365,26 @@ BEGIN
 
   v_status := public.agent_update_task_status(
     'SC-API-LEASE-TEST-1',
-    'completed',
+    'submitted',
     NULL,
     v_generation,
     '20000000-0000-4000-8000-000000000009'
   );
   IF v_status->>'updated' IS DISTINCT FROM 'true'
+     OR v_status->>'status' IS DISTINCT FROM 'submitted' THEN
+    RAISE EXCEPTION 'worker/report submission state did not succeed';
+  END IF;
+
+  v_status := public.agent_update_task_status(
+    'SC-API-LEASE-TEST-1',
+    'completed',
+    NULL,
+    NULL,
+    '20000000-0000-4000-8000-000000000014'
+  );
+  IF v_status->>'updated' IS DISTINCT FROM 'true'
      OR v_status->>'status' IS DISTINCT FROM 'completed' THEN
-    RAISE EXCEPTION 'task status update did not succeed';
+    RAISE EXCEPTION 'coordinator acceptance of a submitted task did not succeed';
   END IF;
 
   -- A released or superseded fencing token cannot append another write.
@@ -401,22 +421,70 @@ BEGIN
     RAISE EXCEPTION 'worker must be able to claim its own operational task';
   END IF;
 
+  v_worker_event := public.agent_append_event(
+    'progress',
+    'Worker submitted evidence before coordinator review.',
+    jsonb_build_object('report','Example worker report','submitted_via','contract_test'),
+    'SC-API-WORKER-CANNOT-ACCEPT',
+    (v_worker_claim->>'lease_generation')::bigint,
+    '{}'::jsonb,
+    ARRAY['test','report'],
+    '20000000-0000-4000-8000-000000000013'
+  );
+  IF v_worker_event->>'created' IS DISTINCT FROM 'true' THEN
+    RAISE EXCEPTION 'worker report evidence was not recorded';
+  END IF;
+
+  v_worker_status := public.agent_update_task_status(
+    'SC-API-WORKER-CANNOT-ACCEPT',
+    'submitted',
+    NULL,
+    (v_worker_claim->>'lease_generation')::bigint,
+    '20000000-0000-4000-8000-000000000015'
+  );
+  IF v_worker_status->>'status' IS DISTINCT FROM 'submitted' THEN
+    RAISE EXCEPTION 'worker could not submit its task for coordinator review';
+  END IF;
+
   BEGIN
     PERFORM public.agent_update_task_status(
       'SC-API-WORKER-CANNOT-ACCEPT',
       'completed',
       NULL,
-      (v_worker_claim->>'lease_generation')::bigint,
-      '20000000-0000-4000-8000-000000000013'
+      NULL,
+      '20000000-0000-4000-8000-000000000016'
     );
-    RAISE EXCEPTION 'worker must not complete/accept its own task';
+    RAISE EXCEPTION 'worker must not complete/accept its own submitted task';
   EXCEPTION WHEN SQLSTATE '42501' THEN
     NULL;
   END;
 
   v_worker_task := public.agent_read_task('SC-API-WORKER-CANNOT-ACCEPT');
-  IF v_worker_task->>'status' IS DISTINCT FROM 'in_progress' THEN
-    RAISE EXCEPTION 'denied worker acceptance must leave the task in progress';
+  IF v_worker_task->>'status' IS DISTINCT FROM 'submitted' THEN
+    RAISE EXCEPTION 'denied worker acceptance must leave the task submitted';
+  END IF;
+
+  -- A submitted dependency must remain unavailable until REY accepts it.
+  PERFORM set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000001', true);
+  v_claimable := public.agent_list_claimable_tasks(20);
+  IF v_claimable @> '[{"task_id":"SC-API-WORKER-DEPENDENT-CHILD"}]'::jsonb THEN
+    RAISE EXCEPTION 'submitted work must not unlock dependent tasks';
+  END IF;
+
+  v_status := public.agent_update_task_status(
+    'SC-API-WORKER-CANNOT-ACCEPT',
+    'completed',
+    NULL,
+    NULL,
+    '20000000-0000-4000-8000-000000000017'
+  );
+  IF v_status->>'status' IS DISTINCT FROM 'completed' THEN
+    RAISE EXCEPTION 'coordinator could not accept the submitted worker task without taking its lease';
+  END IF;
+
+  v_claimable := public.agent_list_claimable_tasks(20);
+  IF NOT (v_claimable @> '[{"task_id":"SC-API-WORKER-DEPENDENT-CHILD"}]'::jsonb) THEN
+    RAISE EXCEPTION 'coordinator acceptance did not unlock the dependent task';
   END IF;
 
   -- memory.read is deliberately project-wide: workers collaborate through shared memory.
