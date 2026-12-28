@@ -48,8 +48,12 @@ function LoginPage() {
       if (active && data.user) window.location.replace(nextPath);
     }
     void redirectIfSignedIn();
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "SIGNED_IN" && session?.user) window.location.replace(nextPath);
+    });
     return () => {
       active = false;
+      subscription.unsubscribe();
     };
   }, [nextPath]);
 
@@ -196,7 +200,7 @@ function ConsentPage() {
   async function changeAccount() {
     if (busy) return;
     setBusy(true);
-    await supabase.auth.signOut();
+    await supabase.auth.signOut({ scope: "local" });
     const next = `${window.location.pathname}${window.location.search}`;
     window.location.replace(`/login?next=${encodeURIComponent(safeNextPath(next, "/"))}`);
   }
@@ -331,7 +335,7 @@ function IdentityPage() {
   }, []);
 
   async function signOut() {
-    await supabase.auth.signOut();
+    await supabase.auth.signOut({ scope: "local" });
     window.location.replace(`/login?next=${encodeURIComponent(identityPath)}`);
   }
 
