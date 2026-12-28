@@ -5,6 +5,7 @@ DECLARE
   legacy_global_id uuid;
   enriched_global_id uuid;
   enriched_status text;
+  identity_verified boolean;
   offers_count integer;
   v_review_status text;
   new_global_id uuid;
@@ -27,21 +28,59 @@ BEGIN
     RAISE EXCEPTION 'baseline did not capture the legacy global product link';
   END IF;
 
-  SELECT global_product_id,identity_status
-  INTO enriched_global_id,enriched_status
+  SELECT global_product_id
+  INTO enriched_global_id
   FROM public.product_extractions_enriched
   WHERE url='https://legacy-shop.example/product/dove-400';
 
-  IF enriched_global_id IS NOT NULL OR enriched_status <> 'legacy_gtin_checksum_only' THEN
-    RAISE EXCEPTION 'legacy checksum-only link must be hidden from trusted enriched data';
+  IF enriched_global_id IS DISTINCT FROM legacy_global_id THEN
+    RAISE EXCEPTION 'legacy compatibility view changed global_product_id: expected %, got %',
+      legacy_global_id,enriched_global_id;
+  END IF;
+
+  SELECT product_identity_status,ean_identity_verified
+  INTO enriched_status,identity_verified
+  FROM public.product_extractions_enriched_legacy
+  WHERE url='https://legacy-shop.example/product/dove-400';
+
+  IF enriched_status IS DISTINCT FROM 'legacy_gtin_checksum_only'
+     OR identity_verified IS DISTINCT FROM false THEN
+    RAISE EXCEPTION 'legacy enriched sidecar must label checksum-only link and keep proof false; status %, verified %',
+      enriched_status,identity_verified;
   END IF;
 
   SELECT count(*) INTO offers_count
   FROM public.global_product_offers
   WHERE url='https://legacy-shop.example/product/dove-400';
 
+  IF offers_count <> 1 THEN
+    RAISE EXCEPTION 'legacy compatibility view must preserve the existing offer';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM public.global_product_offers_legacy
+    WHERE url='https://legacy-shop.example/product/dove-400'
+      AND product_identity_verified IS FALSE
+      AND product_identity_status='legacy_gtin_checksum_only'
+  ) THEN
+    RAISE EXCEPTION 'legacy offer must be explicitly marked unverified';
+  END IF;
+
+  SELECT global_product_id,identity_status
+  INTO enriched_global_id,enriched_status
+  FROM public.product_extractions_enriched_trusted
+  WHERE url='https://legacy-shop.example/product/dove-400';
+
+  IF enriched_global_id IS NOT NULL THEN
+    RAISE EXCEPTION 'trusted enriched view must mask checksum-only legacy links';
+  END IF;
+
+  SELECT count(*) INTO offers_count
+  FROM public.global_product_offers_trusted
+  WHERE url='https://legacy-shop.example/product/dove-400';
+
   IF offers_count <> 0 THEN
-    RAISE EXCEPTION 'legacy checksum-only link must not appear as a trusted offer';
+    RAISE EXCEPTION 'checksum-only legacy links must not appear in trusted offers';
   END IF;
 
   SELECT v.review_status INTO v_review_status
@@ -53,13 +92,137 @@ BEGIN
   END IF;
 
   IF EXISTS (
-    SELECT 1 FROM public.global_product_attribute_consensus
+    SELECT 1 FROM public.global_product_attribute_consensus_trusted
     WHERE global_product_id=legacy_global_id
   ) THEN
-    RAISE EXCEPTION 'unverified legacy link must not contribute to cross-store consensus';
+    RAISE EXCEPTION 'unverified legacy link must not contribute to trusted cross-store consensus';
   END IF;
 END;
 $test$;
+
+
+-- A routine enrichment update may name identity columns in SET without
+-- changing their values. That must not erase an existing legacy association.
+SET ROLE service_role;
+UPDATE public.product_extractions
+SET ean=ean,
+    ean_verified=ean_verified,
+    ean_identity_verified=ean_identity_verified,
+    name=name,
+    brand=brand
+WHERE url='https://legacy-shop.example/product/dove-400';
+RESET ROLE;
+
+DO $test$
+DECLARE
+  expected_global_id uuid;
+  current_global_id uuid;
+  offers_count integer;
+  history_count integer;
+  proof_value boolean;
+BEGIN
+  SELECT global_product_id INTO expected_global_id
+  FROM public.gtin_identity_fixture_baseline
+  WHERE url='https://legacy-shop.example/product/dove-400';
+  SELECT global_product_id,ean_identity_verified
+  INTO current_global_id,proof_value
+  FROM public.product_extractions
+  WHERE url='https://legacy-shop.example/product/dove-400';
+
+  SELECT count(*) INTO offers_count
+  FROM public.global_product_offers
+  WHERE url='https://legacy-shop.example/product/dove-400';
+  SELECT count(*) INTO history_count
+  FROM public.product_global_identity_history
+  WHERE product_extraction_id=(
+    SELECT id FROM public.product_extractions
+    WHERE url='https://legacy-shop.example/product/dove-400'
+  );
+
+  IF current_global_id IS DISTINCT FROM expected_global_id
+     OR proof_value IS DISTINCT FROM false
+     OR offers_count <> 1
+     OR history_count <> 0 THEN
+    RAISE EXCEPTION 'routine enrichment must preserve the legacy link and offer without creating history; link %, offer count %, history count %, verified %',
+      current_global_id,offers_count,history_count,proof_value;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM public.product_extractions_enriched_legacy
+    WHERE url='https://legacy-shop.example/product/dove-400'
+      AND product_identity_status='legacy_gtin_checksum_only'
+      AND ean_identity_verified IS FALSE
+  ) THEN
+    RAISE EXCEPTION 'retained legacy association must remain explicitly marked unverified';
+  END IF;
+END;
+$test$;
+
+-- A real EAN change archives the old link and removes it from current offers.
+SET ROLE service_role;
+UPDATE public.product_extractions
+SET ean='8445290114174'
+WHERE url='https://legacy-shop.example/product/dove-400';
+RESET ROLE;
+
+DO $test$
+DECLARE
+  legacy_id uuid;
+  legacy_global_id uuid;
+  current_global_id uuid;
+  offers_count integer;
+BEGIN
+  SELECT pe.id,b.global_product_id
+  INTO legacy_id,legacy_global_id
+  FROM public.gtin_identity_fixture_baseline b
+  JOIN public.product_extractions pe ON pe.url=b.url
+  WHERE b.url='https://legacy-shop.example/product/dove-400';
+
+  SELECT global_product_id INTO current_global_id
+  FROM public.product_extractions
+  WHERE id=legacy_id;
+  SELECT count(*) INTO offers_count
+  FROM public.global_product_offers
+  WHERE url='https://legacy-shop.example/product/dove-400';
+
+  IF current_global_id IS NOT NULL OR offers_count <> 0 THEN
+    RAISE EXCEPTION 'changed identity must not continue presenting the prior global link or offer as current';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM public.product_global_identity_history
+    WHERE product_extraction_id=legacy_id
+      AND previous_global_product_id=legacy_global_id
+      AND previous_ean='7791293051017'
+      AND previous_name='Dove Bond Intense Repair 400 Ml'
+      AND previous_brand='Dove'
+      AND previous_ean_identity_verified IS FALSE
+      AND current_ean='8445290114174'
+      AND change_reason='identity_attributes_changed'
+      AND changed_fields @> ARRAY['ean']::text[]
+      AND changed_by_role='service_role'
+  ) THEN
+    RAISE EXCEPTION 'changed legacy association was not preserved as an auditable historical record';
+  END IF;
+END;
+$test$;
+
+-- Verify the operational role can read retained history under RLS.
+SET ROLE service_role;
+DO $test$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM public.product_global_identity_history
+    WHERE previous_ean='7791293051017'
+      AND current_ean='8445290114174'
+      AND changed_by_role='service_role'
+  ) THEN
+    RAISE EXCEPTION 'service_role must be able to read the retained identity history under RLS';
+  END IF;
+END;
+$test$;
+RESET ROLE;
 
 -- A valid check digit is not enough to create a global identity.
 INSERT INTO public.product_extractions(url,domain,ean,ean_verified,name,brand)
@@ -89,6 +252,29 @@ BEGIN
   END IF;
   IF status_value='gtin_confirmed' THEN
     RAISE EXCEPTION 'checksum-only row was incorrectly marked gtin_confirmed';
+  END IF;
+END;
+$test$;
+
+
+-- An unchanged update on a newly discovered checksum-only row must not
+-- create a global link or upgrade its proof status.
+SET ROLE service_role;
+UPDATE public.product_extractions
+SET ean=ean,
+    ean_verified=ean_verified,
+    name=name,
+    brand=brand
+WHERE url='https://new-shop.example/product/nescafe-gold';
+RESET ROLE;
+
+DO $test$
+BEGIN
+  IF (SELECT global_product_id FROM public.product_extractions
+      WHERE url='https://new-shop.example/product/nescafe-gold') IS NOT NULL
+     OR (SELECT ean_identity_verified FROM public.product_extractions
+         WHERE url='https://new-shop.example/product/nescafe-gold') IS DISTINCT FROM false THEN
+    RAISE EXCEPTION 'routine update must not invent a global identity for an unverified new row';
   END IF;
 END;
 $test$;
@@ -236,24 +422,106 @@ BEGIN
   FROM public.global_product_offers
   WHERE url='https://new-shop.example/product/nescafe-gold';
 
+  IF offers_count <> 1 OR NOT EXISTS (
+    SELECT 1 FROM public.global_product_offers_legacy
+    WHERE url='https://new-shop.example/product/nescafe-gold'
+      AND product_identity_verified IS TRUE
+  ) THEN
+    RAISE EXCEPTION 'verified identity must appear in compatibility offers with proof status';
+  END IF;
+
+  SELECT count(*) INTO offers_count
+  FROM public.global_product_offers_trusted
+  WHERE url='https://new-shop.example/product/nescafe-gold';
+
   IF offers_count <> 1 THEN
-    RAISE EXCEPTION 'verified identity must appear in global product offers';
+    RAISE EXCEPTION 'verified identity must appear in trusted global product offers';
+  END IF;
+END;
+$test$;
+
+
+-- A routine enrichment refresh preserves an already verified current identity.
+SET ROLE service_role;
+UPDATE public.product_extractions
+SET ean=ean,
+    ean_verified=ean_verified,
+    ean_identity_verified=ean_identity_verified,
+    name=name,
+    brand=brand
+WHERE url='https://new-shop.example/product/nescafe-gold';
+RESET ROLE;
+
+DO $test$
+DECLARE
+  product_id uuid;
+  global_id uuid;
+  offers_count integer;
+  trusted_count integer;
+  history_count integer;
+BEGIN
+  SELECT id,global_product_id INTO product_id,global_id
+  FROM public.product_extractions
+  WHERE url='https://new-shop.example/product/nescafe-gold';
+  SELECT count(*) INTO offers_count
+  FROM public.global_product_offers
+  WHERE url='https://new-shop.example/product/nescafe-gold';
+  SELECT count(*) INTO trusted_count
+  FROM public.global_product_offers_trusted
+  WHERE url='https://new-shop.example/product/nescafe-gold';
+  SELECT count(*) INTO history_count
+  FROM public.product_global_identity_history
+  WHERE product_extraction_id=product_id;
+
+  IF global_id IS NULL OR offers_count <> 1 OR trusted_count <> 1 OR history_count <> 0 THEN
+    RAISE EXCEPTION 'routine enrichment must preserve verified link and offers; current %, offers %, trusted %, history %',
+      global_id,offers_count,trusted_count,history_count;
   END IF;
 END;
 $test$;
 
 -- Changing the product name invalidates an earlier identity proof too.
+SET ROLE service_role;
 UPDATE public.product_extractions
 SET name='Unrelated Replacement Product'
 WHERE url='https://new-shop.example/product/nescafe-gold';
+RESET ROLE;
 
 DO $test$
+DECLARE
+  product_id uuid;
+  old_global_id uuid;
+  archived_count integer;
+  trusted_count integer;
 BEGIN
+  SELECT id INTO product_id
+  FROM public.product_extractions
+  WHERE url='https://new-shop.example/product/nescafe-gold';
+  SELECT previous_global_product_id INTO old_global_id
+  FROM public.product_global_identity_history
+  WHERE product_extraction_id=product_id
+  ORDER BY changed_at DESC
+  LIMIT 1;
+  SELECT count(*) INTO archived_count
+  FROM public.product_global_identity_history
+  WHERE product_extraction_id=product_id
+    AND previous_ean='8445290114174'
+    AND previous_name='Nescafe Cafe Gold Intenso 250 G'
+    AND previous_ean_identity_verified IS TRUE
+    AND change_reason='identity_attributes_changed'
+    AND changed_by_role='service_role';
+  SELECT count(*) INTO trusted_count
+  FROM public.global_product_offers_trusted
+  WHERE url='https://new-shop.example/product/nescafe-gold';
+
   IF (SELECT ean_identity_verified FROM public.product_extractions
-      WHERE url='https://new-shop.example/product/nescafe-gold') IS DISTINCT FROM false
+      WHERE id=product_id) IS DISTINCT FROM false
      OR (SELECT global_product_id FROM public.product_extractions
-         WHERE url='https://new-shop.example/product/nescafe-gold') IS NOT NULL THEN
-    RAISE EXCEPTION 'changing product name must invalidate the prior GTIN identity proof';
+         WHERE id=product_id) IS NOT NULL
+     OR old_global_id IS NULL
+     OR archived_count <> 1
+     OR trusted_count <> 0 THEN
+    RAISE EXCEPTION 'changing product name must revoke proof, archive the previous link, and remove it from trusted offers';
   END IF;
 END;
 $test$;
@@ -275,9 +543,11 @@ FROM public.verify_product_gtin_identity(
 RESET ROLE;
 
 -- Changing the GTIN invalidates old proof and removes the trusted global link.
+SET ROLE service_role;
 UPDATE public.product_extractions
 SET ean='7791293051017'
 WHERE url='https://new-shop.example/product/nescafe-gold';
+RESET ROLE;
 
 DO $test$
 DECLARE
@@ -302,7 +572,22 @@ BEGIN
   WHERE url='https://new-shop.example/product/nescafe-gold';
 
   IF offers_count <> 0 THEN
-    RAISE EXCEPTION 'changed, unverified GTIN must not remain in trusted offers';
+    RAISE EXCEPTION 'changed, unverified GTIN must not remain in current offers';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM public.product_global_identity_history h
+    JOIN public.product_extractions p ON p.id=h.product_extraction_id
+    WHERE p.url='https://new-shop.example/product/nescafe-gold'
+      AND h.previous_ean='8445290114174'
+      AND h.previous_name='Unrelated Replacement Product'
+      AND h.previous_ean_identity_verified IS TRUE
+      AND h.current_ean='7791293051017'
+      AND h.change_reason='identity_attributes_changed'
+      AND h.changed_fields @> ARRAY['ean']::text[]
+      AND h.changed_by_role='service_role'
+  ) THEN
+    RAISE EXCEPTION 'changing the GTIN must retain the previously verified global link in history';
   END IF;
 END;
 $test$;
@@ -318,6 +603,30 @@ BEGIN
   IF NOT has_function_privilege('service_role',
        'public.verify_product_gtin_identity(text,text,jsonb)','EXECUTE') THEN
     RAISE EXCEPTION 'service_role must be able to execute GTIN identity verification';
+  END IF;
+
+  IF has_function_privilege('anon',
+       'public.sync_product_global_identity()','EXECUTE')
+     OR has_function_privilege('authenticated',
+       'public.sync_product_global_identity()','EXECUTE')
+     OR NOT has_function_privilege('service_role',
+       'public.sync_product_global_identity()','EXECUTE') THEN
+    RAISE EXCEPTION 'trigger identity function must be restricted to service_role';
+  END IF;
+
+  IF has_table_privilege('anon',
+       'public.product_global_identity_history','SELECT')
+     OR has_table_privilege('authenticated',
+       'public.product_global_identity_history','SELECT')
+     OR NOT has_table_privilege('service_role',
+       'public.product_global_identity_history','SELECT')
+     OR NOT has_table_privilege('service_role',
+       'public.product_global_identity_history','INSERT')
+     OR has_table_privilege('service_role',
+       'public.product_global_identity_history','UPDATE')
+     OR has_table_privilege('service_role',
+       'public.product_global_identity_history','DELETE') THEN
+    RAISE EXCEPTION 'identity history must be readable/appendable only by service_role';
   END IF;
 END;
 $test$;

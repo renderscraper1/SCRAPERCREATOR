@@ -52,6 +52,61 @@ BEGIN
 END
 $constraint$;
 
+
+-- Keep a durable audit record when a previously linked product changes identity.
+-- This table is intentionally append-only for service_role: history is not a
+-- current global identity and must never be used by trusted offer views.
+CREATE TABLE IF NOT EXISTS public.product_global_identity_history (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  product_extraction_id uuid NOT NULL
+    REFERENCES public.product_extractions(id) ON DELETE RESTRICT,
+  previous_global_product_id uuid NOT NULL
+    REFERENCES public.global_products(id) ON DELETE RESTRICT,
+  previous_ean text,
+  previous_ean_verified boolean NOT NULL,
+  previous_ean_identity_verified boolean NOT NULL,
+  previous_ean_identity_verified_at timestamptz,
+  previous_ean_identity_verification_source text,
+  previous_ean_identity_verification_evidence jsonb NOT NULL DEFAULT '{}'::jsonb,
+  previous_name text,
+  previous_brand text,
+  previous_identity_status text,
+  previous_identity_confidence numeric,
+  current_ean text,
+  current_name text,
+  current_brand text,
+  change_reason text NOT NULL
+    CHECK (change_reason IN ('identity_attributes_changed', 'identity_verification_revoked')),
+  changed_fields text[] NOT NULL,
+  changed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  changed_by_role text NOT NULL DEFAULT current_user
+);
+
+CREATE INDEX IF NOT EXISTS product_global_identity_history_extraction_idx
+  ON public.product_global_identity_history(product_extraction_id, changed_at DESC);
+
+ALTER TABLE public.product_global_identity_history ENABLE ROW LEVEL SECURITY;
+
+-- RLS is intentionally explicit: service_role can read/append history without
+-- granting any table access to client roles or UPDATE/DELETE capability.
+DROP POLICY IF EXISTS product_global_identity_history_service_role_select
+  ON public.product_global_identity_history;
+CREATE POLICY product_global_identity_history_service_role_select
+  ON public.product_global_identity_history
+  FOR SELECT TO service_role
+  USING (true);
+
+DROP POLICY IF EXISTS product_global_identity_history_service_role_insert
+  ON public.product_global_identity_history;
+CREATE POLICY product_global_identity_history_service_role_insert
+  ON public.product_global_identity_history
+  FOR INSERT TO service_role
+  WITH CHECK (true);
+
+REVOKE ALL ON TABLE public.product_global_identity_history
+  FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT ON TABLE public.product_global_identity_history TO service_role;
+
 CREATE OR REPLACE FUNCTION public.sync_product_global_identity()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -66,17 +121,82 @@ DECLARE
   v_name_norm text;
   v_candidate_key text;
   v_reference_gtin text;
+  v_identity_attributes_changed boolean := false;
+  v_identity_proof_revoked boolean := false;
 BEGIN
-  -- Changing the GTIN, product name or brand invalidates prior identity proof.
-  IF TG_OP = 'UPDATE' AND (
-    NEW.ean IS DISTINCT FROM OLD.ean
-    OR NEW.name IS DISTINCT FROM OLD.name
-    OR NEW.brand IS DISTINCT FROM OLD.brand
-  ) THEN
-    NEW.ean_identity_verified := false;
-    NEW.ean_identity_verified_at := NULL;
-    NEW.ean_identity_verification_source := NULL;
-    NEW.ean_identity_verification_evidence := '{}'::jsonb;
+  IF TG_OP = 'UPDATE' THEN
+    v_identity_attributes_changed :=
+      NEW.ean IS DISTINCT FROM OLD.ean
+      OR NEW.name IS DISTINCT FROM OLD.name
+      OR NEW.brand IS DISTINCT FROM OLD.brand;
+
+    v_identity_proof_revoked :=
+      NOT v_identity_attributes_changed
+      AND OLD.ean_identity_verified IS TRUE
+      AND COALESCE(NEW.ean_identity_verified, false) IS FALSE;
+
+    -- Snapshot the previous association before it is removed from the current
+    -- row. A historic link is retained for audit, never promoted as current.
+    IF OLD.global_product_id IS NOT NULL
+       AND (v_identity_attributes_changed OR v_identity_proof_revoked) THEN
+      INSERT INTO public.product_global_identity_history (
+        product_extraction_id,
+        previous_global_product_id,
+        previous_ean,
+        previous_ean_verified,
+        previous_ean_identity_verified,
+        previous_ean_identity_verified_at,
+        previous_ean_identity_verification_source,
+        previous_ean_identity_verification_evidence,
+        previous_name,
+        previous_brand,
+        previous_identity_status,
+        previous_identity_confidence,
+        current_ean,
+        current_name,
+        current_brand,
+        change_reason,
+        changed_fields,
+        changed_by_role
+      ) VALUES (
+        OLD.id,
+        OLD.global_product_id,
+        OLD.ean,
+        COALESCE(OLD.ean_verified, false),
+        COALESCE(OLD.ean_identity_verified, false),
+        OLD.ean_identity_verified_at,
+        OLD.ean_identity_verification_source,
+        COALESCE(OLD.ean_identity_verification_evidence, '{}'::jsonb),
+        OLD.name,
+        OLD.brand,
+        OLD.identity_status,
+        OLD.identity_confidence,
+        NEW.ean,
+        NEW.name,
+        NEW.brand,
+        CASE
+          WHEN v_identity_attributes_changed THEN 'identity_attributes_changed'
+          ELSE 'identity_verification_revoked'
+        END,
+        ARRAY_REMOVE(ARRAY[
+          CASE WHEN NEW.ean IS DISTINCT FROM OLD.ean THEN 'ean'::text END,
+          CASE WHEN NEW.name IS DISTINCT FROM OLD.name THEN 'name'::text END,
+          CASE WHEN NEW.brand IS DISTINCT FROM OLD.brand THEN 'brand'::text END,
+          CASE WHEN v_identity_proof_revoked THEN 'ean_identity_verified'::text END
+        ], NULL),
+        current_user::text
+      );
+    END IF;
+
+    IF v_identity_attributes_changed OR v_identity_proof_revoked THEN
+      -- A change in identity data or an explicit proof revocation invalidates
+      -- the current association. The old one remains in the history table.
+      NEW.ean_identity_verified := false;
+      NEW.ean_identity_verified_at := NULL;
+      NEW.ean_identity_verification_source := NULL;
+      NEW.ean_identity_verification_evidence := '{}'::jsonb;
+      NEW.global_product_id := NULL;
+    END IF;
   END IF;
 
   -- This field remains solely about check-digit validity.
@@ -144,6 +264,20 @@ BEGIN
     RETURN NEW;
   END IF;
 
+  -- Routine enrichment updates often list the identity columns in SET even
+  -- when the values are unchanged. Preserve existing legacy associations in
+  -- that case, while keeping their ean_identity_verified flag false.
+  IF TG_OP = 'UPDATE'
+     AND NOT v_identity_attributes_changed
+     AND NOT v_identity_proof_revoked
+     AND OLD.global_product_id IS NOT NULL THEN
+    NEW.global_product_id := OLD.global_product_id;
+    NEW.identity_candidate_id := OLD.identity_candidate_id;
+    NEW.identity_status := OLD.identity_status;
+    NEW.identity_confidence := OLD.identity_confidence;
+    RETURN NEW;
+  END IF;
+
   -- Unverified GTINs are not merged globally. Keep only a provisional
   -- exact normalized brand+name candidate, as in the previous identity logic.
   v_brand_norm := public.normalize_product_identity(NEW.brand);
@@ -179,7 +313,6 @@ BEGIN
   RETURN NEW;
 END;
 $function$;
-
 DROP TRIGGER IF EXISTS product_extractions_global_identity_trigger
   ON public.product_extractions;
 
@@ -189,6 +322,9 @@ BEFORE INSERT OR UPDATE OF
 ON public.product_extractions
 FOR EACH ROW
 EXECUTE FUNCTION public.sync_product_global_identity();
+
+REVOKE ALL ON FUNCTION public.sync_product_global_identity() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.sync_product_global_identity() TO service_role;
 
 CREATE OR REPLACE FUNCTION public.verify_product_gtin_identity(
   p_url text,
@@ -250,88 +386,129 @@ GRANT EXECUTE ON FUNCTION public.verify_product_gtin_identity(text, text, jsonb)
   TO service_role;
 
 -- Keep the confirmed attribute consensus limited to independently verified identities.
+-- Stage 1 keeps the legacy catalog online while exposing parallel trusted views.
+-- Existing global_product_id values remain visible in legacy views, but are
+-- explicitly marked as checksum-only until independently verified.
 DO $views$
 DECLARE
   v_definition text;
+  v_trusted_definition text;
 BEGIN
+  -- Proof-only consensus is parallel to, never a replacement for, legacy consensus.
   SELECT pg_get_viewdef('public.global_product_attribute_consensus'::regclass, true)
   INTO v_definition;
-
   IF position('pe.ean_verified = true AND is_valid_global_gtin(pe.ean)' IN v_definition) = 0 THEN
     RAISE EXCEPTION 'global_product_attribute_consensus definition changed; review this migration before applying';
   END IF;
-
-  v_definition := replace(
+  v_trusted_definition := replace(
     v_definition,
     'pe.ean_verified = true AND is_valid_global_gtin(pe.ean)',
     'pe.ean_identity_verified = true AND pe.ean_verified = true AND is_valid_global_gtin(pe.ean)'
   );
-  EXECUTE 'CREATE OR REPLACE VIEW public.global_product_attribute_consensus WITH (security_invoker = true) AS ' || v_definition;
+  IF position('pe.ean_identity_verified = true' IN v_trusted_definition) = 0 THEN
+    RAISE EXCEPTION 'could not apply identity-proof filter to trusted attribute consensus';
+  END IF;
+  EXECUTE 'CREATE OR REPLACE VIEW public.global_product_attribute_consensus_trusted WITH (security_invoker = true) AS '
+    || v_trusted_definition;
 
-  -- Preserve every existing output column and append the four proof fields only
-  -- at the end, which is required by CREATE OR REPLACE VIEW column compatibility.
+  -- The canonical enriched view remains byte-for-byte in its original contract.
+  -- A separate sidecar carries an explicit trust label and proof evidence.
   SELECT pg_get_viewdef('public.product_extractions_enriched'::regclass, true)
   INTO v_definition;
-
   IF position('pe.global_product_id,' IN v_definition) = 0
      OR position('pe.identity_status,' IN v_definition) = 0
      OR position('pe.identity_confidence,' IN v_definition) = 0
      OR position('pe.ean_verified = true' IN v_definition) = 0
-     OR position('category_hint_evidence_confidence' IN v_definition) = 0 THEN
+     OR position('category_hint_evidence_confidence' IN v_definition) = 0
+     OR position('LEFT JOIN global_product_attribute_consensus c' IN v_definition) = 0 THEN
     RAISE EXCEPTION 'product_extractions_enriched definition changed; review this migration before applying';
   END IF;
 
-  v_definition := replace(
+  v_trusted_definition := replace(
     v_definition,
+    'LEFT JOIN global_product_attribute_consensus c',
+    'LEFT JOIN global_product_attribute_consensus_trusted c'
+  );
+  v_trusted_definition := replace(
+    v_trusted_definition,
+    'AND pe.ean_verified = true',
+    'AND pe.ean_identity_verified = true AND pe.ean_verified = true'
+  );
+  v_trusted_definition := replace(
+    v_trusted_definition,
     'pe.global_product_id,',
     'CASE WHEN pe.ean_identity_verified THEN pe.global_product_id ELSE NULL::uuid END AS global_product_id,'
   );
-  v_definition := replace(
-    v_definition,
-    'pe.identity_status,',
-    'CASE
-       WHEN pe.ean_identity_verified THEN pe.identity_status
-       WHEN pe.global_product_id IS NOT NULL THEN ''legacy_gtin_checksum_only''
-       WHEN pe.ean_verified THEN ''gtin_checksum_only''
-       ELSE pe.identity_status
-     END AS identity_status,'
-  );
-  v_definition := replace(
-    v_definition,
-    'pe.identity_confidence,',
-    'CASE WHEN pe.ean_identity_verified THEN pe.identity_confidence ELSE 0::numeric END AS identity_confidence,'
-  );
-  v_definition := replace(
-    v_definition,
-    'pe.ean_verified = true',
-    'pe.ean_identity_verified = true AND pe.ean_verified = true'
-  );
-  v_definition := replace(
-    v_definition,
-    'AS category_hint_evidence_confidence',
-    'AS category_hint_evidence_confidence,
-    pe.ean_identity_verified,
-    pe.ean_identity_verified_at,
-    pe.ean_identity_verification_source,
-    pe.ean_identity_verification_evidence'
-  );
-  EXECUTE 'CREATE OR REPLACE VIEW public.product_extractions_enriched WITH (security_invoker = true) AS ' || v_definition;
+  IF position('CASE WHEN pe.ean_identity_verified THEN pe.global_product_id ELSE NULL::uuid END AS global_product_id' IN v_trusted_definition) = 0
+     OR position('pe.ean_identity_verified = true' IN v_trusted_definition) = 0 THEN
+    RAISE EXCEPTION 'could not apply identity-proof filter and legacy masking to trusted enriched view';
+  END IF;
+  EXECUTE 'CREATE OR REPLACE VIEW public.product_extractions_enriched_trusted WITH (security_invoker = true) AS '
+    || v_trusted_definition;
 
+  EXECUTE $legacy_enriched$
+    CREATE OR REPLACE VIEW public.product_extractions_enriched_legacy
+    WITH (security_invoker = true)
+    AS
+    SELECT pe.*,
+      CASE
+        WHEN p.ean_identity_verified THEN p.identity_status
+        WHEN pe.global_product_id IS NOT NULL THEN 'legacy_gtin_checksum_only'
+        WHEN p.ean_verified THEN 'gtin_checksum_only'
+        ELSE p.identity_status
+      END AS product_identity_status,
+      p.ean_identity_verified,
+      p.ean_identity_verified_at,
+      p.ean_identity_verification_source,
+      p.ean_identity_verification_evidence
+    FROM public.product_extractions_enriched pe
+    JOIN public.product_extractions p ON p.id=pe.id
+  $legacy_enriched$;
+
+  -- Trusted offers only join proof-filtered enriched rows.
   SELECT pg_get_viewdef('public.global_product_offers'::regclass, true)
   INTO v_definition;
-
   IF position('JOIN product_extractions_enriched pe ON pe.global_product_id = gp.id' IN v_definition) = 0 THEN
     RAISE EXCEPTION 'global_product_offers definition changed; review this migration before applying';
   END IF;
-
-  v_definition := replace(
+  v_trusted_definition := replace(
     v_definition,
     'JOIN product_extractions_enriched pe ON pe.global_product_id = gp.id',
-    'JOIN product_extractions_enriched pe ON pe.global_product_id = gp.id AND pe.ean_identity_verified = true'
+    'JOIN product_extractions_enriched_trusted pe ON pe.global_product_id = gp.id'
   );
-  EXECUTE 'CREATE OR REPLACE VIEW public.global_product_offers WITH (security_invoker = true) AS ' || v_definition;
+  IF position('product_extractions_enriched_trusted' IN v_trusted_definition) = 0 THEN
+    RAISE EXCEPTION 'could not create trusted global product offers view';
+  END IF;
+  EXECUTE 'CREATE OR REPLACE VIEW public.global_product_offers_trusted WITH (security_invoker = true) AS '
+    || v_trusted_definition;
+
+  EXECUTE $legacy_offers$
+    CREATE OR REPLACE VIEW public.global_product_offers_legacy
+    WITH (security_invoker = true)
+    AS
+    SELECT o.*,
+      pe.product_identity_status,
+      pe.ean_identity_verified AS product_identity_verified
+    FROM public.global_product_offers o
+    JOIN public.product_extractions_enriched_legacy pe ON pe.id=o.product_extraction_id
+  $legacy_offers$;
 END;
 $views$;
+
+REVOKE ALL ON TABLE
+  public.global_product_attribute_consensus_trusted,
+  public.product_extractions_enriched_trusted,
+  public.global_product_offers_trusted,
+  public.product_extractions_enriched_legacy,
+  public.global_product_offers_legacy
+FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON TABLE
+  public.global_product_attribute_consensus_trusted,
+  public.product_extractions_enriched_trusted,
+  public.global_product_offers_trusted,
+  public.product_extractions_enriched_legacy,
+  public.global_product_offers_legacy
+TO service_role;
 
 CREATE OR REPLACE VIEW public.product_extraction_gtin_identity_review
 WITH (security_invoker = true)
