@@ -357,6 +357,24 @@ export default {
         { headers: { "Cache-Control": "no-store, max-age=0" } },
       );
     }
+
+    // One-time owner-controlled bootstrap: the key stays inside the DO/Worker
+    // boundary and is posted directly to the Bridge. The response never returns
+    // the key or its fingerprint. Keep workers.dev disabled except for the
+    // short, deliberate bootstrap window.
+    if (request.method === "POST" && url.pathname === "/.well-known/supervisor-bootstrap") {
+      const material = await getKeyMaterial(env);
+      const result = await bootstrapVaultSecret(env, material.secret);
+      return Response.json(
+        {
+          ok: result?.ok === true,
+          registered: result?.registered === true,
+          already_registered: result?.already_registered === true,
+        },
+        { headers: { "Cache-Control": "no-store, max-age=0" } },
+      );
+    }
+
     return new Response("Not found", { status: 404 });
   },
 

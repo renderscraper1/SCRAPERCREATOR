@@ -140,6 +140,58 @@ test("Worker fingerprint route exposes only the non-secret SHA-256 commitment", 
   assert.equal(hidden.status, 404);
 });
 
+test("one-time bootstrap POST transfers the DO-owned key to Bridge without returning key material", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const records = new Map();
+  const state = {
+    storage: {
+      get: async (key) => records.get(key),
+      put: async (key, value) => { records.set(key, value); },
+    },
+    blockConcurrencyWhile: async (callback) => await callback(),
+  };
+  const object = new SupervisorKeyStore(state, {});
+  const env = {
+    SUPERVISOR_KEY_STORE: {
+      idFromName: () => "unit-test-do",
+      get: () => object,
+    },
+    SUPABASE_URL,
+    SUPABASE_PUBLISHABLE_KEY: PUBLISHABLE,
+  };
+
+  let captured;
+  globalThis.fetch = async (url, init) => {
+    captured = { url, init, body: JSON.parse(init.body) };
+    return new Response(JSON.stringify({ ok: true, registered: true }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  const response = await worker.fetch(
+    new Request("https://test.invalid/.well-known/supervisor-bootstrap", { method: "POST" }),
+    env,
+  );
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.deepEqual(body, { ok: true, registered: true, already_registered: false });
+  assert.equal("secret" in body, false);
+  assert.equal("fingerprint" in body, false);
+  assert.equal(captured.url, `${SUPABASE_URL}/rest/v1/rpc/agent_supervisor_register_hmac_secret`);
+  assert.equal(captured.body.p_secret, records.get("hmac-key-v1"));
+  assert.match(captured.body.p_secret, /^[0-9a-f]{64}$/);
+  assert.equal("Authorization" in captured.init.headers, false);
+
+  const wrongMethod = await worker.fetch(
+    new Request("https://test.invalid/.well-known/supervisor-bootstrap"),
+    env,
+  );
+  assert.equal(wrongMethod.status, 404);
+});
+
 test("registers the Worker-owned HMAC key without returning the secret", async (t) => {
   const originalFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = originalFetch; });

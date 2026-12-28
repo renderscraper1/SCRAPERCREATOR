@@ -23,7 +23,7 @@ The schedule is one run per hour, with a maximum of one report per cycle. The Wo
 - `SUPABASE_URL`
 - `SUPABASE_PUBLISHABLE_KEY`
 
-The HMAC key is generated inside the Durable Object and stored in its private encrypted storage. The Worker reads it only through the internal namespace binding. The bootstrap endpoint exposes only the SHA-256 fingerprint, never the key. The Bridge accepts the key once only when it matches a commitment pre-registered for this machine principal, then stores it in Supabase Vault.
+The HMAC key is generated inside the Durable Object and stored in its private encrypted storage. The Worker reads it only through the internal namespace binding. The GET fingerprint endpoint exposes only the SHA-256 fingerprint, never the key. A separate POST bootstrap endpoint transfers the Durable Object-owned key directly to the Bridge after its pre-registered commitment matches; its response contains status flags only, never key material. Keep `workers.dev` disabled except during the deliberate one-time bootstrap request, then disable it again.
 
 Never put the HMAC key or any Supabase service_role key in GitHub, plain-text Worker variables, or logs.
 
