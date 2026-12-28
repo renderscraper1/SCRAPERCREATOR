@@ -384,7 +384,6 @@ export default {
 };
 
 export {
-  SupervisorKeyStore,
   bootstrapVaultSecret,
   bridgeRpc,
   getKeyMaterial,
