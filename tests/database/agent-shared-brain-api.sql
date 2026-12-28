@@ -81,10 +81,40 @@ DECLARE
   v_generation bigint;
   v_count integer;
 BEGIN
+  -- The SECURITY DEFINER owner is a dedicated non-login role that cannot bypass RLS.
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_roles
+    WHERE rolname = 'agent_gateway_owner'
+      AND rolcanlogin = false
+      AND rolbypassrls = false
+  ) THEN
+    RAISE EXCEPTION 'agent_gateway_owner must be NOLOGIN and NOBYPASSRLS';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_proc AS p
+    WHERE p.oid = 'public.agent_whoami()'::regprocedure
+      AND p.prosecdef = true
+      AND p.proowner = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'agent_gateway_owner')
+  ) THEN
+    RAISE EXCEPTION 'public RPC must be SECURITY DEFINER owned by agent_gateway_owner';
+  END IF;
+
+  -- RLS must authorize the gateway function owner, not let it bypass the policies.
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_policies
+    WHERE schemaname = 'private'
+      AND tablename = 'agent_connections'
+      AND policyname = 'agent_gateway_owner_select'
+      AND 'agent_gateway_owner' = ANY(roles)
+  ) THEN
+    RAISE EXCEPTION 'gateway-owner connection lookup RLS policy is missing';
+  END IF;
+
   -- ACL contract: only authenticated users can execute the public facade.
   IF NOT has_function_privilege('authenticated', 'public.agent_whoami()', 'EXECUTE')
-     OR has_function_privilege('anon', 'public.agent_whoami()', 'EXECUTE')
-     OR has_function_privilege('PUBLIC', 'public.agent_whoami()', 'EXECUTE') THEN
+     OR has_function_privilege('anon', 'public.agent_whoami()', 'EXECUTE') THEN
     RAISE EXCEPTION 'agent_whoami must be executable by authenticated only';
   END IF;
   IF has_table_privilege('authenticated', 'private.agent_connections', 'SELECT')
