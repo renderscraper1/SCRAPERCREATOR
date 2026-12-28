@@ -75,9 +75,9 @@ ALTER TABLE private.agent_supervisor_machine_credentials ENABLE ROW LEVEL SECURI
 ALTER TABLE private.agent_supervisor_nonces ENABLE ROW LEVEL SECURITY;
 ALTER TABLE private.agent_supervisor_shadow_decisions ENABLE ROW LEVEL SECURITY;
 
-REVOKE ALL ON private.agent_supervisor_machine_credentials FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON private.agent_supervisor_nonces FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON private.agent_supervisor_shadow_decisions FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON private.agent_supervisor_machine_credentials FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON private.agent_supervisor_nonces FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON private.agent_supervisor_shadow_decisions FROM PUBLIC, anon, authenticated, service_role;
 
 GRANT SELECT, INSERT, UPDATE ON private.agent_supervisor_machine_credentials TO agent_gateway_owner;
 GRANT SELECT, INSERT, DELETE ON private.agent_supervisor_nonces TO agent_gateway_owner;
@@ -95,6 +95,7 @@ CREATE POLICY agent_supervisor_shadow_decisions_gateway
 
 GRANT USAGE ON SCHEMA vault TO agent_gateway_owner;
 GRANT SELECT ON vault.decrypted_secrets TO agent_gateway_owner;
+GRANT USAGE ON SCHEMA extensions TO agent_gateway_owner;
 GRANT EXECUTE ON FUNCTION private.agent_reconstruct_report_batch(text, uuid)
   TO agent_gateway_owner;
 GRANT EXECUTE ON FUNCTION private.record_agent_continuity_event(text, text, text, jsonb, text, text, jsonb, text[])
@@ -325,6 +326,18 @@ BEGIN
       LIMIT v_limit
     ) AS t;
 
+    INSERT INTO private.agent_activity_log (
+      principal_id, connection_id, transport_kind, action, project_key,
+      task_id, request_id, outcome, details, source_refs
+    )
+    VALUES (
+      v_principal_id, v_connection_id, 'api_agent',
+      'agent_supervisor_shadow_list', 'scrapercreator',
+      NULL, v_request_id, 'success',
+      jsonb_build_object('returned_count', jsonb_array_length(v_tasks), 'shadow_only', true),
+      '{}'::jsonb
+    );
+
     RETURN jsonb_build_object(
       'ok', true, 'action', v_action, 'count', jsonb_array_length(v_tasks),
       'tasks', v_tasks
@@ -347,6 +360,23 @@ BEGIN
   v_report := private.agent_reconstruct_report_batch(v_task_id, v_batch_id);
 
   IF v_action = 'read_report' THEN
+    INSERT INTO private.agent_activity_log (
+      principal_id, connection_id, transport_kind, action, project_key,
+      task_id, request_id, outcome, details, source_refs
+    )
+    VALUES (
+      v_principal_id, v_connection_id, 'api_agent',
+      'agent_supervisor_shadow_read', 'scrapercreator',
+      v_task_id, v_request_id, 'success',
+      jsonb_build_object(
+        'report_batch_id', v_batch_id,
+        'report_sha256', v_report->>'sha256',
+        'integrity_level', v_report->>'integrity_level',
+        'shadow_only', true
+      ),
+      jsonb_build_object('report_batch_id', v_batch_id)
+    );
+
     RETURN jsonb_build_object(
       'ok', true,
       'action', v_action,
