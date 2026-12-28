@@ -1,7 +1,11 @@
 -- Incremental deployment of the coordinator self-review safeguard.
 -- The original 20261228114448 migration is already recorded in the live Bridge sandbox.
 -- Do not replay or edit that applied version; this migration replaces only the review RPC.
--- CREATE OR REPLACE preserves the existing function owner and ACL; verify both by read-back.
+-- The current function owner is agent_gateway_owner. Grant CREATE on public only
+-- for the duration of the replacement, then remove it in the same transaction.
+
+GRANT CREATE ON SCHEMA public TO agent_gateway_owner;
+SET ROLE agent_gateway_owner;
 
 CREATE OR REPLACE FUNCTION public.agent_review_submitted_task(
   p_task_id text,
@@ -314,3 +318,6 @@ BEGIN
   RETURN v_response;
 END;
 $function$;
+
+RESET ROLE;
+REVOKE CREATE ON SCHEMA public FROM agent_gateway_owner;
