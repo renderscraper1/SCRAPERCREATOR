@@ -383,6 +383,7 @@ function IdentityPage() {
               la identidad SCRAPERCREATOR. No verifica automáticamente qué cuenta de ChatGPT
               se utilizó en la conversación manual.
             </p>
+            <a className="text-link" href="/bridge">Continuar a la consola de tareas</a>
           </>
         )}
 
