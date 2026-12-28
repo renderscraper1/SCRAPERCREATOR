@@ -19,8 +19,8 @@ test("Super Brain startup RPC stays read-only, task-scoped and byte-bounded", as
   expect(functionSql).toContain("ev.task_id = t.task_id");
   expect(functionSql).toContain("c.active_task_id = t.task_id");
   expect(functionSql).toContain("e.details->>'strategic_north_star'");
-  const executableSql = functionSql.replace(/^\\s*--.*$/gm, "");
-  expect(executableSql).not.toMatch(/^\\s*(?:INSERT\\s+INTO|UPDATE\\s+[a-z_]|DELETE\\s+FROM|TRUNCATE\\b)/im);
+  const executableSql = functionSql.replace(/^\s*--.*$/gm, "");
+  expect(executableSql).not.toMatch(/^\s*(?:INSERT\s+INTO|UPDATE\s+[a-z_]|DELETE\s+FROM|TRUNCATE\b)/im);
   expect(migration).toContain("REVOKE ALL ON FUNCTION private.get_agent_startup_packet(text, text)");
   expect(migration).toContain("TO service_role");
 
