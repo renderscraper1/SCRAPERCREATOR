@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  bootstrapVaultSecret,
   bridgeRpc,
   evaluateReport,
   mapRiskLevel,
@@ -84,6 +85,29 @@ test("maps structured Clef answers into a shadow-only evaluation", async () => {
   assert.equal(result.report_sha256, "b".repeat(64));
 });
 
+test("registers the Worker-owned HMAC key without returning the secret", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  let sent;
+  globalThis.fetch = async (url, init) => {
+    sent = { url, init, body: JSON.parse(init.body) };
+    return new Response(JSON.stringify({ ok: true, registered: true }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  const result = await bootstrapVaultSecret({
+    SUPABASE_URL,
+    SUPABASE_PUBLISHABLE_KEY: PUBLISHABLE,
+    SUPERVISOR_HMAC_SECRET: SECRET,
+  });
+  assert.equal(sent.url, `${SUPABASE_URL}/rest/v1/rpc/agent_supervisor_register_hmac_secret`);
+  assert.equal(sent.init.headers.apikey, PUBLISHABLE);
+  assert.equal("Authorization" in sent.init.headers, false);
+  assert.equal(sent.body.p_secret, SECRET);
+  assert.equal(result.registered, true);
+});
+
 test("Bridge calls are HMAC signed and use only the publishable apikey header", async (t) => {
   const originalFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
@@ -117,13 +141,17 @@ test("one cycle reads, evaluates and stores a shadow result without any task-tra
   const originalFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
   const actions = [];
-  globalThis.fetch = async (_url, init) => {
+  globalThis.fetch = async (url, init) => {
     const body = JSON.parse(init.body);
-    const payload = JSON.parse(body.p_payload_text);
-    actions.push(payload.action);
-
     let result;
-    if (payload.action === "list_submitted") {
+    if (url.endsWith("/agent_supervisor_register_hmac_secret")) {
+      assert.equal(body.p_secret, SECRET);
+      actions.push("bootstrap");
+      result = { ok: true, registered: true };
+    } else {
+      const payload = JSON.parse(body.p_payload_text);
+      actions.push(payload.action);
+      if (payload.action === "list_submitted") {
       result = {
         ok: true,
         tasks: [{
@@ -154,8 +182,9 @@ test("one cycle reads, evaluates and stores a shadow result without any task-tra
         decision_id: "e3000000-0000-4000-8000-000000000001",
         task_status_changed: false,
       };
-    } else {
-      throw new Error(`Unexpected action ${payload.action}`);
+      } else {
+        throw new Error(`Unexpected action ${payload.action}`);
+      }
     }
 
     return new Response(JSON.stringify(result), {
@@ -183,7 +212,7 @@ test("one cycle reads, evaluates and stores a shadow result without any task-tra
     },
   });
 
-  assert.deepEqual(actions, ["list_submitted", "read_report", "record_shadow"]);
+  assert.deepEqual(actions, ["bootstrap", "list_submitted", "read_report", "record_shadow"]);
   assert.equal(result.evaluated, 1);
   assert.equal(result.shadow_only, true);
   assert.equal(result.task_id, "T-4");
