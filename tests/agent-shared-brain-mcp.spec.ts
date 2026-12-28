@@ -141,7 +141,12 @@ test("the primary agent console route supports personal ChatGPT Free through exp
   expect(freeBridgeSource).toContain('supabase.rpc("agent_startup_packet"');
   expect(freeBridgeSource).toContain("navigator.clipboard.writeText(prompt)");
   expect(freeBridgeSource).toContain('handoff: "manual_chatgpt_free"');
-  expect(freeBridgeSource).toContain('supabase.rpc("agent_append_event"');
+  expect(freeBridgeSource).toContain('supabase.rpc("agent_start_or_resume_report_batch"');
+  expect(freeBridgeSource).toContain('supabase.rpc("agent_get_active_report_batch"');
+  expect(freeBridgeSource).toContain('supabase.rpc("agent_append_report_batch_part"');
+  expect(freeBridgeSource).toContain('supabase.rpc("agent_finalize_report_batch"');
+  expect(freeBridgeSource).toContain('supabase.rpc("agent_abandon_report_batch"');
+  expect(freeBridgeSource).toContain("sha256Hex");
   expect(freeBridgeSource).toContain('supabase.rpc("agent_save_checkpoint"');
   expect(freeBridgeSource).toContain('supabase.rpc("agent_update_task_status"');
   expect(freeBridgeSource).toContain('supabase.rpc("agent_renew_task_lease"');
@@ -149,7 +154,8 @@ test("the primary agent console route supports personal ChatGPT Free through exp
   expect(freeBridgeSource).toContain("onAuthStateChange");
   expect(freeBridgeSource).not.toContain('value="completed"');
   expect(freeBridgeSource).toContain('value="submitted"');
-  expect(freeBridgeSource).toContain('status: reportStatus === "submitted" ? "handoff" : reportStatus');
+  expect(freeBridgeSource).toContain('status: targetStatus === "submitted" ? "handoff" : targetStatus');
+  expect(freeBridgeSource).toContain('integrity_level');
   expect(freeBridgeSource).not.toMatch(/SERVICE_ROLE|SECRET_KEY|service_role|OPENAI_API_KEY/i);
   expect(freeBridgeStyles.length).toBeGreaterThan(1000);
   expect(agentConsoleReadme).toContain("ChatGPT Free manual handoff");
