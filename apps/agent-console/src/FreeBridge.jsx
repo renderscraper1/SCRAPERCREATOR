@@ -5,6 +5,10 @@ import "./free-bridge.css";
 const requestId = () => crypto.randomUUID();
 const hasCapability = (actor, capability) => (actor?.capabilities ?? []).includes(capability);
 
+// Keep report submissions comfortably below the database 16 KiB JSONB limit.
+const MAX_REPORT_CHARS = 5000;
+const MAX_DETAILS_BYTES = 15000;
+
 function formatError(error) {
   return error?.message || "La operación no pudo completarse.";
 }
@@ -233,8 +237,8 @@ export default function FreeBridgePage() {
   async function submitReport(event) {
     event.preventDefault();
     if (!active || working || !summary.trim() || !report.trim()) return;
-    if (report.length > 2000) {
-      setError("El informe supera el límite seguro de 2.000 caracteres por envío. Dividilo en varias entregas.");
+    if (report.length > MAX_REPORT_CHARS) {
+      setError(`El informe supera el límite de ${MAX_REPORT_CHARS.toLocaleString("es-AR")} caracteres por envío.`);
       return;
     }
     setWorking(true);
@@ -249,16 +253,23 @@ export default function FreeBridgePage() {
       handoff: "manual_chatgpt_free",
       task_id: active.task.task_id,
     };
+    const reportDetails = {
+      report: report.trim(),
+      submitted_via: "scrapercreator_free_bridge",
+      next_action: nextAction.trim(),
+      handoff: "manual_copy_paste",
+    };
+    const reportDetailsBytes = new TextEncoder().encode(JSON.stringify(reportDetails)).length;
+    if (reportDetailsBytes > MAX_DETAILS_BYTES) {
+      setError("El informe es demasiado grande para un envío seguro. Reducí su extensión o dividilo en dos entregas.");
+      setWorking(false);
+      return;
+    }
 
     const { error: eventError } = await supabase.rpc("agent_append_event", {
       p_event_type: eventType,
       p_summary: summary.trim().slice(0, 2000),
-      p_details: {
-        report: report.trim(),
-        submitted_via: "scrapercreator_free_bridge",
-        next_action: nextAction.trim(),
-        handoff: "manual_copy_paste",
-      },
+      p_details: reportDetails,
       p_task_id: active.task.task_id,
       p_lease_generation: active.lease_generation,
       p_source_refs: refs,
@@ -425,7 +436,8 @@ export default function FreeBridgePage() {
             <label htmlFor="report-summary">Resumen verificable</label>
             <input id="report-summary" value={summary} onChange={event => setSummary(event.target.value)} maxLength={600} required placeholder="Qué se hizo o qué resultado se obtuvo" />
             <label htmlFor="report-body">Informe devuelto por ChatGPT</label>
-            <textarea id="report-body" value={report} onChange={event => setReport(event.target.value)} maxLength={2000} rows={8} required placeholder="Pegá aquí la respuesta completa del agente..." />
+            <textarea id="report-body" value={report} onChange={event => setReport(event.target.value)} maxLength={MAX_REPORT_CHARS} rows={8} required placeholder="Pegá aquí la respuesta completa del agente..." />
+            <span className="muted">{report.length.toLocaleString("es-AR")} / {MAX_REPORT_CHARS.toLocaleString("es-AR")} caracteres</span>
             <label htmlFor="report-next">Próximo paso recomendado</label>
             <input id="report-next" value={nextAction} onChange={event => setNextAction(event.target.value)} maxLength={1000} placeholder="Qué debería hacer el siguiente agente" />
             <div className="report-footer">
