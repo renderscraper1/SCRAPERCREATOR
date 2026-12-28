@@ -1,6 +1,6 @@
 -- Compact the task-scoped startup packet without deleting or truncating source memory.
--- Historical event source_refs remain available through public.agent_read_event(event_id).
--- Keep the 4096-byte budget; project only the event identifiers needed for just-in-time retrieval.
+-- Full checkpoint and event detail remain in the database and are retrievable by their IDs.
+-- Keep the 4096-byte budget while returning only the references needed for just-in-time reads.
 
 CREATE OR REPLACE FUNCTION private.get_agent_startup_packet(
   p_project_key text,
@@ -55,7 +55,8 @@ BEGIN
       'Preserve source memory; retrieve historical detail by exact reference.',
       'No production deploy, migration, merge or global distribution without owner approval.',
       'Agent aliases remain unverified until an authenticated identity gateway exists.',
-      'Recent event IDs are detail references; use agent_read_event(p_event_id) only when needed.'
+      'Recent event IDs are detail references; use agent_read_event(p_event_id) only when needed.',
+      'Checkpoint IDs are detail references; use agent_read_checkpoint(p_checkpoint_id) only when needed.'
     ),
     'task', jsonb_build_object(
       'task_id', t.task_id,
@@ -75,8 +76,6 @@ BEGIN
         'checkpoint_no', c.checkpoint_no,
         'active_task_id', c.active_task_id,
         'status', c.status,
-        'summary', c.summary,
-        'next_action', c.next_action,
         'event_refs', COALESCE((
           SELECT jsonb_agg(
             jsonb_build_object(
@@ -165,8 +164,8 @@ BEGIN
     );
   END IF;
 
-  -- Never silently truncate task gates, summaries, IDs, hashes, URLs or evidence.
-  -- Keep complete source data in memory; only the startup projection omits repeated refs.
+  -- Never silently truncate task gates, IDs, hashes, URLs or evidence.
+  -- Full checkpoint/event records remain available through their dedicated read RPCs.
   v_packet_bytes := octet_length(v_packet::text);
   IF v_packet_bytes > 4096 THEN
     RAISE EXCEPTION
@@ -185,4 +184,4 @@ GRANT EXECUTE ON FUNCTION private.get_agent_startup_packet(text, text)
   TO service_role;
 
 COMMENT ON FUNCTION private.get_agent_startup_packet(text, text) IS
-  'Read-only task-scoped startup projection. Max 4096 serialized bytes; preserves full source memory and exposes event IDs for JIT detail via public.agent_read_event.';
+  'Read-only task-scoped startup projection. Max 4096 serialized bytes; returns event/checkpoint IDs for just-in-time detail via public.agent_read_event and public.agent_read_checkpoint.';
