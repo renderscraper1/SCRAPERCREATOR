@@ -1,7 +1,7 @@
 name: Extraction regression tests
 on:
   pull_request:
-    branches: [main, feat/agent-identity-gateway-rfc-20261228]
+    branches: [main, feat/agent-identity-gateway-rfc-20261228, feat/autonomous-supervisor-shadow-20261228]
     paths:
       - "supabase/functions/universal-product-extractor/**"
       - "supabase/functions/ean-reference-shadow-collector/**"
@@ -11,6 +11,7 @@ on:
       - "supabase/migrations/**"
       - "supabase/migration-templates/**"
       - "scripts/**"
+      - "workers/supervisor-shadow/**"
       - "tests/**"
       - "apps/agent-console/**"
       - "playwright.config.ts"
@@ -20,7 +21,7 @@ on:
       - ".github/workflows/extraction-regression.yml"
       - "urls_con_ean_verificado (1).json"
   push:
-    branches: [main, fix/coordinator-self-review-guard-20261228]
+    branches: [main, fix/coordinator-self-review-guard-20261228, feat/autonomous-supervisor-shadow-20261228]
     paths:
       - "supabase/migrations/**"
       - "supabase/functions/universal-product-extractor/**"
@@ -29,6 +30,7 @@ on:
       - "supabase/functions/scraper-cluster-coordinator/**"
       - "supabase/functions/_shared/**"
       - "scripts/**"
+      - "workers/supervisor-shadow/**"
       - "tests/**"
       - "playwright.config.ts"
       - "package.json"
@@ -64,6 +66,10 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 22
+      - name: Validate and test the autonomous shadow supervisor Worker
+        run: |
+          node --input-type=module --check < workers/supervisor-shadow/index.js
+          node --test tests/workers/supervisor-shadow-worker.test.mjs
       - uses: denoland/setup-deno@v2
         with:
           deno-version: 2.9.9
