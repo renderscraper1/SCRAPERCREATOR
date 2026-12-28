@@ -286,6 +286,46 @@ BEGIN
 END;
 $function$;
 
+
+CREATE OR REPLACE FUNCTION public.agent_read_checkpoint(p_checkpoint_id bigint)
+RETURNS jsonb
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path TO 'pg_catalog', 'private'
+AS $function$
+DECLARE
+  v_actor jsonb;
+  v_checkpoint jsonb;
+BEGIN
+  v_actor := private.agent_require_capability('memory.read');
+
+  SELECT jsonb_build_object(
+    'checkpoint_id', c.checkpoint_id,
+    'checkpoint_no', c.checkpoint_no,
+    'active_task_id', c.active_task_id,
+    'status', c.status,
+    'summary', c.summary,
+    'next_action', c.next_action,
+    'completed_since_last', c.completed_since_last,
+    'blockers', c.blockers,
+    'open_loops', c.open_loops,
+    'project_snapshot', c.project_snapshot,
+    'source_refs', c.source_refs,
+    'created_at', c.created_at
+  )
+  INTO v_checkpoint
+  FROM private.agent_continuity_checkpoints AS c
+  WHERE c.project_key = 'scrapercreator'
+    AND c.checkpoint_id = p_checkpoint_id;
+
+  RETURN COALESCE(
+    v_checkpoint,
+    jsonb_build_object('found', false, 'checkpoint_id', p_checkpoint_id)
+  );
+END;
+$function$;
+
 REVOKE ALL ON FUNCTION public.agent_list_claimable_tasks(integer)
   FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.agent_list_claimable_tasks(integer)
@@ -301,3 +341,8 @@ REVOKE ALL ON FUNCTION public.agent_read_task(text)
 GRANT EXECUTE ON FUNCTION public.agent_read_task(text)
   TO authenticated, service_role;
 
+
+REVOKE ALL ON FUNCTION public.agent_read_checkpoint(bigint)
+  FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.agent_read_checkpoint(bigint)
+  TO authenticated, service_role;
