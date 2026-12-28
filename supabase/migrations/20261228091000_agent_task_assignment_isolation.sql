@@ -42,7 +42,7 @@ WHERE project_key = 'scrapercreator'
   END;
 
 COMMENT ON COLUMN private.agent_continuity_tasks.assigned_agent_key IS
-  'Optional principal-level task assignment. NULL remains claimable by any agent with task.claim; non-NULL is enforced by list and claim RPCs.';
+  'Routing and claim ownership only. NULL remains claimable by any eligible agent; non-NULL is enforced by list and claim RPCs. It is not a confidentiality boundary: project memory is shared with principals holding memory.read.';
 
 -- Temporary and transaction-scoped: restore the original public-schema ACL before commit.
 GRANT CREATE ON SCHEMA public TO agent_gateway_owner;
