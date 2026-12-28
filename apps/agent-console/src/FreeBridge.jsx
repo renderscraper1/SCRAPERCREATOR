@@ -803,25 +803,53 @@ export default function FreeBridgePage() {
             <textarea readOnly value={promptText} rows={12} aria-label="Prompt de tarea" />
           </div>
 
+          {activeBatch && (
+            <div className="bridge-notice" role="status">
+              <strong>Manifiesto de informe recuperado del servidor</strong>
+              <p>
+                {activeBatch.part_count ?? 0}/{activeBatch.expected_parts} fragmentos guardados ·
+                estado: {activeBatch.status} · lote {activeBatch.batch_id}
+              </p>
+              {activeBatch.status === "receiving" && (
+                <>
+                  <p>
+                    Para continuar después de una recarga, pegá el mismo informe completo. La consola
+                    compara cada fragmento con su SHA-256 y envía únicamente los que faltan. No se
+                    sobrescriben fragmentos guardados.
+                  </p>
+                  <button type="button" className="secondary" onClick={() => void abandonReportDraft()} disabled={working}>
+                    Descartar borrador y conservar evidencia
+                  </button>
+                </>
+              )}
+              {activeBatch.status === "complete" && (
+                <p>
+                  El informe ya está completo y verificado: SHA-256 {activeBatch.total_sha256}.
+                  Podés reintentar el cambio de estado sin volver a pegarlo.
+                </p>
+              )}
+            </div>
+          )}
+
           <form className="report-form" onSubmit={submitReport}>
             <h3>Devolver el resultado a la memoria compartida</h3>
             <label htmlFor="report-status">Estado informado</label>
-            <select id="report-status" value={reportStatus} onChange={event => setReportStatus(event.target.value)} disabled={working || Boolean(uploadProgress)}>
+            <select id="report-status" value={reportStatus} onChange={event => setReportStatus(event.target.value)} disabled={working || Boolean(activeBatch)}>
               <option value="submitted">Entregar informe para revisión de REY</option>
               <option value="in_progress">Avance parcial (conservar la reserva)</option>
               <option value="blocked" disabled={!hasCapability(actor, "task.status.update")}>Bloqueada</option>
             </select>
             <label htmlFor="report-summary">Resumen verificable (opcional)</label>
-            <input id="report-summary" value={summary} onChange={event => setSummary(event.target.value)} maxLength={600} disabled={working || Boolean(uploadProgress)} placeholder="Podés dejarlo vacío; Bridge completará una descripción automática" />
+            <input id="report-summary" value={summary} onChange={event => setSummary(event.target.value)} maxLength={600} disabled={working || Boolean(activeBatch)} placeholder="Podés dejarlo vacío; Bridge completará una descripción automática" />
             <label htmlFor="report-body">Informe devuelto por ChatGPT</label>
-            <textarea id="report-body" value={report} onChange={event => setReport(event.target.value)} maxLength={MAX_REPORT_CHARS} rows={8} required disabled={working || Boolean(uploadProgress)} placeholder="Pegá aquí la respuesta completa del agente, aunque sea muy larga..." />
+            <textarea id="report-body" value={report} onChange={event => setReport(event.target.value)} maxLength={MAX_REPORT_CHARS} rows={8} required={activeBatch?.status !== "complete"} disabled={working || activeBatch?.status === "complete"} placeholder={activeBatch?.status === "receiving" ? "Pegá aquí el mismo informe completo para verificar los fragmentos ya guardados y continuar..." : activeBatch?.status === "complete" ? "El informe ya está completo; no hace falta volver a pegarlo." : "Pegá aquí la respuesta completa del agente, aunque sea muy larga..."} />
             <span className="muted">{report.length.toLocaleString("es-AR")} / {MAX_REPORT_CHARS.toLocaleString("es-AR")} caracteres · Bridge la divide y guarda automáticamente en fragmentos seguros.</span>
             {uploadProgress && <span className="muted" role="status">Guardado automático: {uploadProgress.saved}/{uploadProgress.total} partes. No vuelvas a copiar ni pegar el informe; el reintento continúa desde donde quedó.</span>}
             <label htmlFor="report-next">Próximo paso recomendado</label>
-            <input id="report-next" value={nextAction} onChange={event => setNextAction(event.target.value)} maxLength={1000} disabled={working || Boolean(uploadProgress)} placeholder="Qué debería hacer el siguiente agente" />
+            <input id="report-next" value={nextAction} onChange={event => setNextAction(event.target.value)} maxLength={1000} disabled={working || Boolean(activeBatch)} placeholder="Qué debería hacer el siguiente agente" />
             <div className="report-footer">
               <span>La escritura queda atribuida a {actor.principal.agent_key} y protegida por el lease vigente.</span>
-              <button type="submit" disabled={working || !report.trim()}>{working ? "Guardando…" : "Guardar informe"}</button>
+              <button type="submit" disabled={working || (!report.trim() && activeBatch?.status !== "complete")}>{working ? "Guardando…" : activeBatch?.status === "complete" ? "Reintentar cierre" : "Guardar informe"}</button>
             </div>
           </form>
         </section>
