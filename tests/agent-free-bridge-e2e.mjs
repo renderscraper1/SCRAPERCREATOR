@@ -177,20 +177,27 @@ async function browserRpc(page, { apiUrl, publishableKey, accessToken, functionN
   }, { apiUrl, publishableKey, accessToken, functionName, args });
 }
 
-function utf8ChunkCount(value, maxBytes = 8000) {
+function splitUtf8Chunks(value, maxBytes = 8000) {
   const encoder = new TextEncoder();
-  let chunks = 0;
+  const chunks = [];
+  let current = "";
   let currentBytes = 0;
   for (const character of value) {
     const characterBytes = encoder.encode(character).length;
-    if (currentBytes > 0 && currentBytes + characterBytes > maxBytes) {
-      chunks += 1;
+    if (current && currentBytes + characterBytes > maxBytes) {
+      chunks.push(current);
+      current = "";
       currentBytes = 0;
     }
+    current += character;
     currentBytes += characterBytes;
   }
-  if (currentBytes > 0) chunks += 1;
+  if (current) chunks.push(current);
   return chunks;
+}
+
+function utf8ChunkCount(value, maxBytes = 8000) {
+  return splitUtf8Chunks(value, maxBytes).length;
 }
 
 function scalar(sql) {
@@ -270,7 +277,8 @@ async function main() {
     await aPage.locator("#report-summary").fill("Informe A guardado bajo la identidad autenticada.");
     const reportBody = "ChatGPT Free devolvió un resultado de prueba. La transferencia manual quedó registrada en SCRAPERCREATOR.\\n"
       + "EVIDENCIA DE RECUPERACIÓN DURABLE. ".repeat(1800);
-    const expectedParts = utf8ChunkCount(reportBody);
+    const reportChunks = splitUtf8Chunks(reportBody);
+    const expectedParts = reportChunks.length;
     assert.ok(expectedParts >= 2, "the E2E report must span multiple durable chunks");
     await aPage.locator("#report-body").fill(reportBody);
     await aPage.locator("#report-next").fill("REY puede revisar el evento de prueba.");
@@ -287,19 +295,74 @@ async function main() {
     await aPage.getByRole("button",{name:"Guardar informe"}).click();
     await aPage.locator(".bridge-error").waitFor({timeout:15000});
     assert.equal(appendCalls,2,"the E2E must interrupt the upload after the first part has been persisted");
-    const savedPartsBeforeReload = scalar(`
+    let savedPartsBeforeReload = scalar(`
       SELECT count(*)::text
       FROM private.agent_report_batch_parts p
       JOIN private.agent_report_batches b ON b.batch_id=p.batch_id
       WHERE b.task_id='FREE-BRIDGE-E2E-A'
         AND b.status='receiving';
     `);
-    assert.equal(savedPartsBeforeReload,"1","exactly one part must be durable before the simulated reload");
+    assert.equal(savedPartsBeforeReload,"1","exactly one part must be durable before the concurrent retry test");
 
     await aPage.unroute("**/rest/v1/rpc/agent_append_report_batch_part");
+    const secondTab = await aSession.context.newPage();
+    await secondTab.goto(`${APP_URL}/bridge`,{waitUntil:"domcontentloaded"});
+    await secondTab.getByRole("heading",{name:"Tarea A dedicada"}).waitFor({timeout:20000});
+
+    const manifestBatchId = scalar(`
+      SELECT batch_id::text FROM private.agent_report_batches
+      WHERE task_id='FREE-BRIDGE-E2E-A' AND status='receiving';
+    `);
+    const leaseGeneration = Number(scalar(`
+      SELECT lease_generation::text FROM private.agent_task_leases
+      WHERE project_key='scrapercreator' AND task_id='FREE-BRIDGE-E2E-A'
+        AND released_at IS NULL;
+    `));
+    assert.ok(manifestBatchId,"the receiving manifest must be durable before the two-tab retry");
+
+    const concurrentAppendArgs = requestId => ({
+      p_task_id:"FREE-BRIDGE-E2E-A",
+      p_lease_generation:leaseGeneration,
+      p_batch_id:manifestBatchId,
+      p_part_number:2,
+      p_parts_total:expectedParts,
+      p_report:reportChunks[1],
+      p_request_id:requestId,
+    });
+    const concurrentAppends = await Promise.all([
+      browserRpc(aPage,{
+        apiUrl:API_URL,publishableKey:PUBLISHABLE_KEY,accessToken:aSession.accessToken,
+        functionName:"agent_append_report_batch_part",
+        args:concurrentAppendArgs(randomUUID()),
+      }),
+      browserRpc(secondTab,{
+        apiUrl:API_URL,publishableKey:PUBLISHABLE_KEY,accessToken:aSession.accessToken,
+        functionName:"agent_append_report_batch_part",
+        args:concurrentAppendArgs(randomUUID()),
+      }),
+    ]);
+    assert.ok(concurrentAppends.every(result=>result.ok),"both same-part requests from two tabs must complete");
+    assert.equal(concurrentAppends[0].body.event_id,concurrentAppends[1].body.event_id,
+      "both tabs must receive the exact same persisted report event");
+    assert.deepEqual(
+      concurrentAppends.map(result=>result.body.replayed_part).sort(),
+      [false,true],
+      "one tab appends the part and the other observes the idempotent existing part"
+    );
+    await secondTab.close();
+
+    savedPartsBeforeReload = scalar(`
+      SELECT count(*)::text
+      FROM private.agent_report_batch_parts p
+      JOIN private.agent_report_batches b ON b.batch_id=p.batch_id
+      WHERE b.task_id='FREE-BRIDGE-E2E-A'
+        AND b.status='receiving';
+    `);
+    assert.equal(savedPartsBeforeReload,"2","concurrent same-part retries must create only one additional durable part");
+
     await aPage.reload({waitUntil:"domcontentloaded"});
     await aPage.getByRole("heading",{name:"Tarea A dedicada"}).waitFor({timeout:20000});
-    await aPage.getByText(new RegExp(`Se recuperó un envío parcial: 1/${expectedParts} fragmentos están guardados`))
+    await aPage.getByText(new RegExp(`Se recuperó un envío parcial: 2/${expectedParts} fragmentos están guardados`))
       .waitFor({timeout:15000});
     await aPage.locator("#report-body").fill(reportBody);
     await aPage.getByRole("button",{name:"Guardar informe"}).click();
@@ -413,6 +476,7 @@ async function main() {
       attributed_report_write:"passed",
       durable_manifest_upload:"passed",
       interrupted_upload_recovery_after_reload:"passed",
+      two_tab_same_part_idempotency:"passed",
       server_sha256_verification:"passed",
       checkpoint_write:"passed",
       native_chatgpt_mcp_required:false,
