@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {
+import worker, {
   SupervisorKeyStore,
   bootstrapVaultSecret,
   bridgeRpc,
@@ -111,7 +111,7 @@ test("Durable Object creates a persistent key once and returns only its fingerpr
   assert.deepEqual(repeated, material);
 });
 
-test("Worker key binding exposes no HTTP route for the HMAC key", async () => {
+test("Worker fingerprint route exposes only the non-secret SHA-256 commitment", async () => {
   const records = new Map();
   const state = {
     storage: {
@@ -121,10 +121,23 @@ test("Worker key binding exposes no HTTP route for the HMAC key", async () => {
     blockConcurrencyWhile: async (callback) => await callback(),
   };
   const object = new SupervisorKeyStore(state, {});
-  const material = await object.getKeyMaterial();
-  assert.equal(typeof material.secret, "string");
-  assert.equal(typeof material.fingerprint, "string");
-  assert.notEqual(material.secret, material.fingerprint);
+  const env = {
+    SUPERVISOR_KEY_STORE: {
+      idFromName: () => "unit-test-do",
+      get: () => object,
+    },
+  };
+  const response = await worker.fetch(
+    new Request("https://test.invalid/.well-known/supervisor-key-fingerprint"),
+    env,
+  );
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.deepEqual(Object.keys(body), ["fingerprint"]);
+  assert.match(body.fingerprint, /^[0-9a-f]{64}$/);
+
+  const hidden = await worker.fetch(new Request("https://test.invalid/anything-else"), env);
+  assert.equal(hidden.status, 404);
 });
 
 test("registers the Worker-owned HMAC key without returning the secret", async (t) => {
