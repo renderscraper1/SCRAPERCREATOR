@@ -283,16 +283,20 @@ BEGIN
   END IF;
 
   -- Preserve legacy global_product_id values in the compatibility view, but label them.
-  v_definition := replace(
+  v_definition := regexp_replace(
     v_definition,
-    'pe.identity_status,',
+    'pe\\.identity_status[[:space:]]*,',
     'CASE
        WHEN pe.ean_identity_verified THEN pe.identity_status
        WHEN pe.global_product_id IS NOT NULL THEN ''legacy_gtin_checksum_only''
        WHEN pe.ean_verified THEN ''gtin_checksum_only''
        ELSE pe.identity_status
-     END AS identity_status,'
+     END AS identity_status,',
+    'g'
   );
+  IF position('legacy_gtin_checksum_only' IN v_definition) = 0 THEN
+    RAISE EXCEPTION 'could not add legacy GTIN proof status to product_extractions_enriched';
+  END IF;
   v_definition := replace(
     v_definition,
     'AS category_hint_evidence_confidence',
