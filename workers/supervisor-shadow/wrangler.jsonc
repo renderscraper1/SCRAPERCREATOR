@@ -1,0 +1,28 @@
+{
+  "name": "scrapercreator-supervisor-shadow",
+  "main": "index.js",
+  "compatibility_date": "2026-12-28",
+  "triggers": {
+    "crons": ["0 * * * *"]
+  },
+  "ai": {
+    "binding": "AI"
+  },
+  "vars": {
+    "SUPABASE_URL": "https://qlquioytgeaokppljocr.supabase.co",
+    "SUPERVISOR_MODE": "shadow_only",
+    "SUPERVISOR_MAX_TASKS_PER_RUN": "1"
+  },
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  }
+}
