@@ -91,6 +91,19 @@ BEGIN
     RAISE EXCEPTION 'agent_gateway_owner must be NOLOGIN and NOBYPASSRLS';
   END IF;
 
+  -- On Supabase managed Postgres, postgres must be able to SET ROLE to the
+  -- function owner for ALTER FUNCTION OWNER, but must not inherit its ACLs.
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_auth_members AS m
+    WHERE m.roleid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'agent_gateway_owner')
+      AND m.member = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'postgres')
+      AND m.set_option = true
+      AND m.inherit_option = false
+  ) THEN
+    RAISE EXCEPTION 'postgres must have SET-only (non-inheriting) membership in agent_gateway_owner';
+  END IF;
+
   IF NOT EXISTS (
     SELECT 1
     FROM pg_catalog.pg_proc AS p
