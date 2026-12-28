@@ -2,6 +2,7 @@
 -- Executed by scripts/test-agent-startup-packet.sh against a disposable PostgreSQL database.
 -- The transaction rolls back every fixture write; the runner also drops the whole scratch database.
 BEGIN;
+SET LOCAL ROLE service_role;
 
 DO $body$
 DECLARE
