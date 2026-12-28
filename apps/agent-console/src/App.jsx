@@ -282,6 +282,7 @@ function ConsentPage() {
 }
 
 function IdentityPage() {
+  const identityPath = window.location.pathname === "/verify" ? "/verify" : "/identity";
   const [loading, setLoading] = useState(true);
   const [identity, setIdentity] = useState(null);
   const [error, setError] = useState("");
@@ -296,8 +297,7 @@ function IdentityPage() {
       // Do not add task, lease, event, checkpoint, or localStorage operations here.
       const { data: userData, error: userError } = await supabase.auth.getUser();
       if (userError || !userData.user) {
-        const next = "/identity";
-        window.location.replace(`/login?next=${encodeURIComponent(next)}`);
+        window.location.replace(`/login?next=${encodeURIComponent(identityPath)}`);
         return;
       }
 
@@ -332,7 +332,7 @@ function IdentityPage() {
 
   async function signOut() {
     await supabase.auth.signOut();
-    window.location.replace("/login?next=%2Fidentity");
+    window.location.replace(`/login?next=${encodeURIComponent(identityPath)}`);
   }
 
   const capabilities = Array.isArray(identity?.capabilities) ? identity.capabilities : [];
@@ -405,7 +405,7 @@ export default function App() {
 
   const path = window.location.pathname;
   if (path === "/login") return <LoginPage />;
-  if (path === "/identity") return <IdentityPage />;
+  if (path === "/identity" || path === "/verify") return <IdentityPage />;
   if (path === "/bridge" || path === "/workspace") return <FreeBridgePage />;
   if (path === "/oauth/consent") return <ConsentPage />;
 
