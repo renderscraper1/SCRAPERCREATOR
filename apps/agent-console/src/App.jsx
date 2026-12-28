@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { supabase, supabaseConfigReady } from "./supabase.js";
+import FreeBridgePage from "./FreeBridge.jsx";
 
 function safeNextPath(value, fallback = "/") {
   if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//")) {
@@ -34,7 +35,7 @@ function ConfigMissing() {
 }
 
 function LoginPage() {
-  const nextPath = useMemo(() => safeNextPath(getQueryValue("next")), []);
+  const nextPath = useMemo(() => safeNextPath(getQueryValue("next"), "/bridge"), []);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -285,18 +286,21 @@ export default function App() {
 
   const path = window.location.pathname;
   if (path === "/login") return <LoginPage />;
+  if (path === "/bridge" || path === "/workspace") return <FreeBridgePage />;
   if (path === "/oauth/consent") return <ConsentPage />;
 
   return (
     <main className="page-shell">
       <section className="panel">
-        <p className="eyebrow">SCRAPERCREATOR</p>
-        <h1>Conexiones de agentes</h1>
+        <p className="eyebrow">SCRAPERCREATOR / CUENTAS GRATUITAS</p>
+        <h1>Una memoria compartida para varios agentes</h1>
         <p className="muted">
-          Este sitio administra el inicio de sesión y el consentimiento OAuth
-          para conexiones independientes con la memoria compartida.
+          Cada agente inicia sesión con su propia identidad, toma una tarea,
+          copia su contexto a una conversación normal de ChatGPT Free y devuelve
+          el informe a esta consola. No requiere un plan pago, GPT personalizado,
+          conexión MCP nativa ni API de OpenAI.
         </p>
-        <a className="text-link" href="/login">Iniciar sesión</a>
+        <a className="text-link" href="/login?next=%2Fbridge">Ingresar a la consola de agentes</a>
       </section>
     </main>
   );
