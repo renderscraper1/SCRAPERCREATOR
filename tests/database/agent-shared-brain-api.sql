@@ -91,6 +91,7 @@ DECLARE
   v_renew jsonb;
   v_event jsonb;
   v_checkpoint jsonb;
+  v_checkpoint_read jsonb;
   v_status jsonb;
   v_worker_claim jsonb;
   v_worker_task jsonb;
@@ -190,6 +191,10 @@ BEGIN
   IF NOT has_function_privilege('authenticated', 'public.agent_whoami()', 'EXECUTE')
      OR has_function_privilege('anon', 'public.agent_whoami()', 'EXECUTE') THEN
     RAISE EXCEPTION 'agent_whoami must be executable by authenticated only';
+  END IF;
+  IF NOT has_function_privilege('authenticated', 'public.agent_read_checkpoint(bigint)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.agent_read_checkpoint(bigint)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'agent_read_checkpoint must be executable by authenticated only';
   END IF;
   -- Resolve relation OIDs through pg_catalog: authenticated deliberately has no
   -- USAGE on private, so casting private.table names to regclass would itself fail.
@@ -362,6 +367,14 @@ BEGIN
   IF v_checkpoint->>'saved' IS DISTINCT FROM 'true'
      OR v_checkpoint->>'status' IS DISTINCT FROM 'handoff' THEN
     RAISE EXCEPTION 'authenticated checkpoint write did not succeed';
+  END IF;
+
+  v_checkpoint_read := public.agent_read_checkpoint((v_checkpoint->>'checkpoint_id')::bigint);
+  IF v_checkpoint_read->>'checkpoint_id' IS DISTINCT FROM v_checkpoint->>'checkpoint_id'
+     OR v_checkpoint_read->>'summary' IS DISTINCT FROM 'Checkpoint saved through authenticated agent RPC.'
+     OR v_checkpoint_read->>'active_task_id' IS DISTINCT FROM 'SC-API-LEASE-TEST-1'
+     OR v_checkpoint_read->'source_refs'->>'event_id' IS DISTINCT FROM v_event_id::text THEN
+    RAISE EXCEPTION 'authenticated checkpoint read-back did not preserve the exact checkpoint';
   END IF;
 
   v_status := public.agent_update_task_status(
