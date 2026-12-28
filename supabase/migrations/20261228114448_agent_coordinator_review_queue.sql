@@ -484,6 +484,13 @@ BEGIN
       USING ERRCODE = '42501';
   END IF;
 
+  -- A coordinator must not accept or return a submission made by the same principal.
+  IF (v_actor->>'principal_id')::uuid
+       IS NOT DISTINCT FROM v_submit.submitter_principal_id THEN
+    RAISE EXCEPTION 'reviewer and submitter must be different principals'
+      USING ERRCODE = '42501';
+  END IF;
+
   SELECT e.details->>'report_batch_id'
     INTO v_latest_batch_id
   FROM private.agent_continuity_events AS e
