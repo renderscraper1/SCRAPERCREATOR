@@ -55,7 +55,7 @@ BEGIN
     ),
     'remaining_fields',jsonb_build_array('ean'),
     'ean_verified',false,
-    'confidence',0.9,
+    'confidence',0.9800::numeric(5,4),
     'ai_used',true,
     'ai_model','gemini-test-model',
     'ai_input_tokens',128,
@@ -63,7 +63,17 @@ BEGIN
     'last_error',NULL,
     'source_updated_at',now()
   );
-  v_digest := encode(extensions.digest(convert_to(v_payload::text,'UTF8'),'sha256'),'hex');
+  -- Simulate the JSON/JavaScript transport which trims numeric display scale.
+  v_payload := jsonb_set(v_payload,'{confidence}',
+    to_jsonb(trim_scale((v_payload->>'confidence')::numeric)),true);
+  IF v_payload->>'confidence' IS DISTINCT FROM '0.98' THEN
+    RAISE EXCEPTION 'numeric confidence transport fixture did not trim scale';
+  END IF;
+  -- Worker digest validation restores the source numeric(5,4) contract.
+  v_digest := encode(extensions.digest(convert_to(
+    jsonb_set(v_payload,'{confidence}',
+      to_jsonb((v_payload->>'confidence')::numeric(5,4)),true)::text,
+    'UTF8'),'sha256'),'hex');
   v_payload := v_payload || jsonb_build_object('result_sha256',v_digest);
 
   v_result := public.apply_scraper_cluster_enrichment_result(v_payload);

@@ -106,7 +106,8 @@ BEGIN
      OR jsonb_typeof(p_payload->'fields') IS DISTINCT FROM 'object'
      OR jsonb_typeof(p_payload->'field_evidence') IS DISTINCT FROM 'object'
      OR jsonb_typeof(p_payload->'remaining_fields') IS DISTINCT FROM 'array'
-     OR jsonb_typeof(p_payload->'ai_input_allowed') IS DISTINCT FROM 'boolean' THEN
+     OR jsonb_typeof(p_payload->'ai_input_allowed') IS DISTINCT FROM 'boolean'
+     OR jsonb_typeof(p_payload->'confidence') IS DISTINCT FROM 'number' THEN
     RAISE EXCEPTION 'invalid_central_enrichment_result_payload';
   END IF;
 
@@ -114,7 +115,12 @@ BEGIN
   v_url := nullif(btrim(p_payload->>'url'),'');
   v_key := nullif(btrim(p_payload->>'idempotency_key'),'');
   v_result_status := coalesce(p_payload->>'result_status','');
-  v_digest := encode(extensions.digest(convert_to((p_payload-'result_sha256')::text,'UTF8'),'sha256'),'hex');
+  -- JSON number serialization may trim the source numeric scale (0.9800 -> 0.98).
+  -- Canonicalize confidence back to its stored numeric(5,4) contract before hashing.
+  v_digest := encode(extensions.digest(convert_to(
+    jsonb_set(p_payload-'result_sha256','{confidence}',
+      to_jsonb((p_payload->>'confidence')::numeric(5,4)),true)::text,
+    'UTF8'),'sha256'),'hex');
   IF v_source_queue_id IS NULL OR v_url IS NULL OR length(v_url)>2048
      OR v_key IS DISTINCT FROM 'product-enrichment-result:'||
        coalesce(nullif(p_payload->>'source_shard_id',''),'')||':'||v_source_queue_id::text
