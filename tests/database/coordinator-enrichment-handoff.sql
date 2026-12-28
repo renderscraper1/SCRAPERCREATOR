@@ -126,7 +126,10 @@ BEGIN
      OR v_event.payload->>'result_sha256' IS DISTINCT FROM v_handoff.result_sha256 THEN
     RAISE EXCEPTION 'owner result outbox envelope is invalid: %',to_jsonb(v_event);
   END IF;
-  v_digest := encode(extensions.digest(convert_to((v_event.payload-'result_sha256')::text,'UTF8'),'sha256'),'hex');
+  v_digest := encode(extensions.digest(convert_to(
+    jsonb_set(v_event.payload-'result_sha256','{confidence}',
+      to_jsonb((v_event.payload->>'confidence')::numeric(5,4)),true)::text,
+    'UTF8'),'sha256'),'hex');
   IF v_digest IS DISTINCT FROM v_event.payload->>'result_sha256' THEN
     RAISE EXCEPTION 'owner result payload digest did not validate';
   END IF;
