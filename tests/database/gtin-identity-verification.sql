@@ -5,6 +5,7 @@ DECLARE
   legacy_global_id uuid;
   enriched_global_id uuid;
   enriched_status text;
+  identity_verified boolean;
   offers_count integer;
   v_review_status text;
   new_global_id uuid;
@@ -27,21 +28,59 @@ BEGIN
     RAISE EXCEPTION 'baseline did not capture the legacy global product link';
   END IF;
 
-  SELECT global_product_id,identity_status
-  INTO enriched_global_id,enriched_status
+  SELECT global_product_id
+  INTO enriched_global_id
   FROM public.product_extractions_enriched
   WHERE url='https://legacy-shop.example/product/dove-400';
 
-  IF enriched_global_id IS NOT NULL OR enriched_status <> 'legacy_gtin_checksum_only' THEN
-    RAISE EXCEPTION 'legacy checksum-only link must be hidden from trusted enriched data';
+  IF enriched_global_id IS DISTINCT FROM legacy_global_id THEN
+    RAISE EXCEPTION 'legacy compatibility view changed global_product_id: expected %, got %',
+      legacy_global_id,enriched_global_id;
+  END IF;
+
+  SELECT product_identity_status,ean_identity_verified
+  INTO enriched_status,identity_verified
+  FROM public.product_extractions_enriched_legacy
+  WHERE url='https://legacy-shop.example/product/dove-400';
+
+  IF enriched_status IS DISTINCT FROM 'legacy_gtin_checksum_only'
+     OR identity_verified IS DISTINCT FROM false THEN
+    RAISE EXCEPTION 'legacy enriched sidecar must label checksum-only link and keep proof false; status %, verified %',
+      enriched_status,identity_verified;
   END IF;
 
   SELECT count(*) INTO offers_count
   FROM public.global_product_offers
   WHERE url='https://legacy-shop.example/product/dove-400';
 
+  IF offers_count <> 1 THEN
+    RAISE EXCEPTION 'legacy compatibility view must preserve the existing offer';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM public.global_product_offers_legacy
+    WHERE url='https://legacy-shop.example/product/dove-400'
+      AND product_identity_verified IS FALSE
+      AND product_identity_status='legacy_gtin_checksum_only'
+  ) THEN
+    RAISE EXCEPTION 'legacy offer must be explicitly marked unverified';
+  END IF;
+
+  SELECT global_product_id,identity_status
+  INTO enriched_global_id,enriched_status
+  FROM public.product_extractions_enriched_trusted
+  WHERE url='https://legacy-shop.example/product/dove-400';
+
+  IF enriched_global_id IS NOT NULL THEN
+    RAISE EXCEPTION 'trusted enriched view must mask checksum-only legacy links';
+  END IF;
+
+  SELECT count(*) INTO offers_count
+  FROM public.global_product_offers_trusted
+  WHERE url='https://legacy-shop.example/product/dove-400';
+
   IF offers_count <> 0 THEN
-    RAISE EXCEPTION 'legacy checksum-only link must not appear as a trusted offer';
+    RAISE EXCEPTION 'checksum-only legacy links must not appear in trusted offers';
   END IF;
 
   SELECT v.review_status INTO v_review_status
@@ -53,10 +92,10 @@ BEGIN
   END IF;
 
   IF EXISTS (
-    SELECT 1 FROM public.global_product_attribute_consensus
+    SELECT 1 FROM public.global_product_attribute_consensus_trusted
     WHERE global_product_id=legacy_global_id
   ) THEN
-    RAISE EXCEPTION 'unverified legacy link must not contribute to cross-store consensus';
+    RAISE EXCEPTION 'unverified legacy link must not contribute to trusted cross-store consensus';
   END IF;
 END;
 $test$;
@@ -236,8 +275,20 @@ BEGIN
   FROM public.global_product_offers
   WHERE url='https://new-shop.example/product/nescafe-gold';
 
+  IF offers_count <> 1 OR NOT EXISTS (
+    SELECT 1 FROM public.global_product_offers_legacy
+    WHERE url='https://new-shop.example/product/nescafe-gold'
+      AND product_identity_verified IS TRUE
+  ) THEN
+    RAISE EXCEPTION 'verified identity must appear in compatibility offers with proof status';
+  END IF;
+
+  SELECT count(*) INTO offers_count
+  FROM public.global_product_offers_trusted
+  WHERE url='https://new-shop.example/product/nescafe-gold';
+
   IF offers_count <> 1 THEN
-    RAISE EXCEPTION 'verified identity must appear in global product offers';
+    RAISE EXCEPTION 'verified identity must appear in trusted global product offers';
   END IF;
 END;
 $test$;
