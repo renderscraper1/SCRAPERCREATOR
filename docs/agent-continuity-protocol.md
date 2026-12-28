@@ -157,3 +157,12 @@ The runner requires `DATABASE_URL` to identify a disposable PostgreSQL test serv
 - Events are append-only; corrections add a new event rather than silently rewriting history.
 - `anon` and `authenticated` cannot access the schema, tables or RPC; only the approved service role can execute the startup function.
 - Isolated PostgreSQL tests exercise byte budget, task/event/checkpoint isolation, pure-read behavior, UUID/hash/source-reference round-trip and privilege denial.
+
+
+## Multi-agent identity and write gateway (planned)
+
+The current continuity tables and RPCs remain restricted to the coordinator's server-side role. This document does **not** authorize granting direct table or RPC access to independent agents, and no Supabase secret key may be shared with them.
+
+The proposed authenticated boundary is described in [Agent identity and shared write gateway RFC](architecture/agent-identity-and-write-gateway-rfc.md). It separates logical agent roles from concrete authenticated connections and transport types, then exposes typed MCP commands protected by OAuth, per-user RLS, capability checks, task leases and append-only attribution.
+
+Until that implementation is reviewed, tested and deployed as a separate change, the existing service-role-only boundary remains unchanged.
