@@ -97,6 +97,11 @@ DECLARE
   v_worker_task jsonb;
   v_worker_event jsonb;
   v_worker_status jsonb;
+  v_worker_manifest jsonb;
+  v_worker_manifest_part jsonb;
+  v_worker_manifest_final jsonb;
+  v_worker_review jsonb;
+  v_worker_report_batch_id uuid;
   v_reclaim jsonb;
   v_release jsonb;
   v_event_id uuid;
@@ -449,12 +454,189 @@ BEGIN
     RAISE EXCEPTION 'worker report evidence was not recorded';
   END IF;
 
+  -- New report submissions must use a durable manifest. The legacy append above
+  -- remains covered, but it is not enough to authorize the submitted transition.
+  v_worker_report_batch_id := '30000000-0000-4000-8000-000000000001';
+
+  v_worker_manifest := public.agent_start_or_resume_report_batch(
+    'SC-API-WORKER-CANNOT-ACCEPT',
+    (v_worker_claim->>'lease_generation')::bigint,
+    v_worker_report_batch_id,
+    1,
+    'Worker submitted evidence before coordinator review.',
+    'REY must review the worker report.',
+    'submitted',
+    '20000000-0000-4000-8000-000000000018'
+  );
+  IF v_worker_manifest->>'status' IS DISTINCT FROM 'receiving'
+     OR v_worker_manifest->>'lease_generation' IS DISTINCT FROM v_worker_claim->>'lease_generation' THEN
+    RAISE EXCEPTION 'worker report manifest was not bound to its current lease: %', v_worker_manifest;
+  END IF;
+
+  v_worker_manifest_part := public.agent_append_report_batch_part(
+    'SC-API-WORKER-CANNOT-ACCEPT',
+    (v_worker_claim->>'lease_generation')::bigint,
+    v_worker_report_batch_id,
+    1,
+    1,
+    'Worker submitted evidence before coordinator review.',
+    '20000000-0000-4000-8000-000000000019'
+  );
+  IF v_worker_manifest_part->>'saved' IS DISTINCT FROM 'true'
+     OR v_worker_manifest_part->>'part_sha256' !~ '^[0-9a-f]{64}
+  IF v_worker_status->>'status' IS DISTINCT FROM 'submitted' THEN
+    RAISE EXCEPTION 'worker could not submit its task for coordinator review';
+  END IF;
+
+  BEGIN
+    PERFORM public.agent_update_task_status(
+      'SC-API-WORKER-CANNOT-ACCEPT',
+      'completed',
+      NULL,
+      NULL,
+      '20000000-0000-4000-8000-000000000016'
+    );
+    RAISE EXCEPTION 'worker must not complete/accept its own submitted task';
+  EXCEPTION WHEN SQLSTATE '42501' THEN
+    NULL;
+  END;
+
+  v_worker_task := public.agent_read_task('SC-API-WORKER-CANNOT-ACCEPT');
+  IF v_worker_task->>'status' IS DISTINCT FROM 'submitted' THEN
+    RAISE EXCEPTION 'denied worker acceptance must leave the task submitted';
+  END IF;
+
+  -- A submitted dependency must remain unavailable until REY accepts it.
+  PERFORM set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000001', true);
+  v_claimable := public.agent_list_claimable_tasks(20);
+  IF v_claimable @> '[{"task_id":"SC-API-WORKER-DEPENDENT-CHILD"}]'::jsonb THEN
+    RAISE EXCEPTION 'submitted work must not unlock dependent tasks';
+  END IF;
+
+  v_worker_review := public.agent_review_submitted_task(
+    'SC-API-WORKER-CANNOT-ACCEPT',
+    v_worker_report_batch_id,
+    'accept',
+    NULL,
+    '20000000-0000-4000-8000-00000000001c'
+  );
+  IF v_worker_review->>'status' IS DISTINCT FROM 'completed'
+     OR v_worker_review->>'integrity_level' IS DISTINCT FROM 'sha256_verified'
+     OR v_worker_review->>'report_sha256' IS DISTINCT FROM v_worker_manifest_final->>'total_sha256' THEN
+    RAISE EXCEPTION 'coordinator could not accept the manifest-backed worker report: %', v_worker_review;
+  END IF;
+  v_status := v_worker_review;
+  IF v_status->>'status' IS DISTINCT FROM 'completed' THEN
+    RAISE EXCEPTION 'coordinator could not accept the submitted worker task without taking its lease';
+  END IF;
+
+  v_claimable := public.agent_list_claimable_tasks(20);
+  IF NOT (v_claimable @> '[{"task_id":"SC-API-WORKER-DEPENDENT-CHILD"}]'::jsonb) THEN
+    RAISE EXCEPTION 'coordinator acceptance did not unlock the dependent task';
+  END IF;
+
+  -- memory.read is deliberately project-wide: workers collaborate through shared memory.
+  v_event := public.agent_read_event(v_event_id);
+  IF v_event->>'event_id' IS DISTINCT FROM v_event_id::text THEN
+    RAISE EXCEPTION 'worker with memory.read must be able to read shared project events';
+  END IF;
+
+  -- Observer can read but must not write.
+  PERFORM set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000003', true);
+  v_whoami := public.agent_whoami();
+  IF v_whoami->'principal'->>'role_key' IS DISTINCT FROM 'observer' THEN
+    RAISE EXCEPTION 'observer role was not assigned';
+  END IF;
+  BEGIN
+    PERFORM public.agent_append_event(
+      'progress',
+      'Observer write must be rejected.',
+      '{}'::jsonb,
+      NULL,
+      NULL,
+      '{}'::jsonb,
+      ARRAY[]::text[],
+      '20000000-0000-4000-8000-000000000011'
+    );
+    RAISE EXCEPTION 'observer role must not append events';
+  EXCEPTION WHEN SQLSTATE '42501' THEN
+    NULL;
+  END;
+
+  -- A revoked identity is rejected on the next request.
+  PERFORM set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000004', true);
+  BEGIN
+    PERFORM public.agent_whoami();
+    RAISE EXCEPTION 'revoked connection must not authenticate';
+  EXCEPTION WHEN SQLSTATE '28000' THEN
+    NULL;
+  END;
+END;
+$body$;
+
+RESET ROLE;
+SET LOCAL ROLE service_role;
+
+DO $audit$
+DECLARE
+  v_count integer;
+BEGIN
+  SELECT count(*) INTO v_count
+  FROM private.agent_activity_log
+  WHERE request_id = '20000000-0000-4000-8000-000000000007'
+    AND action = 'agent_append_event'
+    AND outcome = 'success'
+    AND task_id = 'SC-API-LEASE-TEST-1';
+
+  IF v_count <> 1 THEN
+    RAISE EXCEPTION 'expected exactly one attributed event write, found %', v_count;
+  END IF;
+
+  SELECT count(*) INTO v_count
+  FROM private.agent_activity_log
+  WHERE connection_id = (
+    SELECT connection_id FROM private.agent_connections
+    WHERE auth_user_id = '10000000-0000-4000-8000-000000000001'
+  )
+    AND request_id = '20000000-0000-4000-8000-000000000001'
+    AND action = 'agent_claim_task';
+
+  IF v_count <> 1 THEN
+    RAISE EXCEPTION 'idempotent claim retry duplicated the activity entry';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM private.agent_write_requests
+    WHERE request_id = '20000000-0000-4000-8000-000000000007'
+      AND status <> 'completed'
+  ) THEN
+    RAISE EXCEPTION 'completed API write request was not committed with its action';
+  END IF;
+END;
+$audit$;
+
+ROLLBACK;
+ THEN
+    RAISE EXCEPTION 'worker report manifest part was not stored with a server hash';
+  END IF;
+
+  v_worker_manifest_final := public.agent_finalize_report_batch(
+    'SC-API-WORKER-CANNOT-ACCEPT',
+    (v_worker_claim->>'lease_generation')::bigint,
+    v_worker_report_batch_id,
+    '20000000-0000-4000-8000-00000000001a'
+  );
+  IF v_worker_manifest_final->>'status' IS DISTINCT FROM 'complete'
+     OR v_worker_manifest_final->>'integrity_level' IS DISTINCT FROM 'sha256_verified' THEN
+    RAISE EXCEPTION 'worker report manifest did not finalize with SHA-256';
+  END IF;
+
   v_worker_status := public.agent_update_task_status(
     'SC-API-WORKER-CANNOT-ACCEPT',
     'submitted',
     NULL,
     (v_worker_claim->>'lease_generation')::bigint,
-    '20000000-0000-4000-8000-000000000015'
+    '20000000-0000-4000-8000-00000000001b'
   );
   IF v_worker_status->>'status' IS DISTINCT FROM 'submitted' THEN
     RAISE EXCEPTION 'worker could not submit its task for coordinator review';
