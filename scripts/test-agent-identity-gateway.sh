@@ -6,16 +6,17 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BASE_MIGRATION_FILE="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_agent_continuity_memory.sql' -print -quit)"
 STARTUP_MIGRATION_FILE="$ROOT_DIR/supabase/migrations/20261228050000_superbrain_thin_bootstrap.sql"
 IDENTITY_MIGRATION_FILE="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_agent_identity_gateway.sql' -print -quit)"
-TEST_FILE="$ROOT_DIR/tests/database/agent-identity-gateway.sql"
+API_MIGRATION_FILE="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_agent_shared_brain_api.sql' -print -quit)"
+TEST_FILE="$ROOT_DIR/tests/database/agent-shared-brain-api.sql"
 TEST_DATABASE="scrapercreator_agent_identity_test"
 TEST_DATABASE_URL="${DATABASE_URL%/*}/$TEST_DATABASE"
 
-if [[ -z "$BASE_MIGRATION_FILE" || ! -f "$STARTUP_MIGRATION_FILE" || -z "$IDENTITY_MIGRATION_FILE" || ! -f "$TEST_FILE" ]]; then
-  echo "FAIL: continuity, startup and identity migrations plus identity regression SQL are required" >&2
+if [[ -z "$BASE_MIGRATION_FILE" || ! -f "$STARTUP_MIGRATION_FILE" || -z "$IDENTITY_MIGRATION_FILE" || -z "$API_MIGRATION_FILE" || ! -f "$TEST_FILE" ]]; then
+  echo "FAIL: continuity, startup, identity and authenticated API migrations plus shared-brain API regression SQL are required" >&2
   exit 1
 fi
 
-for migration in "$BASE_MIGRATION_FILE" "$STARTUP_MIGRATION_FILE" "$IDENTITY_MIGRATION_FILE"; do
+for migration in "$BASE_MIGRATION_FILE" "$STARTUP_MIGRATION_FILE" "$IDENTITY_MIGRATION_FILE" "$API_MIGRATION_FILE"; do
   migration_bytes="$(wc -c < "$migration")"
   if (( migration_bytes > 900000 )); then
     echo "FAIL: migration $migration is ${migration_bytes} bytes; keep each migration below 900 KB" >&2
@@ -45,7 +46,10 @@ psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 \
 
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
 CREATE SCHEMA auth;
+CREATE SCHEMA IF NOT EXISTS extensions;
+CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
 CREATE TABLE auth.users (id uuid PRIMARY KEY);
+GRANT ALL ON auth.users TO service_role;
 CREATE OR REPLACE FUNCTION auth.uid()
 RETURNS uuid
 LANGUAGE sql
@@ -62,6 +66,7 @@ SQL
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$BASE_MIGRATION_FILE"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$STARTUP_MIGRATION_FILE"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$IDENTITY_MIGRATION_FILE"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$API_MIGRATION_FILE"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$TEST_FILE"
 
-echo "PASS: agent identity registry, transport distinction, capability presets, lease uniqueness, idempotency, append-only audit and closed-by-default ACL"
+echo "PASS: authenticated shared-brain API, identity binding, capability enforcement, lease fencing, idempotency, attributed writes and closed-by-default ACL"
