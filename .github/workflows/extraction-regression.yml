@@ -489,6 +489,22 @@ jobs:
           cmp -s "$migration_file" supabase/migration-templates/agent_continuity_memory.sql
           echo "Generated agent continuity migration: $migration_file"
 
+      - name: Generate the agent identity gateway migration with the Supabase CLI
+        shell: bash
+        run: |
+          migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_agent_identity_gateway.sql' -print -quit)"
+          if [[ -z "$migration_file" ]]; then
+            supabase migration new agent_identity_gateway
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_agent_identity_gateway.sql' -print -quit)"
+          fi
+          if [[ -z "$migration_file" ]]; then
+            echo "Supabase CLI did not create the agent identity gateway migration" >&2
+            exit 1
+          fi
+          cp supabase/migration-templates/agent_identity_gateway.sql "$migration_file"
+          cmp -s "$migration_file" supabase/migration-templates/agent_identity_gateway.sql
+          echo "Generated agent identity gateway migration: $migration_file"
+
       - name: Install PostgreSQL client
         run: |
           sudo apt-get update
@@ -594,6 +610,11 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
         run: bash scripts/test-agent-startup-packet.sh
+
+      - name: Test closed-by-default agent identity gateway registry on isolated PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
+        run: bash scripts/test-agent-identity-gateway.sh
 
       - name: Upload Playwright report
         if: always()
