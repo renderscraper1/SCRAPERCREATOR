@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+: "${DATABASE_URL:?DATABASE_URL must point to the disposable PostgreSQL CI service}"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BASE_MIGRATION_FILE="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_agent_continuity_memory.sql' -print -quit)"
+STARTUP_MIGRATION_FILE="$ROOT_DIR/supabase/migrations/20261228050000_superbrain_thin_bootstrap.sql"
+IDENTITY_MIGRATION_FILE="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_agent_identity_gateway.sql' -print -quit)"
+API_MIGRATION_FILE="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_agent_shared_brain_api.sql' -print -quit)"
+REGISTRY_TEST_FILE="$ROOT_DIR/tests/database/agent-identity-gateway.sql"
+API_TEST_FILE="$ROOT_DIR/tests/database/agent-shared-brain-api.sql"
+TEST_DATABASE="scrapercreator_agent_identity_test"
+TEST_DATABASE_URL="${DATABASE_URL%/*}/$TEST_DATABASE"
+
+if [[ -z "$BASE_MIGRATION_FILE" || ! -f "$STARTUP_MIGRATION_FILE" || -z "$IDENTITY_MIGRATION_FILE" || -z "$API_MIGRATION_FILE" || ! -f "$REGISTRY_TEST_FILE" || ! -f "$API_TEST_FILE" ]]; then
+  echo "FAIL: continuity, startup, identity and API migrations plus registry and shared-brain API SQL regressions are required" >&2
+  exit 1
+fi
+
+for migration in "$BASE_MIGRATION_FILE" "$STARTUP_MIGRATION_FILE" "$IDENTITY_MIGRATION_FILE" "$API_MIGRATION_FILE"; do
+  migration_bytes="$(wc -c < "$migration")"
+  if (( migration_bytes > 900000 )); then
+    echo "FAIL: migration $migration is ${migration_bytes} bytes; keep each migration below 900 KB" >&2
+    exit 1
+  fi
+done
+
+cleanup() {
+  psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+    -c "DROP DATABASE IF EXISTS $TEST_DATABASE WITH (FORCE)" >/dev/null || true
+}
+trap cleanup EXIT
+
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+DO $roles$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon NOLOGIN; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role NOLOGIN BYPASSRLS; END IF;
+END;
+$roles$;
+SQL
+
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+  -c "DROP DATABASE IF EXISTS $TEST_DATABASE WITH (FORCE)" \
+  -c "CREATE DATABASE $TEST_DATABASE"
+
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+CREATE SCHEMA auth;
+CREATE SCHEMA IF NOT EXISTS extensions;
+CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
+CREATE TABLE auth.users (id uuid PRIMARY KEY);
+GRANT ALL ON auth.users TO service_role;
+CREATE OR REPLACE FUNCTION auth.uid()
+RETURNS uuid
+LANGUAGE sql
+STABLE
+AS $function$
+  SELECT nullif(current_setting('request.jwt.claim.sub', true), '')::uuid;
+$function$;
+GRANT USAGE ON SCHEMA auth TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION auth.uid() TO authenticated, service_role;
+CREATE SCHEMA IF NOT EXISTS private;
+GRANT USAGE ON SCHEMA private TO service_role;
+SQL
+
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$BASE_MIGRATION_FILE"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$STARTUP_MIGRATION_FILE"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$IDENTITY_MIGRATION_FILE"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$API_MIGRATION_FILE"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$REGISTRY_TEST_FILE"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$API_TEST_FILE"
+
+echo "PASS: authenticated shared-brain API, identity binding, capability enforcement, lease fencing, idempotency, attributed writes and closed-by-default ACL"

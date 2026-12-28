@@ -1,0 +1,402 @@
+-- Authenticated API contract tests. This runs in a disposable PostgreSQL database.
+BEGIN;
+
+-- Provision fixtures as the trusted database role; clients never write the registry directly.
+SET LOCAL ROLE service_role;
+
+INSERT INTO auth.users (id)
+VALUES
+  ('10000000-0000-4000-8000-000000000001'),
+  ('10000000-0000-4000-8000-000000000002'),
+  ('10000000-0000-4000-8000-000000000003'),
+  ('10000000-0000-4000-8000-000000000004');
+
+INSERT INTO private.agent_principals (agent_key, display_name, role_key)
+VALUES
+  ('rey-api-test', 'REY API Test', 'coordinator'),
+  ('atlas-api-test', 'ATLAS API Test', 'data_architect'),
+  ('observer-api-test', 'Observer API Test', 'observer'),
+  ('revoked-api-test', 'Revoked API Test', 'coordinator');
+
+INSERT INTO private.agent_connections (
+  principal_id, auth_user_id, transport_kind, claimed_account_label
+)
+SELECT p.principal_id, x.user_id, x.transport_kind, x.claimed_label
+FROM (
+  VALUES
+    ('rey-api-test', '10000000-0000-4000-8000-000000000001'::uuid, 'chatgpt_mcp', 'REY claimed account'),
+    ('atlas-api-test', '10000000-0000-4000-8000-000000000002'::uuid, 'api_agent', 'ATLAS API runtime'),
+    ('observer-api-test', '10000000-0000-4000-8000-000000000003'::uuid, 'chatgpt_mcp', 'Observer account'),
+    ('revoked-api-test', '10000000-0000-4000-8000-000000000004'::uuid, 'browser_automation', 'Revoked runtime')
+) AS x(agent_key, user_id, transport_kind, claimed_label)
+JOIN private.agent_principals AS p ON p.agent_key = x.agent_key;
+
+UPDATE private.agent_connections
+SET status = 'revoked',
+    revoked_at = clock_timestamp()
+WHERE auth_user_id = '10000000-0000-4000-8000-000000000004';
+
+INSERT INTO private.agent_continuity_state (project_key)
+VALUES ('scrapercreator')
+ON CONFLICT (project_key) DO NOTHING;
+
+INSERT INTO private.agent_continuity_tasks (
+  project_key, task_id, title, status, priority, objective,
+  acceptance_gate, next_action, dependencies, source_refs
+)
+VALUES
+  (
+    'scrapercreator', 'SC-API-LEASE-TEST-1', 'API lease test task one',
+    'queued', 1, 'Test authenticated lease and fencing.',
+    'Claim, write, complete and reclaim must preserve attribution.',
+    'Claim the task through the authenticated RPC.',
+    ARRAY[]::text[], jsonb_build_object('test', 'api-lease-1')
+  ),
+  (
+    'scrapercreator', 'SC-API-LEASE-TEST-2', 'API lease test task two',
+    'queued', 2, 'Test independent task leases and explicit release.',
+    'A released lease is claimable with a greater generation.',
+    'Claim and release from separate agent identities.',
+    ARRAY[]::text[], jsonb_build_object('test', 'api-lease-2')
+  );
+
+RESET ROLE;
+SET LOCAL ROLE authenticated;
+
+DO $body$
+DECLARE
+  v_whoami jsonb;
+  v_packet jsonb;
+  v_claimable jsonb;
+  v_claim jsonb;
+  v_replay jsonb;
+  v_atlas_claim jsonb;
+  v_renew jsonb;
+  v_event jsonb;
+  v_checkpoint jsonb;
+  v_status jsonb;
+  v_reclaim jsonb;
+  v_release jsonb;
+  v_event_id uuid;
+  v_generation bigint;
+  v_count integer;
+BEGIN
+  -- The SECURITY DEFINER owner is a dedicated non-login role that cannot bypass RLS.
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_roles
+    WHERE rolname = 'agent_gateway_owner'
+      AND rolcanlogin = false
+      AND rolbypassrls = false
+  ) THEN
+    RAISE EXCEPTION 'agent_gateway_owner must be NOLOGIN and NOBYPASSRLS';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_proc AS p
+    WHERE p.oid = 'public.agent_whoami()'::regprocedure
+      AND p.prosecdef = true
+      AND p.proowner = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'agent_gateway_owner')
+  ) THEN
+    RAISE EXCEPTION 'public RPC must be SECURITY DEFINER owned by agent_gateway_owner';
+  END IF;
+
+  -- RLS must authorize the gateway function owner, not let it bypass the policies.
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_policies
+    WHERE schemaname = 'private'
+      AND tablename = 'agent_connections'
+      AND policyname = 'agent_gateway_owner_select'
+      AND 'agent_gateway_owner' = ANY(roles)
+  ) THEN
+    RAISE EXCEPTION 'gateway-owner connection lookup RLS policy is missing';
+  END IF;
+
+  IF has_schema_privilege('agent_gateway_owner', 'private', 'CREATE')
+     OR has_schema_privilege('agent_gateway_owner', 'public', 'CREATE') THEN
+    RAISE EXCEPTION 'gateway function owner must not retain schema CREATE privileges';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_auth_members AS m
+    WHERE m.member = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'agent_gateway_owner')
+       OR m.roleid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'agent_gateway_owner')
+  ) THEN
+    RAISE EXCEPTION 'gateway function owner must not inherit or grant membership in other roles';
+  END IF;
+
+  -- ACL contract: only authenticated users can execute the public facade.
+  IF NOT has_function_privilege('authenticated', 'public.agent_whoami()', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.agent_whoami()', 'EXECUTE') THEN
+    RAISE EXCEPTION 'agent_whoami must be executable by authenticated only';
+  END IF;
+  -- Resolve relation OIDs through pg_catalog: authenticated deliberately has no
+  -- USAGE on private, so casting private.table names to regclass would itself fail.
+  IF EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_class AS c
+    JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'private'
+      AND c.relname IN ('agent_connections','agent_task_leases','agent_activity_log')
+      AND (
+        has_table_privilege('authenticated', c.oid, 'SELECT')
+        OR has_table_privilege('authenticated', c.oid, 'INSERT')
+        OR has_table_privilege('authenticated', c.oid, 'UPDATE')
+        OR has_table_privilege('authenticated', c.oid, 'DELETE')
+      )
+  ) THEN
+    RAISE EXCEPTION 'authenticated clients must not have direct registry table privileges';
+  END IF;
+
+  -- REY: real identity comes only from the validated Supabase Auth subject.
+  PERFORM set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000001', true);
+  v_whoami := public.agent_whoami();
+  IF v_whoami->'principal'->>'agent_key' IS DISTINCT FROM 'rey-api-test'
+     OR v_whoami->'connection'->>'transport_kind' IS DISTINCT FROM 'chatgpt_mcp'
+     OR v_whoami->'connection'->>'claimed_account_label' IS DISTINCT FROM 'REY claimed account' THEN
+    RAISE EXCEPTION 'agent_whoami returned a wrong or unbound identity';
+  END IF;
+
+  v_packet := public.agent_startup_packet('SC-API-LEASE-TEST-1');
+  IF v_packet->>'found' IS DISTINCT FROM 'true'
+     OR v_packet->'task'->>'task_id' IS DISTINCT FROM 'SC-API-LEASE-TEST-1'
+     OR octet_length(v_packet::text) > 4096 THEN
+    RAISE EXCEPTION 'authenticated startup packet is missing, mis-scoped or oversized';
+  END IF;
+
+  v_claimable := public.agent_list_claimable_tasks(10);
+  IF NOT (v_claimable @> '[{"task_id":"SC-API-LEASE-TEST-1"}]'::jsonb)
+     OR NOT (v_claimable @> '[{"task_id":"SC-API-LEASE-TEST-2"}]'::jsonb) THEN
+    RAISE EXCEPTION 'claimable task listing omitted eligible tasks';
+  END IF;
+
+  v_claim := public.agent_claim_task(
+    'SC-API-LEASE-TEST-1',
+    '20000000-0000-4000-8000-000000000001'
+  );
+  v_generation := (v_claim->>'lease_generation')::bigint;
+  IF v_claim->>'claimed' IS DISTINCT FROM 'true' OR v_generation <> 1 THEN
+    RAISE EXCEPTION 'first claim should succeed with fencing generation 1';
+  END IF;
+
+  -- Same request ID + same payload returns byte-for-byte the first result.
+  v_replay := public.agent_claim_task(
+    'SC-API-LEASE-TEST-1',
+    '20000000-0000-4000-8000-000000000001'
+  );
+  IF v_replay IS DISTINCT FROM v_claim THEN
+    RAISE EXCEPTION 'idempotent retry did not return the original claim result';
+  END IF;
+
+  -- Same request ID with a different payload is rejected, not silently replayed.
+  BEGIN
+    PERFORM public.agent_claim_task(
+      'SC-API-LEASE-TEST-2',
+      '20000000-0000-4000-8000-000000000001'
+    );
+    RAISE EXCEPTION 'same request ID with changed task payload must fail';
+  EXCEPTION WHEN SQLSTATE '22023' THEN
+    NULL;
+  END;
+
+  -- ATLAS is a different auth subject and connection. It cannot take REY's live lease.
+  PERFORM set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000002', true);
+  v_whoami := public.agent_whoami();
+  IF v_whoami->'principal'->>'agent_key' IS DISTINCT FROM 'atlas-api-test'
+     OR v_whoami->'connection'->>'transport_kind' IS DISTINCT FROM 'api_agent' THEN
+    RAISE EXCEPTION 'second connection did not resolve to its own identity';
+  END IF;
+
+  BEGIN
+    PERFORM public.agent_claim_task(
+      'SC-API-LEASE-TEST-1',
+      '20000000-0000-4000-8000-000000000002'
+    );
+    RAISE EXCEPTION 'second active connection must not take the first connection lease';
+  EXCEPTION WHEN SQLSTATE '55P03' THEN
+    NULL;
+  END;
+
+  v_atlas_claim := public.agent_claim_task(
+    'SC-API-LEASE-TEST-2',
+    '20000000-0000-4000-8000-000000000003'
+  );
+  IF (v_atlas_claim->>'lease_generation')::bigint <> 1 THEN
+    RAISE EXCEPTION 'ATLAS should claim an independent task at generation 1';
+  END IF;
+
+  v_release := public.agent_release_task_lease(
+    'SC-API-LEASE-TEST-2',
+    1,
+    '20000000-0000-4000-8000-000000000004'
+  );
+  IF v_release->>'released' IS DISTINCT FROM 'true' THEN
+    RAISE EXCEPTION 'explicit lease release did not succeed';
+  END IF;
+
+  -- REY can now reclaim the released slot, but must receive a greater fencing generation.
+  PERFORM set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000001', true);
+  v_reclaim := public.agent_claim_task(
+    'SC-API-LEASE-TEST-2',
+    '20000000-0000-4000-8000-000000000005'
+  );
+  IF (v_reclaim->>'lease_generation')::bigint <> 2 THEN
+    RAISE EXCEPTION 'reclaim after release must increment the fencing generation';
+  END IF;
+
+  -- Renew REY's first lease and add a task-scoped event.
+  v_renew := public.agent_renew_task_lease(
+    'SC-API-LEASE-TEST-1',
+    v_generation,
+    '20000000-0000-4000-8000-000000000006'
+  );
+  IF v_renew->>'renewed' IS DISTINCT FROM 'true' THEN
+    RAISE EXCEPTION 'lease renewal failed';
+  END IF;
+
+  v_event := public.agent_append_event(
+    'progress',
+    'Authenticated actor appended a task-scoped progress event.',
+    jsonb_build_object('test_case', 'attributed-write'),
+    'SC-API-LEASE-TEST-1',
+    v_generation,
+    jsonb_build_object('source', 'isolated-regression'),
+    ARRAY['identity', 'lease', 'attribution'],
+    '20000000-0000-4000-8000-000000000007'
+  );
+  v_event_id := (v_event->>'event_id')::uuid;
+  IF v_event->>'created' IS DISTINCT FROM 'true' THEN
+    RAISE EXCEPTION 'task-scoped event was not created';
+  END IF;
+
+  v_event := public.agent_read_event(v_event_id);
+  IF v_event->>'summary' IS DISTINCT FROM 'Authenticated actor appended a task-scoped progress event.'
+     OR v_event->'details'->>'test_case' IS DISTINCT FROM 'attributed-write' THEN
+    RAISE EXCEPTION 'event read-back did not preserve the appended data';
+  END IF;
+
+  v_checkpoint := public.agent_save_checkpoint(
+    jsonb_build_object(
+      'active_task_id', 'SC-API-LEASE-TEST-1',
+      'status', 'handoff',
+      'summary', 'Checkpoint saved through authenticated agent RPC.',
+      'next_action', 'Verify lease generation and continue assigned work.',
+      'completed_since_last', 'Created an attributed progress event.',
+      'blockers', '[]'::jsonb,
+      'open_loops', '[]'::jsonb,
+      'project_snapshot', jsonb_build_object('test', 'shared-brain-api'),
+      'source_refs', jsonb_build_object('event_id', v_event_id)
+    ),
+    v_generation,
+    '20000000-0000-4000-8000-000000000008'
+  );
+  IF v_checkpoint->>'saved' IS DISTINCT FROM 'true'
+     OR v_checkpoint->>'status' IS DISTINCT FROM 'handoff' THEN
+    RAISE EXCEPTION 'authenticated checkpoint write did not succeed';
+  END IF;
+
+  v_status := public.agent_update_task_status(
+    'SC-API-LEASE-TEST-1',
+    'completed',
+    NULL,
+    v_generation,
+    '20000000-0000-4000-8000-000000000009'
+  );
+  IF v_status->>'updated' IS DISTINCT FROM 'true'
+     OR v_status->>'status' IS DISTINCT FROM 'completed' THEN
+    RAISE EXCEPTION 'task status update did not succeed';
+  END IF;
+
+  -- A released or superseded fencing token cannot append another write.
+  BEGIN
+    PERFORM public.agent_append_event(
+      'progress',
+      'This stale lease write must be rejected.',
+      '{}'::jsonb,
+      'SC-API-LEASE-TEST-1',
+      v_generation,
+      '{}'::jsonb,
+      ARRAY[]::text[],
+      '20000000-0000-4000-8000-000000000010'
+    );
+    RAISE EXCEPTION 'stale lease must not authorize a write';
+  EXCEPTION WHEN SQLSTATE '55000' THEN
+    NULL;
+  END;
+
+  -- Observer can read but must not write.
+  PERFORM set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000003', true);
+  v_whoami := public.agent_whoami();
+  IF v_whoami->'principal'->>'role_key' IS DISTINCT FROM 'observer' THEN
+    RAISE EXCEPTION 'observer role was not assigned';
+  END IF;
+  BEGIN
+    PERFORM public.agent_append_event(
+      'progress',
+      'Observer write must be rejected.',
+      '{}'::jsonb,
+      NULL,
+      NULL,
+      '{}'::jsonb,
+      ARRAY[]::text[],
+      '20000000-0000-4000-8000-000000000011'
+    );
+    RAISE EXCEPTION 'observer role must not append events';
+  EXCEPTION WHEN SQLSTATE '42501' THEN
+    NULL;
+  END;
+
+  -- A revoked identity is rejected on the next request.
+  PERFORM set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000004', true);
+  BEGIN
+    PERFORM public.agent_whoami();
+    RAISE EXCEPTION 'revoked connection must not authenticate';
+  EXCEPTION WHEN SQLSTATE '28000' THEN
+    NULL;
+  END;
+END;
+$body$;
+
+RESET ROLE;
+SET LOCAL ROLE service_role;
+
+DO $audit$
+DECLARE
+  v_count integer;
+BEGIN
+  SELECT count(*) INTO v_count
+  FROM private.agent_activity_log
+  WHERE request_id = '20000000-0000-4000-8000-000000000007'
+    AND action = 'agent_append_event'
+    AND outcome = 'success'
+    AND task_id = 'SC-API-LEASE-TEST-1';
+
+  IF v_count <> 1 THEN
+    RAISE EXCEPTION 'expected exactly one attributed event write, found %', v_count;
+  END IF;
+
+  SELECT count(*) INTO v_count
+  FROM private.agent_activity_log
+  WHERE connection_id = (
+    SELECT connection_id FROM private.agent_connections
+    WHERE auth_user_id = '10000000-0000-4000-8000-000000000001'
+  )
+    AND request_id = '20000000-0000-4000-8000-000000000001'
+    AND action = 'agent_claim_task';
+
+  IF v_count <> 1 THEN
+    RAISE EXCEPTION 'idempotent claim retry duplicated the activity entry';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM private.agent_write_requests
+    WHERE request_id = '20000000-0000-4000-8000-000000000007'
+      AND status <> 'completed'
+  ) THEN
+    RAISE EXCEPTION 'completed API write request was not committed with its action';
+  END IF;
+END;
+$audit$;
+
+ROLLBACK;
