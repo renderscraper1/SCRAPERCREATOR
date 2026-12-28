@@ -985,8 +985,8 @@ async function extractOne(inputUrl: string, useAi = true, includeEnrichmentExcer
   const platform = detectPlatform(fetched.html, new Headers(), profile?.platform);
   const evidence = extracted.evidence;
   const contentSignals = fetched.policy.contentSignals.map((signal) => signal.trim().toLowerCase());
-  const aiInputAllowed = !contentSignals.some((signal) => signal === "ai-input=no");
-  const aiTrainAllowed = !contentSignals.some((signal) => signal === "ai-train=no");
+  const aiInputAllowed = fetched.policy.allowed && hasExplicitAiInputPermission(contentSignals);
+  const aiTrainAllowed = contentSignals.some((signal) => signal === "ai-train=yes");
   evidence._content_policy = {
     source: "robots.txt",
     signals: contentSignals,
