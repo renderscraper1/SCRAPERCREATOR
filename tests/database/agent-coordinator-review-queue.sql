@@ -25,6 +25,10 @@ FROM (VALUES
 ) x(agent_key,auth_user_id,label)
 JOIN private.agent_principals p ON p.agent_key=x.agent_key;
 
+INSERT INTO private.agent_continuity_state(project_key)
+VALUES ('scrapercreator')
+ON CONFLICT (project_key) DO NOTHING;
+
 INSERT INTO private.agent_continuity_tasks
 (project_key,task_id,title,status,priority,objective,acceptance_gate,next_action,dependencies,source_refs,metadata,assigned_agent_key)
 VALUES
