@@ -83,6 +83,10 @@ jobs:
           deno test tests/enrichment-evidence.test.ts
           deno test supabase/functions/_shared/robots-policy.test.ts
           deno test supabase/functions/_shared/visit-time-policy.test.ts
+      # Deno's nodeModulesDir:auto materializes its own npm tree for the Edge Function checks.
+      # Remove that generated tree before npm installs the independent Playwright dependencies.
+      - name: Clear Deno-managed Node modules before npm install
+        run: rm -rf node_modules
       - run: npm install --ignore-scripts --no-package-lock --no-audit --no-fund
       - run: npx playwright install --with-deps chromium
       - run: npm test
