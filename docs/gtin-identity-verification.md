@@ -21,13 +21,15 @@ A GTIN, product name or brand change automatically revokes previous product-to-G
 
 ## Staged legacy-data rollout
 
-The first-stage migration does not delete, overwrite or hide historical `global_product_id` links from the compatibility views. It preserves the current catalog surface and labels checksum-only records explicitly:
+The first-stage migration leaves the canonical `product_extractions_enriched` and `global_product_offers` compatibility contracts untouched. It does not delete, overwrite or hide historical `global_product_id` links.
 
-- `product_extractions_enriched` retains the legacy link and reports `identity_status = 'legacy_gtin_checksum_only'` until proof exists.
-- `global_product_offers` remains unchanged for compatibility; `global_product_offers_legacy` appends `product_identity_verified` and `product_identity_status`.
+A parallel labelled sidecar exposes the proof status explicitly:
+
+- `product_extractions_enriched_legacy` retains the original enriched columns and adds `product_identity_status`, `ean_identity_verified` and proof metadata. Checksum-only old links are labelled `legacy_gtin_checksum_only`.
+- `global_product_offers_legacy` keeps the existing offers and appends `product_identity_verified` and `product_identity_status`.
 - `product_extraction_gtin_identity_review` lists rows that require revalidation.
 
-In parallel, the migration creates proof-filtered views for new consumers:
+Separate proof-filtered views are created for new consumers:
 
 - `global_product_attribute_consensus_trusted`
 - `product_extractions_enriched_trusted`

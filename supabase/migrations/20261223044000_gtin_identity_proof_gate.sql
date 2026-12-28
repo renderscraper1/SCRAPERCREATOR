@@ -258,6 +258,7 @@ DECLARE
   v_definition text;
   v_trusted_definition text;
 BEGIN
+  -- Proof-only consensus is parallel to, never a replacement for, legacy consensus.
   SELECT pg_get_viewdef('public.global_product_attribute_consensus'::regclass, true)
   INTO v_definition;
   IF position('pe.ean_verified = true AND is_valid_global_gtin(pe.ean)' IN v_definition) = 0 THEN
@@ -268,9 +269,14 @@ BEGIN
     'pe.ean_verified = true AND is_valid_global_gtin(pe.ean)',
     'pe.ean_identity_verified = true AND pe.ean_verified = true AND is_valid_global_gtin(pe.ean)'
   );
+  IF position('pe.ean_identity_verified = true' IN v_trusted_definition) = 0 THEN
+    RAISE EXCEPTION 'could not apply identity-proof filter to trusted attribute consensus';
+  END IF;
   EXECUTE 'CREATE OR REPLACE VIEW public.global_product_attribute_consensus_trusted WITH (security_invoker = true) AS '
     || v_trusted_definition;
 
+  -- The canonical enriched view remains byte-for-byte in its original contract.
+  -- A separate sidecar carries an explicit trust label and proof evidence.
   SELECT pg_get_viewdef('public.product_extractions_enriched'::regclass, true)
   INTO v_definition;
   IF position('pe.global_product_id,' IN v_definition) = 0
@@ -282,34 +288,6 @@ BEGIN
     RAISE EXCEPTION 'product_extractions_enriched definition changed; review this migration before applying';
   END IF;
 
-  -- Preserve legacy global_product_id values in the compatibility view, but label them.
-  v_definition := regexp_replace(
-    v_definition,
-    'pe\\.identity_status[[:space:]]*,',
-    'CASE
-       WHEN pe.ean_identity_verified THEN pe.identity_status
-       WHEN pe.global_product_id IS NOT NULL THEN ''legacy_gtin_checksum_only''
-       WHEN pe.ean_verified THEN ''gtin_checksum_only''
-       ELSE pe.identity_status
-     END AS identity_status,',
-    'g'
-  );
-  IF position('legacy_gtin_checksum_only' IN v_definition) = 0 THEN
-    RAISE EXCEPTION 'could not add legacy GTIN proof status to product_extractions_enriched';
-  END IF;
-  v_definition := replace(
-    v_definition,
-    'AS category_hint_evidence_confidence',
-    'AS category_hint_evidence_confidence,
-    pe.ean_identity_verified,
-    pe.ean_identity_verified_at,
-    pe.ean_identity_verification_source,
-    pe.ean_identity_verification_evidence'
-  );
-  EXECUTE 'CREATE OR REPLACE VIEW public.product_extractions_enriched WITH (security_invoker = true) AS '
-    || v_definition;
-
-  -- The trusted enriched view uses only proof-backed consensus and masks legacy links.
   v_trusted_definition := replace(
     v_definition,
     'LEFT JOIN global_product_attribute_consensus c',
@@ -325,9 +303,33 @@ BEGIN
     'pe.global_product_id,',
     'CASE WHEN pe.ean_identity_verified THEN pe.global_product_id ELSE NULL::uuid END AS global_product_id,'
   );
+  IF position('CASE WHEN pe.ean_identity_verified THEN pe.global_product_id ELSE NULL::uuid END AS global_product_id' IN v_trusted_definition) = 0
+     OR position('pe.ean_identity_verified = true' IN v_trusted_definition) = 0 THEN
+    RAISE EXCEPTION 'could not apply identity-proof filter and legacy masking to trusted enriched view';
+  END IF;
   EXECUTE 'CREATE OR REPLACE VIEW public.product_extractions_enriched_trusted WITH (security_invoker = true) AS '
     || v_trusted_definition;
 
+  EXECUTE $legacy_enriched$
+    CREATE OR REPLACE VIEW public.product_extractions_enriched_legacy
+    WITH (security_invoker = true)
+    AS
+    SELECT pe.*,
+      CASE
+        WHEN p.ean_identity_verified THEN p.identity_status
+        WHEN pe.global_product_id IS NOT NULL THEN 'legacy_gtin_checksum_only'
+        WHEN p.ean_verified THEN 'gtin_checksum_only'
+        ELSE p.identity_status
+      END AS product_identity_status,
+      p.ean_identity_verified,
+      p.ean_identity_verified_at,
+      p.ean_identity_verification_source,
+      p.ean_identity_verification_evidence
+    FROM public.product_extractions_enriched pe
+    JOIN public.product_extractions p ON p.id=pe.id
+  $legacy_enriched$;
+
+  -- Trusted offers only join proof-filtered enriched rows.
   SELECT pg_get_viewdef('public.global_product_offers'::regclass, true)
   INTO v_definition;
   IF position('JOIN product_extractions_enriched pe ON pe.global_product_id = gp.id' IN v_definition) = 0 THEN
@@ -338,22 +340,39 @@ BEGIN
     'JOIN product_extractions_enriched pe ON pe.global_product_id = gp.id',
     'JOIN product_extractions_enriched_trusted pe ON pe.global_product_id = gp.id'
   );
+  IF position('product_extractions_enriched_trusted' IN v_trusted_definition) = 0 THEN
+    RAISE EXCEPTION 'could not create trusted global product offers view';
+  END IF;
   EXECUTE 'CREATE OR REPLACE VIEW public.global_product_offers_trusted WITH (security_invoker = true) AS '
     || v_trusted_definition;
 
-  -- Add a labelled compatibility wrapper without altering the existing offers contract.
-  EXECUTE $legacy_view$
+  EXECUTE $legacy_offers$
     CREATE OR REPLACE VIEW public.global_product_offers_legacy
     WITH (security_invoker = true)
     AS
     SELECT o.*,
-           pe.identity_status AS product_identity_status,
-           pe.ean_identity_verified AS product_identity_verified
+      pe.product_identity_status,
+      pe.ean_identity_verified AS product_identity_verified
     FROM public.global_product_offers o
-    JOIN public.product_extractions_enriched pe ON pe.id=o.product_extraction_id
-  $legacy_view$;
+    JOIN public.product_extractions_enriched_legacy pe ON pe.id=o.product_extraction_id
+  $legacy_offers$;
 END;
 $views$;
+
+REVOKE ALL ON TABLE
+  public.global_product_attribute_consensus_trusted,
+  public.product_extractions_enriched_trusted,
+  public.global_product_offers_trusted,
+  public.product_extractions_enriched_legacy,
+  public.global_product_offers_legacy
+FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON TABLE
+  public.global_product_attribute_consensus_trusted,
+  public.product_extractions_enriched_trusted,
+  public.global_product_offers_trusted,
+  public.product_extractions_enriched_legacy,
+  public.global_product_offers_legacy
+TO service_role;
 
 REVOKE ALL ON TABLE
   public.global_product_attribute_consensus_trusted,

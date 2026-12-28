@@ -5,6 +5,7 @@ DECLARE
   legacy_global_id uuid;
   enriched_global_id uuid;
   enriched_status text;
+  identity_verified boolean;
   offers_count integer;
   v_review_status text;
   new_global_id uuid;
@@ -27,8 +28,8 @@ BEGIN
     RAISE EXCEPTION 'baseline did not capture the legacy global product link';
   END IF;
 
-  SELECT global_product_id,identity_status
-  INTO enriched_global_id,enriched_status
+  SELECT global_product_id
+  INTO enriched_global_id
   FROM public.product_extractions_enriched
   WHERE url='https://legacy-shop.example/product/dove-400';
 
@@ -37,9 +38,15 @@ BEGIN
       legacy_global_id,enriched_global_id;
   END IF;
 
-  IF enriched_status IS DISTINCT FROM 'legacy_gtin_checksum_only' THEN
-    RAISE EXCEPTION 'legacy compatibility view identity_status mismatch: expected legacy_gtin_checksum_only, got %',
-      enriched_status;
+  SELECT product_identity_status,ean_identity_verified
+  INTO enriched_status,identity_verified
+  FROM public.product_extractions_enriched_legacy
+  WHERE url='https://legacy-shop.example/product/dove-400';
+
+  IF enriched_status IS DISTINCT FROM 'legacy_gtin_checksum_only'
+     OR identity_verified IS DISTINCT FROM false THEN
+    RAISE EXCEPTION 'legacy enriched sidecar must label checksum-only link and keep proof false; status %, verified %',
+      enriched_status,identity_verified;
   END IF;
 
   SELECT count(*) INTO offers_count
@@ -64,7 +71,7 @@ BEGIN
   FROM public.product_extractions_enriched_trusted
   WHERE url='https://legacy-shop.example/product/dove-400';
 
-  IF enriched_global_id IS NOT NULL OR enriched_status <> 'legacy_gtin_checksum_only' THEN
+  IF enriched_global_id IS NOT NULL THEN
     RAISE EXCEPTION 'trusted enriched view must mask checksum-only legacy links';
   END IF;
 
