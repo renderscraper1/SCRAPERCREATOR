@@ -590,6 +590,11 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
         run: bash scripts/test-agent-continuity-memory.sh
 
+      - name: Test Super Brain task-scoped startup packet on isolated PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
+        run: bash scripts/test-agent-startup-packet.sh
+
       - name: Upload Playwright report
         if: always()
         uses: actions/upload-artifact@v5
