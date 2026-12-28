@@ -113,11 +113,32 @@ async function authorize(client,user,receiver,browser) {
   const context=await browser.newContext();
   try {
     const page=await context.newPage();
+    const browserDiagnostics={pageErrors:[],consoleErrors:[],failedRequests:[]};
+    page.on("pageerror",error=>browserDiagnostics.pageErrors.push(error.message));
+    page.on("console",message=>{
+      if(message.type()==="error") browserDiagnostics.consoleErrors.push(message.text().slice(0,500));
+    });
+    page.on("requestfailed",request=>{
+      browserDiagnostics.failedRequests.push({
+        method:request.method(),
+        path:new URL(request.url()).pathname,
+        error:request.failure()?.errorText??"unknown",
+      });
+    });
     await page.goto(u.toString(),{waitUntil:"domcontentloaded"});
     await page.getByLabel("Correo electrónico").fill(user.email);
     await page.getByLabel("Contraseña").fill(user.password);
     await page.getByRole("button",{name:"Ingresar"}).click();
-    await page.getByRole("heading",{name:"¿Autorizar esta conexión?"}).waitFor({timeout:20000});
+    try {
+      await page.getByRole("heading",{name:"¿Autorizar esta conexión?"}).waitFor({timeout:20000});
+    } catch (error) {
+      const currentUrl=new URL(page.url());
+      const safeUrl=`${currentUrl.origin}${currentUrl.pathname}?keys=${[...currentUrl.searchParams.keys()].join(",")}`;
+      const body=(await page.locator("body").innerText().catch(()=>"(body unavailable)")).slice(0,4000);
+      throw new Error(
+        `OAuth consent page did not render. url=${safeUrl}; title=${await page.title().catch(()=>"")}; body=${JSON.stringify(body)}; diagnostics=${JSON.stringify(browserDiagnostics)}; cause=${error.message}`,
+      );
+    }
     await page.getByText(callbackUri,{exact:false}).first().waitFor({timeout:10000});
     await page.getByRole("button",{name:"Autorizar",exact:true}).click();
     const result=await callback;
