@@ -558,7 +558,11 @@ $function$;
 RESET ROLE;
 REVOKE CREATE ON SCHEMA public FROM agent_gateway_owner;
 
+-- The function owner must perform the PUBLIC revoke so the implicit execute
+-- grant is removed from the function ACL itself.
+SET ROLE agent_gateway_owner;
 REVOKE ALL ON FUNCTION public.agent_supervisor_shadow_gateway(text, text)
   FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.agent_supervisor_shadow_gateway(text, text)
   TO anon;
+RESET ROLE;
