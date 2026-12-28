@@ -86,6 +86,23 @@ CREATE INDEX IF NOT EXISTS product_global_identity_history_extraction_idx
   ON public.product_global_identity_history(product_extraction_id, changed_at DESC);
 
 ALTER TABLE public.product_global_identity_history ENABLE ROW LEVEL SECURITY;
+
+-- RLS is intentionally explicit: service_role can read/append history without
+-- granting any table access to client roles or UPDATE/DELETE capability.
+DROP POLICY IF EXISTS product_global_identity_history_service_role_select
+  ON public.product_global_identity_history;
+CREATE POLICY product_global_identity_history_service_role_select
+  ON public.product_global_identity_history
+  FOR SELECT TO service_role
+  USING (true);
+
+DROP POLICY IF EXISTS product_global_identity_history_service_role_insert
+  ON public.product_global_identity_history;
+CREATE POLICY product_global_identity_history_service_role_insert
+  ON public.product_global_identity_history
+  FOR INSERT TO service_role
+  WITH CHECK (true);
+
 REVOKE ALL ON TABLE public.product_global_identity_history
   FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT ON TABLE public.product_global_identity_history TO service_role;

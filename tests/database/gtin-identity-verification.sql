@@ -207,6 +207,23 @@ BEGIN
 END;
 $test$;
 
+-- Verify the operational role can read retained history under RLS.
+SET ROLE service_role;
+DO $test$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM public.product_global_identity_history
+    WHERE previous_ean='7791293051017'
+      AND current_ean='8445290114174'
+      AND changed_by_role='service_role'
+  ) THEN
+    RAISE EXCEPTION 'service_role must be able to read the retained identity history under RLS';
+  END IF;
+END;
+$test$;
+RESET ROLE;
+
 -- A valid check digit is not enough to create a global identity.
 INSERT INTO public.product_extractions(url,domain,ean,ean_verified,name,brand)
 VALUES (
