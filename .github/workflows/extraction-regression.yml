@@ -15,6 +15,7 @@ on:
       - "apps/agent-console/**"
       - "playwright.config.ts"
       - "package.json"
+      - "deno.json"
       - ".github/workflows/extraction-regression.yml"
       - "urls_con_ean_verificado (1).json"
   push:
