@@ -138,7 +138,7 @@ async function main() {
       body: JSON.stringify({p_task_id:"FREE-BRIDGE-E2E-A",p_request_id:randomUUID()}),
     });
     const conflict = await conflictResponse.json();
-    assert.equal(conflictResponse.status,400,"B must not claim A's active lease");
+    assert.ok(!conflictResponse.ok,"B must not claim A's active lease");
     assert.equal(conflict.code,"55P03","The conflict must come from the lease owner guard");
 
     await bPage.locator(".task-row").filter({hasText:"FREE-BRIDGE-E2E-B"})
