@@ -80,6 +80,7 @@ DECLARE
   v_event_id uuid;
   v_generation bigint;
   v_count integer;
+  v_actor_function_def text;
 BEGIN
   -- The SECURITY DEFINER owner is a dedicated non-login role that cannot bypass RLS.
   IF NOT EXISTS (
@@ -114,11 +115,11 @@ BEGIN
     RAISE EXCEPTION 'public RPC must be SECURITY DEFINER owned by agent_gateway_owner';
   END IF;
 
-  IF pg_catalog.pg_get_functiondef('private.agent_actor_context()'::regprocedure)
-       NOT LIKE '%current_setting(''request.jwt.claim.sub'', true)%'
-     OR pg_catalog.pg_get_functiondef('private.agent_actor_context()'::regprocedure)
-       LIKE '%auth.uid()%' THEN
-    RAISE EXCEPTION 'gateway identity must read the verified PostgREST JWT subject without requiring auth schema access';
+  v_actor_function_def := pg_catalog.pg_get_functiondef('private.agent_actor_context()'::regprocedure);
+  IF v_actor_function_def NOT LIKE '%current_setting(''request.jwt.claim.sub'', true)%'
+     OR v_actor_function_def NOT LIKE '%current_setting(''request.jwt.claims'', true)%'
+     OR v_actor_function_def LIKE '%auth.uid()%' THEN
+    RAISE EXCEPTION 'gateway identity must support both legacy and current PostgREST JWT claim settings without auth schema access';
   END IF;
 
   -- RLS must authorize the gateway function owner, not let it bypass the policies.
@@ -178,8 +179,13 @@ BEGIN
     RAISE EXCEPTION 'authenticated clients must not have direct registry table privileges';
   END IF;
 
-  -- REY: real identity comes only from the validated Supabase Auth subject.
-  PERFORM set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000001', true);
+  -- REY: validate the current PostgREST JSON-claims format used by Supabase.
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+  PERFORM set_config(
+    'request.jwt.claims',
+    jsonb_build_object('sub', '10000000-0000-4000-8000-000000000001')::text,
+    true
+  );
   v_whoami := public.agent_whoami();
   IF v_whoami->'principal'->>'agent_key' IS DISTINCT FROM 'rey-api-test'
      OR v_whoami->'connection'->>'transport_kind' IS DISTINCT FROM 'chatgpt_mcp'

@@ -159,7 +159,10 @@ DECLARE
   v_auth_user_id uuid;
   v_actor jsonb;
 BEGIN
-  v_auth_user_id := nullif(current_setting('request.jwt.claim.sub', true), '')::uuid;
+  v_auth_user_id := COALESCE(
+    NULLIF(current_setting('request.jwt.claim.sub', true), ''),
+    (NULLIF(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub')
+  )::uuid;
   IF v_auth_user_id IS NULL THEN
     RAISE EXCEPTION 'authenticated agent identity is required'
       USING ERRCODE = '28000';
