@@ -46,6 +46,10 @@ function seed(a, b) {
     INSERT INTO private.agent_continuity_state(project_key)
     VALUES ('scrapercreator') ON CONFLICT DO NOTHING;
 
+    INSERT INTO private.agent_principals(agent_key,display_name,role_key) VALUES
+      ('free-bridge-a','Free Bridge A','coordinator'),
+      ('free-bridge-b','Free Bridge B','data_architect');
+
     INSERT INTO private.agent_continuity_tasks
       (project_key,task_id,title,status,priority,objective,acceptance_gate,next_action,dependencies,source_refs,assigned_agent_key)
     VALUES
@@ -64,10 +68,6 @@ function seed(a, b) {
        'Solo una conexión puede mantener el lease activo.',
        'Ejecutar una reclamación concurrente negativa desde B.',
        ARRAY[]::text[],jsonb_build_object('fixture','free-bridge-e2e'),NULL);
-
-    INSERT INTO private.agent_principals(agent_key,display_name,role_key) VALUES
-      ('free-bridge-a','Free Bridge A','coordinator'),
-      ('free-bridge-b','Free Bridge B','data_architect');
 
     INSERT INTO private.agent_connections(principal_id,auth_user_id,transport_kind,claimed_account_label)
     SELECT p.principal_id,v.user_id,'human_operator',v.account_label
