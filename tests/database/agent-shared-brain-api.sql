@@ -95,6 +95,7 @@ DECLARE
   v_worker_claim jsonb;
   v_worker_task jsonb;
   v_worker_event jsonb;
+  v_worker_status jsonb;
   v_reclaim jsonb;
   v_release jsonb;
   v_event_id uuid;
