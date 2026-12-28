@@ -281,11 +281,131 @@ function ConsentPage() {
   );
 }
 
+function IdentityPage() {
+  const [loading, setLoading] = useState(true);
+  const [identity, setIdentity] = useState(null);
+  const [error, setError] = useState("");
+
+  async function verifyIdentity() {
+    setLoading(true);
+    setIdentity(null);
+    setError("");
+
+    try {
+      // This page deliberately performs only Auth lookup + read-only identity RPC.
+      // Do not add task, lease, event, checkpoint, or localStorage operations here.
+      const { data: userData, error: userError } = await supabase.auth.getUser();
+      if (userError || !userData.user) {
+        const next = "/identity";
+        window.location.replace(`/login?next=${encodeURIComponent(next)}`);
+        return;
+      }
+
+      const { data, error: rpcError } = await supabase.rpc("agent_whoami");
+      if (rpcError) {
+        setError("La sesión inició correctamente, pero Supabase no pudo resolver una identidad SCRAPERCREATOR activa.");
+        return;
+      }
+      if (data?.authenticated !== true || !data?.principal?.agent_key || !data?.connection?.connection_id) {
+        setError("La RPC respondió, pero no devolvió una identidad y conexión completas.");
+        return;
+      }
+
+      setIdentity(data);
+    } catch {
+      setError("No se pudo completar la verificación. Revisá tu conexión e intentá nuevamente.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
+    async function run() {
+      await verifyIdentity();
+    }
+    if (active) void run();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function signOut() {
+    await supabase.auth.signOut();
+    window.location.replace("/login?next=%2Fidentity");
+  }
+
+  const capabilities = Array.isArray(identity?.capabilities) ? identity.capabilities : [];
+
+  return (
+    <main className="page-shell">
+      <section className="panel">
+        <p className="eyebrow">SCRAPERCREATOR / VERIFICACIÓN DE IDENTIDAD</p>
+        <h1>Identidad operativa</h1>
+        <p className="muted">
+          Esta pantalla comprueba la sesión Supabase Auth y consulta agent_whoami().
+          No carga tareas ni modifica, reclama, renueva o libera leases.
+        </p>
+
+        {loading && <p className="muted" role="status">Verificando la sesión autenticada…</p>}
+        {error && <p className="error" role="alert">{error}</p>}
+
+        {identity && (
+          <>
+            <dl className="details">
+              <div>
+                <dt>Resultado de autenticación</dt>
+                <dd>Sesión Supabase Auth válida</dd>
+              </div>
+              <div>
+                <dt>Identidad operativa</dt>
+                <dd>{identity.principal.display_name} ({identity.principal.agent_key})</dd>
+              </div>
+              <div>
+                <dt>Rol</dt>
+                <dd>{identity.principal.role_key} · {identity.principal.role_name}</dd>
+              </div>
+              <div>
+                <dt>Connection ID</dt>
+                <dd className="break-all">{identity.connection.connection_id}</dd>
+              </div>
+              <div>
+                <dt>Transporte registrado</dt>
+                <dd>{identity.connection.transport_kind}</dd>
+              </div>
+              <div>
+                <dt>Capacidades</dt>
+                <dd>{capabilities.length ? capabilities.join(", ") : "Sin capacidades devueltas"}</dd>
+              </div>
+            </dl>
+            <p className="notice">
+              Esto verifica la correspondencia entre el usuario autenticado de Supabase y
+              la identidad SCRAPERCREATOR. No verifica automáticamente qué cuenta de ChatGPT
+              se utilizó en la conversación manual.
+            </p>
+          </>
+        )}
+
+        <div className="actions">
+          <button className="secondary" type="button" onClick={() => void signOut()}>
+            Cerrar sesión
+          </button>
+          <span className="action-spacer" />
+          <button type="button" onClick={() => void verifyIdentity()} disabled={loading}>
+            {loading ? "Verificando…" : "Volver a verificar"}
+          </button>
+        </div>
+      </section>
+    </main>
+  );
+}
+
 export default function App() {
   if (!supabaseConfigReady || !supabase) return <ConfigMissing />;
 
   const path = window.location.pathname;
   if (path === "/login") return <LoginPage />;
+  if (path === "/identity") return <IdentityPage />;
   if (path === "/bridge" || path === "/workspace") return <FreeBridgePage />;
   if (path === "/oauth/consent") return <ConsentPage />;
 
