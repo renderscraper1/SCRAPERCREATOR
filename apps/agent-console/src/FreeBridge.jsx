@@ -5,9 +5,31 @@ import "./free-bridge.css";
 const requestId = () => crypto.randomUUID();
 const hasCapability = (actor, capability) => (actor?.capabilities ?? []).includes(capability);
 
-// Keep report submissions comfortably below the database 16 KiB JSONB limit.
-const MAX_REPORT_CHARS = 5000;
+// Large reports are accepted once in the UI and split into safe RPC events.
+const MAX_REPORT_CHARS = 250000;
 const MAX_DETAILS_BYTES = 15000;
+const REPORT_CHUNK_BYTES = 8000;
+
+function splitReportByUtf8Bytes(value, maxBytes = REPORT_CHUNK_BYTES) {
+  const encoder = new TextEncoder();
+  const chunks = [];
+  let current = "";
+  let currentBytes = 0;
+
+  for (const character of value) {
+    const characterBytes = encoder.encode(character).length;
+    if (current && currentBytes + characterBytes > maxBytes) {
+      chunks.push(current);
+      current = "";
+      currentBytes = 0;
+    }
+    current += character;
+    currentBytes += characterBytes;
+  }
+
+  if (current) chunks.push(current);
+  return chunks;
+}
 
 function formatError(error) {
   return error?.message || "La operación no pudo completarse.";
@@ -79,7 +101,9 @@ export default function FreeBridgePage() {
   const [report, setReport] = useState("");
   const [nextAction, setNextAction] = useState("");
   const [reportStatus, setReportStatus] = useState("in_progress");
+  const [uploadProgress, setUploadProgress] = useState(null);
   const renewLock = useRef(false);
+  const reportBatchRef = useRef(null);
 
   const storageKey = useMemo(
     () => actor?.principal?.agent_key ? `scrapercreator-free-active:${actor.principal.agent_key}` : null,
@@ -286,49 +310,148 @@ export default function FreeBridgePage() {
     event.preventDefault();
     if (!active || working || !summary.trim() || !report.trim()) return;
     if (report.length > MAX_REPORT_CHARS) {
-      setError(`El informe supera el límite de ${MAX_REPORT_CHARS.toLocaleString("es-AR")} caracteres por envío.`);
+      setError(`El informe supera el límite de ${MAX_REPORT_CHARS.toLocaleString("es-AR")} caracteres.`);
       return;
     }
+
+    const reportText = report.trim();
+    const summaryText = summary.trim();
+    const nextActionText = nextAction.trim();
+    const matchesPendingBatch = (batch) =>
+      batch &&
+      batch.task_id === active.task.task_id &&
+      batch.lease_generation === active.lease_generation &&
+      batch.report === reportText &&
+      batch.summary === summaryText &&
+      batch.next_action === nextActionText &&
+      batch.status === reportStatus;
+
+    let batch = reportBatchRef.current;
+    if (!matchesPendingBatch(batch)) {
+      const chunks = splitReportByUtf8Bytes(reportText);
+      const batchId = requestId();
+      batch = {
+        id: batchId,
+        task_id: active.task.task_id,
+        lease_generation: active.lease_generation,
+        report: reportText,
+        summary: summaryText,
+        next_action: nextActionText,
+        status: reportStatus,
+        chunks,
+        savedParts: new Set(),
+        partRequestIds: chunks.map(() => requestId()),
+        checkpointRequestId: requestId(),
+        statusRequestId: requestId(),
+      };
+
+      // Validate the entire batch before writing the first event.
+      for (let index = 0; index < chunks.length; index += 1) {
+        const details = {
+          report: chunks[index],
+          submitted_via: "scrapercreator_free_bridge",
+          next_action: nextActionText,
+          handoff: "manual_copy_paste",
+          report_batch_id: batchId,
+          report_part: index + 1,
+          report_parts_total: chunks.length,
+        };
+        if (new TextEncoder().encode(JSON.stringify(details)).length > MAX_DETAILS_BYTES) {
+          setError("Una parte del informe supera el límite seguro de almacenamiento. No se guardó ninguna parte.");
+          return;
+        }
+      }
+      reportBatchRef.current = batch;
+    }
+
     setWorking(true);
     setError("");
     setNotice("");
 
-    const eventType = reportStatus === "blocked"
+    const requestedFinalEventType = reportStatus === "blocked"
       ? "blocker"
       : reportStatus === "completed" ? "test_result" : "progress";
+    const encoder = new TextEncoder();
+
+    // Send each safe-sized event in order. Stable request IDs make retries idempotent.
+    for (let index = 0; index < batch.chunks.length; index += 1) {
+      if (batch.savedParts.has(index)) continue;
+
+      const partNumber = index + 1;
+      const details = {
+        report: batch.chunks[index],
+        submitted_via: "scrapercreator_free_bridge",
+        next_action: nextActionText,
+        handoff: "manual_copy_paste",
+        report_batch_id: batch.id,
+        report_part: partNumber,
+        report_parts_total: batch.chunks.length,
+      };
+      const refs = {
+        transport: "human_operator",
+        handoff: "manual_chatgpt_free",
+        task_id: active.task.task_id,
+        report_batch_id: batch.id,
+        report_part: partNumber,
+        report_parts_total: batch.chunks.length,
+      };
+      const detailsBytes = encoder.encode(JSON.stringify(details)).length;
+      if (detailsBytes > MAX_DETAILS_BYTES) {
+        setError(`La parte ${partNumber} excede el límite interno. No se continuó el envío.`);
+        setWorking(false);
+        return;
+      }
+
+      setUploadProgress({
+        saved: batch.savedParts.size,
+        total: batch.chunks.length,
+        batchId: batch.id,
+      });
+      setNotice(`Guardando informe completo automáticamente: ${batch.savedParts.size + 1}/${batch.chunks.length} partes…`);
+
+      const eventType = index === batch.chunks.length - 1
+        ? requestedFinalEventType
+        : "progress";
+      const partSummary = `${summaryText.slice(0, 1600)} · informe ${partNumber}/${batch.chunks.length}`;
+      const { error: eventError } = await supabase.rpc("agent_append_event", {
+        p_event_type: eventType,
+        p_summary: partSummary.slice(0, 2000),
+        p_details: details,
+        p_task_id: active.task.task_id,
+        p_lease_generation: active.lease_generation,
+        p_source_refs: refs,
+        p_tags: ["free_bridge", "manual_handoff", "report_chunk"],
+        p_request_id: batch.partRequestIds[index],
+      });
+
+      if (eventError) {
+        setUploadProgress({
+          saved: batch.savedParts.size,
+          total: batch.chunks.length,
+          batchId: batch.id,
+        });
+        setError(
+          `Se guardaron ${batch.savedParts.size} de ${batch.chunks.length} partes. El formulario conserva el informe; pulsá “Guardar informe” otra vez para continuar sin duplicar lo ya registrado. ${formatError(eventError)}`
+        );
+        setWorking(false);
+        return;
+      }
+
+      batch.savedParts.add(index);
+      setUploadProgress({
+        saved: batch.savedParts.size,
+        total: batch.chunks.length,
+        batchId: batch.id,
+      });
+    }
+
     const refs = {
       transport: "human_operator",
       handoff: "manual_chatgpt_free",
       task_id: active.task.task_id,
+      report_batch_id: batch.id,
+      report_parts_total: batch.chunks.length,
     };
-    const reportDetails = {
-      report: report.trim(),
-      submitted_via: "scrapercreator_free_bridge",
-      next_action: nextAction.trim(),
-      handoff: "manual_copy_paste",
-    };
-    const reportDetailsBytes = new TextEncoder().encode(JSON.stringify(reportDetails)).length;
-    if (reportDetailsBytes > MAX_DETAILS_BYTES) {
-      setError("El informe es demasiado grande para un envío seguro. Reducí su extensión o dividilo en dos entregas.");
-      setWorking(false);
-      return;
-    }
-
-    const { error: eventError } = await supabase.rpc("agent_append_event", {
-      p_event_type: eventType,
-      p_summary: summary.trim().slice(0, 2000),
-      p_details: reportDetails,
-      p_task_id: active.task.task_id,
-      p_lease_generation: active.lease_generation,
-      p_source_refs: refs,
-      p_tags: ["free_bridge", "manual_handoff"],
-      p_request_id: requestId(),
-    });
-    if (eventError) {
-      setError(`No se guardó el informe: ${formatError(eventError)}`);
-      setWorking(false);
-      return;
-    }
 
     let checkpointWarning = "";
     if (hasCapability(actor, "memory.checkpoint.write")) {
@@ -336,41 +459,55 @@ export default function FreeBridgePage() {
         p_checkpoint: {
           active_task_id: active.task.task_id,
           status: reportStatus,
-          summary: summary.trim().slice(0, 3500),
-          next_action: nextAction.trim() || "REY debe revisar el informe y definir la siguiente acción.",
-          completed_since_last: reportStatus === "completed" ? summary.trim().slice(0, 1000) : "",
-          blockers: reportStatus === "blocked" ? [summary.trim().slice(0, 500)] : [],
+          summary: summaryText.slice(0, 3500),
+          next_action: nextActionText || "REY debe revisar el informe y definir la siguiente acción.",
+          completed_since_last: reportStatus === "completed" ? summaryText.slice(0, 1000) : "",
+          blockers: reportStatus === "blocked" ? [summaryText.slice(0, 500)] : [],
           open_loops: [],
-          project_snapshot: { handoff: "manual_chatgpt_free", submitted_at: new Date().toISOString() },
+          project_snapshot: {
+            handoff: "manual_chatgpt_free",
+            report_batch_id: batch.id,
+            report_parts_saved: batch.chunks.length,
+            submitted_at: new Date().toISOString(),
+          },
           source_refs: refs,
         },
         p_lease_generation: active.lease_generation,
-        p_request_id: requestId(),
+        p_request_id: batch.checkpointRequestId,
       });
-      if (checkpointError) checkpointWarning = ` El evento quedó guardado, pero el checkpoint no: ${formatError(checkpointError)}`;
+      if (checkpointError) {
+        checkpointWarning = ` El informe completo quedó guardado, pero el checkpoint no: ${formatError(checkpointError)}`;
+      }
     }
 
     if (reportStatus !== "in_progress") {
       const { error: statusError } = await supabase.rpc("agent_update_task_status", {
         p_task_id: active.task.task_id,
         p_status: reportStatus,
-        p_blocker: reportStatus === "blocked" ? summary.trim().slice(0, 1000) : null,
+        p_blocker: reportStatus === "blocked" ? summaryText.slice(0, 1000) : null,
         p_lease_generation: active.lease_generation,
-        p_request_id: requestId(),
+        p_request_id: batch.statusRequestId,
       });
       if (statusError) {
-        setNotice(`El informe sí quedó registrado, pero no se pudo cambiar el estado de la tarea: ${formatError(statusError)}.${checkpointWarning}`);
+        setNotice(`Las ${batch.chunks.length} partes quedaron registradas, pero no se pudo cambiar el estado de la tarea: ${formatError(statusError)}.${checkpointWarning} Volvé a pulsar “Guardar informe” para reintentar el cierre sin duplicar el informe.`);
+        setUploadProgress({
+          saved: batch.savedParts.size,
+          total: batch.chunks.length,
+          batchId: batch.id,
+        });
         setWorking(false);
         return;
       }
       try { if (storageKey) localStorage.removeItem(storageKey); } catch {}
       setActive(null);
-      setNotice(`Informe registrado y tarea ${reportStatus === "completed" ? "completada" : "bloqueada"}.${checkpointWarning}`);
+      setNotice(`Informe completo registrado en ${batch.chunks.length} partes y tarea ${reportStatus === "completed" ? "completada" : "bloqueada"}.${checkpointWarning}`);
     } else {
-      setNotice(`Informe registrado en la memoria compartida.${checkpointWarning}`);
+      setNotice(`Informe completo registrado en ${batch.chunks.length} partes en la memoria compartida.${checkpointWarning}`);
       await renewLease(false);
     }
 
+    reportBatchRef.current = null;
+    setUploadProgress(null);
     setSummary("");
     setReport("");
     setNextAction("");
@@ -480,18 +617,19 @@ export default function FreeBridgePage() {
           <form className="report-form" onSubmit={submitReport}>
             <h3>Devolver el resultado a la memoria compartida</h3>
             <label htmlFor="report-status">Estado informado</label>
-            <select id="report-status" value={reportStatus} onChange={event => setReportStatus(event.target.value)}>
+            <select id="report-status" value={reportStatus} onChange={event => setReportStatus(event.target.value)} disabled={working || Boolean(uploadProgress)}>
               <option value="in_progress">Avance / resultado parcial</option>
               <option value="completed" disabled={!hasCapability(actor, "task.status.update")}>Completada</option>
               <option value="blocked" disabled={!hasCapability(actor, "task.status.update")}>Bloqueada</option>
             </select>
             <label htmlFor="report-summary">Resumen verificable</label>
-            <input id="report-summary" value={summary} onChange={event => setSummary(event.target.value)} maxLength={600} required placeholder="Qué se hizo o qué resultado se obtuvo" />
+            <input id="report-summary" value={summary} onChange={event => setSummary(event.target.value)} maxLength={600} required disabled={working || Boolean(uploadProgress)} placeholder="Qué se hizo o qué resultado se obtuvo" />
             <label htmlFor="report-body">Informe devuelto por ChatGPT</label>
-            <textarea id="report-body" value={report} onChange={event => setReport(event.target.value)} maxLength={MAX_REPORT_CHARS} rows={8} required placeholder="Pegá aquí la respuesta completa del agente..." />
-            <span className="muted">{report.length.toLocaleString("es-AR")} / {MAX_REPORT_CHARS.toLocaleString("es-AR")} caracteres</span>
+            <textarea id="report-body" value={report} onChange={event => setReport(event.target.value)} maxLength={MAX_REPORT_CHARS} rows={8} required disabled={working || Boolean(uploadProgress)} placeholder="Pegá aquí la respuesta completa del agente, aunque sea muy larga..." />
+            <span className="muted">{report.length.toLocaleString("es-AR")} / {MAX_REPORT_CHARS.toLocaleString("es-AR")} caracteres · Bridge la divide y guarda automáticamente en fragmentos seguros.</span>
+            {uploadProgress && <span className="muted" role="status">Guardado automático: {uploadProgress.saved}/{uploadProgress.total} partes. No vuelvas a copiar ni pegar el informe; el reintento continúa desde donde quedó.</span>}
             <label htmlFor="report-next">Próximo paso recomendado</label>
-            <input id="report-next" value={nextAction} onChange={event => setNextAction(event.target.value)} maxLength={1000} placeholder="Qué debería hacer el siguiente agente" />
+            <input id="report-next" value={nextAction} onChange={event => setNextAction(event.target.value)} maxLength={1000} disabled={working || Boolean(uploadProgress)} placeholder="Qué debería hacer el siguiente agente" />
             <div className="report-footer">
               <span>La escritura queda atribuida a {actor.principal.agent_key} y protegida por el lease vigente.</span>
               <button type="submit" disabled={working || !summary.trim() || !report.trim()}>{working ? "Guardando…" : "Guardar informe"}</button>
