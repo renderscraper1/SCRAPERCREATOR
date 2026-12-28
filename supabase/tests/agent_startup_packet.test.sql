@@ -7,9 +7,11 @@
 
 BEGIN;
 
-DO $test$
+SELECT plan(1);
+
+SELECT lives_ok($test$
+DO $body$
 DECLARE
-  v_suffix text := txid_current()::text;
   v_project_key text := 'test-superbrain-' || txid_current()::text;
   v_task_id text := 'SC-SUPERBRAIN-PACKET-TEST-' || txid_current()::text;
   v_other_task_id text := 'SC-SUPERBRAIN-OTHER-TEST-' || txid_current()::text;
@@ -33,7 +35,7 @@ DECLARE
   v_after_checkpoints bigint;
   v_is_stable "char";
   v_is_security_definer boolean;
-  v_target_event_id uuid := '11111111-1111-4111-8111-111111111111';
+  v_target_event_id uuid := gen_random_uuid();
   v_task_event_count integer;
 BEGIN
   INSERT INTO private.agent_continuity_state(project_key, protocol_version, bootstrap_payload)
@@ -83,7 +85,7 @@ BEGIN
     event_id, project_key, event_type, importance, summary, details, source_refs
   )
   VALUES (
-    '99999999-9999-4999-8999-999999999999',
+    gen_random_uuid(),
     v_project_key, 'decision', 'critical',
     'Fixture strategic direction.',
     jsonb_build_object(
@@ -206,6 +208,8 @@ BEGIN
     RAISE EXCEPTION 'service_role must execute the startup RPC';
   END IF;
 END;
-$test$;
+$body$;
+$test$, 'startup packet preserves scoped task data, stays read-only, and enforces size and ACL invariants');
 
+SELECT * FROM finish();
 ROLLBACK;
