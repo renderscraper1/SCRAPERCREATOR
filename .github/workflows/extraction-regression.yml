@@ -629,14 +629,8 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
         run: bash scripts/test-agent-startup-packet.sh
 
-      - name: Test closed-by-default agent identity gateway registry on isolated PostgreSQL
-        if: hashFiles('supabase/migration-templates/agent_identity_gateway.sql') != ''
-        env:
-          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
-        run: bash scripts/test-agent-identity-gateway.sh
-
-      - name: Test authenticated shared-brain API on isolated PostgreSQL
-        if: hashFiles('supabase/migration-templates/agent_shared_brain_api.sql') != ''
+      - name: Test authenticated identity registry and shared-brain API on isolated PostgreSQL
+        if: hashFiles('supabase/migration-templates/agent_identity_gateway.sql') != '' && hashFiles('supabase/migration-templates/agent_shared_brain_api.sql') != ''
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
         run: bash scripts/test-agent-identity-gateway.sh
