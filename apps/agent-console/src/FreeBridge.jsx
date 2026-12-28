@@ -228,8 +228,8 @@ export default function FreeBridgePage() {
   async function submitReport(event) {
     event.preventDefault();
     if (!active || working || !summary.trim() || !report.trim()) return;
-    if (report.length > 12000) {
-      setError("El informe supera el límite de 12.000 caracteres. Dividilo en dos entregas.");
+    if (report.length > 2000) {
+      setError("El informe supera el límite seguro de 2.000 caracteres por envío. Dividilo en varias entregas.");
       return;
     }
     setWorking(true);
@@ -418,9 +418,9 @@ export default function FreeBridgePage() {
               <option value="blocked" disabled={!hasCapability(actor, "task.status.update")}>Bloqueada</option>
             </select>
             <label htmlFor="report-summary">Resumen verificable</label>
-            <input id="report-summary" value={summary} onChange={event => setSummary(event.target.value)} maxLength={1800} required placeholder="Qué se hizo o qué resultado se obtuvo" />
+            <input id="report-summary" value={summary} onChange={event => setSummary(event.target.value)} maxLength={600} required placeholder="Qué se hizo o qué resultado se obtuvo" />
             <label htmlFor="report-body">Informe devuelto por ChatGPT</label>
-            <textarea id="report-body" value={report} onChange={event => setReport(event.target.value)} maxLength={12000} rows={8} required placeholder="Pegá aquí la respuesta completa del agente..." />
+            <textarea id="report-body" value={report} onChange={event => setReport(event.target.value)} maxLength={2000} rows={8} required placeholder="Pegá aquí la respuesta completa del agente..." />
             <label htmlFor="report-next">Próximo paso recomendado</label>
             <input id="report-next" value={nextAction} onChange={event => setNextAction(event.target.value)} maxLength={1000} placeholder="Qué debería hacer el siguiente agente" />
             <div className="report-footer">
