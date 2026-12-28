@@ -93,8 +93,6 @@ CREATE POLICY agent_supervisor_shadow_decisions_gateway
   ON private.agent_supervisor_shadow_decisions
   FOR ALL TO agent_gateway_owner USING (true) WITH CHECK (true);
 
-GRANT USAGE ON SCHEMA vault TO agent_gateway_owner;
-GRANT SELECT ON vault.decrypted_secrets TO agent_gateway_owner;
 GRANT USAGE ON SCHEMA extensions TO agent_gateway_owner;
 -- The gateway owner already owns agent_reconstruct_report_batch and already has
 -- EXECUTE on record_agent_continuity_event; preserve those existing ACLs unchanged.
@@ -143,6 +141,40 @@ $provision$;
 
 -- The gateway is deliberately exposed only through the anon Data API role, with HMAC
 -- authentication performed before any query or write. No arbitrary SQL or Auth bypass.
+-- Keep Vault decryption privileges inside a narrow helper owned by postgres.
+-- agent_gateway_owner can call this no-argument helper, but cannot query Vault itself
+-- or select arbitrary secret IDs.
+CREATE OR REPLACE FUNCTION private.agent_supervisor_get_hmac_secret()
+RETURNS text
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path TO 'pg_catalog', 'private', 'vault'
+AS $vault_secret$
+  SELECT ds.decrypted_secret
+  FROM private.agent_supervisor_machine_credentials AS cred
+  JOIN private.agent_connections AS c
+    ON c.connection_id = cred.connection_id
+  JOIN private.agent_principals AS p
+    ON p.principal_id = c.principal_id
+  JOIN vault.decrypted_secrets AS ds
+    ON ds.id = cred.secret_id
+  WHERE cred.enabled = true
+    AND cred.revoked_at IS NULL
+    AND c.transport_kind = 'api_agent'
+    AND c.auth_user_id IS NULL
+    AND c.status = 'active'
+    AND p.agent_key = 'scrapercreator_supervisor_service'
+    AND p.status = 'active'
+    AND p.role_key = 'supervisor_service'
+  LIMIT 1;
+$vault_secret$;
+
+REVOKE ALL ON FUNCTION private.agent_supervisor_get_hmac_secret()
+  FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION private.agent_supervisor_get_hmac_secret()
+  TO agent_gateway_owner;
+
 GRANT CREATE ON SCHEMA public TO agent_gateway_owner;
 SET ROLE agent_gateway_owner;
 
@@ -153,7 +185,7 @@ CREATE OR REPLACE FUNCTION public.agent_supervisor_shadow_gateway(
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path TO 'pg_catalog', 'private', 'vault', 'extensions'
+SET search_path TO 'pg_catalog', 'private', 'extensions'
 AS $function$
 DECLARE
   v_payload jsonb;
@@ -221,15 +253,13 @@ BEGIN
   v_request_id := (v_payload->>'request_id')::uuid;
   v_action := v_payload->>'action';
 
-  SELECT p.principal_id, c.connection_id, ds.decrypted_secret
-    INTO v_principal_id, v_connection_id, v_secret
+  SELECT p.principal_id, c.connection_id
+    INTO v_principal_id, v_connection_id
   FROM private.agent_supervisor_machine_credentials AS cred
   JOIN private.agent_connections AS c
     ON c.connection_id = cred.connection_id
   JOIN private.agent_principals AS p
     ON p.principal_id = c.principal_id
-  JOIN vault.decrypted_secrets AS ds
-    ON ds.id = cred.secret_id
   WHERE cred.enabled = true
     AND cred.revoked_at IS NULL
     AND c.transport_kind = 'api_agent'
@@ -239,6 +269,8 @@ BEGIN
     AND p.status = 'active'
     AND p.role_key = 'supervisor_service'
   LIMIT 1;
+
+  v_secret := private.agent_supervisor_get_hmac_secret();
 
   IF v_connection_id IS NULL OR v_secret IS NULL THEN
     RAISE EXCEPTION 'supervisor identity is disabled'
