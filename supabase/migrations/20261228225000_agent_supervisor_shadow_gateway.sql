@@ -144,6 +144,9 @@ $provision$;
 
 -- The gateway is deliberately exposed only through the anon Data API role, with HMAC
 -- authentication performed before any query or write. No arbitrary SQL or Auth bypass.
+GRANT CREATE ON SCHEMA public TO agent_gateway_owner;
+SET ROLE agent_gateway_owner;
+
 CREATE OR REPLACE FUNCTION public.agent_supervisor_shadow_gateway(
   p_payload_text text,
   p_signature text
@@ -265,9 +268,6 @@ BEGIN
     v_connection_id, v_nonce, v_request_id, clock_timestamp() + interval '1 day'
   );
 
-  UPDATE private.agent_supervisor_machine_credentials
-  SET rotated_at = rotated_at
-  WHERE connection_id = v_connection_id;
 
   IF v_action = 'list_submitted' THEN
     v_limit := COALESCE((v_payload->>'limit')::integer, 1);
@@ -517,10 +517,6 @@ BEGIN
   );
 END;
 $function$;
-
-GRANT CREATE ON SCHEMA public TO agent_gateway_owner;
-SET ROLE agent_gateway_owner;
-ALTER FUNCTION public.agent_supervisor_shadow_gateway(text, text) OWNER TO agent_gateway_owner;
 RESET ROLE;
 REVOKE CREATE ON SCHEMA public FROM agent_gateway_owner;
 
