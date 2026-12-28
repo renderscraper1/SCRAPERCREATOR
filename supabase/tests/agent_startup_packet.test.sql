@@ -15,6 +15,7 @@ DECLARE
   v_project_key text := 'test-superbrain-' || txid_current()::text;
   v_task_id text := 'SC-SUPERBRAIN-PACKET-TEST-' || txid_current()::text;
   v_other_task_id text := 'SC-SUPERBRAIN-OTHER-TEST-' || txid_current()::text;
+  v_oversized_task_id text := 'SC-SUPERBRAIN-OVERSIZE-TEST-' || txid_current()::text;
   v_task_refs jsonb := jsonb_build_object(
     'main_sha', repeat('a', 40),
     'decision_event_id', '12345678-1234-1234-1234-123456789012'
@@ -37,6 +38,7 @@ DECLARE
   v_is_security_definer boolean;
   v_target_event_id uuid := gen_random_uuid();
   v_task_event_count integer;
+  v_oversize_error_seen boolean := false;
 BEGIN
   INSERT INTO private.agent_continuity_state(project_key, protocol_version, bootstrap_payload)
   VALUES (
@@ -68,6 +70,17 @@ BEGIN
     v_project_key, v_other_task_id, 'Unrelated task fixture',
     'queued', 2, 'Must not leak into the selected task packet.',
     'Remain excluded.', 'No action.', '{}'::jsonb
+  );
+
+  INSERT INTO private.agent_continuity_tasks(
+    project_key, task_id, title, status, priority, objective,
+    acceptance_gate, next_action, source_refs
+  )
+  VALUES (
+    v_project_key, v_oversized_task_id, 'Oversized task fixture',
+    'queued', 3, repeat('x', 6000),
+    'The packet must fail explicitly rather than truncate this task.',
+    'Verify SQLSTATE 54000.', '{}'::jsonb
   );
 
   INSERT INTO private.agent_continuity_checkpoints(
@@ -173,6 +186,15 @@ BEGIN
   v_missing := private.get_agent_startup_packet(v_project_key, v_other_task_id || '-missing');
   IF v_missing->>'found' IS DISTINCT FROM 'false' THEN
     RAISE EXCEPTION 'missing task should return found=false';
+  END IF;
+
+  BEGIN
+    PERFORM private.get_agent_startup_packet(v_project_key, v_oversized_task_id);
+  EXCEPTION WHEN SQLSTATE '54000' THEN
+    v_oversize_error_seen := true;
+  END;
+  IF NOT v_oversize_error_seen THEN
+    RAISE EXCEPTION 'oversized packet must fail with SQLSTATE 54000 instead of truncating';
   END IF;
 
   SELECT to_jsonb(s) INTO v_after_state
