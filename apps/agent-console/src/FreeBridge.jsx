@@ -310,14 +310,14 @@ export default function FreeBridgePage() {
 
   async function submitReport(event) {
     event.preventDefault();
-    if (!active || working || !summary.trim() || !report.trim()) return;
+    if (!active || working || !report.trim()) return;
     if (report.length > MAX_REPORT_CHARS) {
       setError(`El informe supera el límite de ${MAX_REPORT_CHARS.toLocaleString("es-AR")} caracteres.`);
       return;
     }
 
     const reportText = report.trim();
-    const summaryText = summary.trim();
+    const summaryText = summary.trim() || `Informe completo devuelto por ${actor?.principal?.display_name ?? "el agente"}; pendiente de revisión del director.`;
     const nextActionText = nextAction.trim();
     const matchesPendingBatch = (batch) =>
       batch &&
@@ -627,8 +627,8 @@ export default function FreeBridgePage() {
               <option value="completed" disabled={!hasCapability(actor, "task.status.update")}>Completada</option>
               <option value="blocked" disabled={!hasCapability(actor, "task.status.update")}>Bloqueada</option>
             </select>
-            <label htmlFor="report-summary">Resumen verificable</label>
-            <input id="report-summary" value={summary} onChange={event => setSummary(event.target.value)} maxLength={600} required disabled={working || Boolean(uploadProgress)} placeholder="Qué se hizo o qué resultado se obtuvo" />
+            <label htmlFor="report-summary">Resumen verificable (opcional)</label>
+            <input id="report-summary" value={summary} onChange={event => setSummary(event.target.value)} maxLength={600} disabled={working || Boolean(uploadProgress)} placeholder="Podés dejarlo vacío; Bridge completará una descripción automática" />
             <label htmlFor="report-body">Informe devuelto por ChatGPT</label>
             <textarea id="report-body" value={report} onChange={event => setReport(event.target.value)} maxLength={MAX_REPORT_CHARS} rows={8} required disabled={working || Boolean(uploadProgress)} placeholder="Pegá aquí la respuesta completa del agente, aunque sea muy larga..." />
             <span className="muted">{report.length.toLocaleString("es-AR")} / {MAX_REPORT_CHARS.toLocaleString("es-AR")} caracteres · Bridge la divide y guarda automáticamente en fragmentos seguros.</span>
@@ -637,7 +637,7 @@ export default function FreeBridgePage() {
             <input id="report-next" value={nextAction} onChange={event => setNextAction(event.target.value)} maxLength={1000} disabled={working || Boolean(uploadProgress)} placeholder="Qué debería hacer el siguiente agente" />
             <div className="report-footer">
               <span>La escritura queda atribuida a {actor.principal.agent_key} y protegida por el lease vigente.</span>
-              <button type="submit" disabled={working || !summary.trim() || !report.trim()}>{working ? "Guardando…" : "Guardar informe"}</button>
+              <button type="submit" disabled={working || !report.trim()}>{working ? "Guardando…" : "Guardar informe"}</button>
             </div>
           </form>
         </section>
