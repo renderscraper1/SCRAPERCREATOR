@@ -104,6 +104,7 @@ export default function FreeBridgePage() {
   const [uploadProgress, setUploadProgress] = useState(null);
   const renewLock = useRef(false);
   const reportBatchRef = useRef(null);
+  const authUserIdRef = useRef(null);
 
   const storageKey = useMemo(
     () => actor?.principal?.agent_key ? `scrapercreator-free-active:${actor.principal.agent_key}` : null,
@@ -151,6 +152,34 @@ export default function FreeBridgePage() {
   }, [active, storageKey]);
 
   useEffect(() => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      const nextUserId = session?.user?.id ?? null;
+      const previousUserId = authUserIdRef.current;
+      authUserIdRef.current = nextUserId;
+      if (event === "INITIAL_SESSION" || !previousUserId || previousUserId === nextUserId) return;
+
+      // Tabs in one browser profile share the Supabase session. Never keep an old actor visible.
+      try {
+        if (storageKey) localStorage.removeItem(storageKey);
+      } catch {
+        // The old server-side lease remains fenced and expires independently.
+      }
+      reportBatchRef.current = null;
+      setActor(null);
+      setTasks([]);
+      setActive(null);
+      setSummary("");
+      setReport("");
+      setNextAction("");
+      setUploadProgress(null);
+      setError("");
+      setNotice("Cambió la sesión autenticada en otra pestaña. Se descartó el contexto anterior y se volverá a verificar la identidad.");
+      window.location.replace(nextUserId ? "/bridge" : "/login?next=%2Fbridge");
+    });
+    return () => subscription.unsubscribe();
+  }, [storageKey]);
+
+  useEffect(() => {
     let alive = true;
     async function boot() {
       const { data: userData, error: userError } = await supabase.auth.getUser();
@@ -161,6 +190,7 @@ export default function FreeBridgePage() {
         return;
       }
 
+      authUserIdRef.current = userData.user.id;
       const { data: identity, error: identityError } = await supabase.rpc("agent_whoami");
       if (!alive) return;
       if (identityError) {
@@ -540,8 +570,8 @@ export default function FreeBridgePage() {
   }
 
   async function signOut() {
-    await supabase.auth.signOut();
-    window.location.replace("/login");
+    await supabase.auth.signOut({ scope: "local" });
+    window.location.replace("/login?next=%2Fbridge");
   }
 
   if (booting) {
@@ -582,6 +612,7 @@ export default function FreeBridgePage() {
       <section className="free-bridge-explainer">
         <strong>Cómo funciona con ChatGPT Free</strong>
         <p>La consola administra identidad, memoria compartida y reservas. Copiás el paquete a la conversación de ChatGPT Free y pegás su informe aquí. No requiere MCP personalizado, GPT a medida ni API paga.</p>
+        <p>Usá un perfil de navegador separado por identidad: las pestañas del mismo perfil comparten sesión. Si la sesión cambia en otra pestaña, esta consola descarta el contexto anterior y vuelve a verificar al operador.</p>
       </section>
 
       {error && <p className="bridge-error" role="alert">{error}</p>}
@@ -624,7 +655,7 @@ export default function FreeBridgePage() {
             <label htmlFor="report-status">Estado informado</label>
             <select id="report-status" value={reportStatus} onChange={event => setReportStatus(event.target.value)} disabled={working || Boolean(uploadProgress)}>
               <option value="in_progress">Avance / resultado parcial</option>
-              <option value="completed" disabled={!hasCapability(actor, "task.status.update")}>Completada</option>
+              <option value="completed" disabled={!hasCapability(actor, "task.status.accept")}>Completada — requiere aprobación de REY</option>
               <option value="blocked" disabled={!hasCapability(actor, "task.status.update")}>Bloqueada</option>
             </select>
             <label htmlFor="report-summary">Resumen verificable (opcional)</label>
