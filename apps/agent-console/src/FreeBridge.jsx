@@ -71,7 +71,7 @@ function buildAgentPrompt(actor, task, packet, taskSpec) {
     "2. No afirmes que modificaste Supabase, GitHub, archivos ni otros sistemas si no realizaste realmente esa acción.",
     "3. Este chat de ChatGPT Free NO está autenticado en Supabase ni en la consola. No intentes ejecutar SQL/RPC, abrir sitios externos, usar TinyFish ni otros navegadores/agentes, ni solicitar contraseñas. El humano opera la consola desde el navegador.",
     "4. No intentes reclamar la tarea desde este chat. El claim y la lectura de la especificación los realiza la consola autenticada antes de copiarte este prompt.",
-    "5. Al terminar, devolvé aquí el informe completo con resultado, trabajo realizado, evidencia verificable, bloqueos y próximo paso. No inventes UUID ni afirmes haber guardado el informe.",
+    "5. No intentes simular escrituras en la memoria compartida ni afirmes que guardaste algo allí. Al terminar, devolvé aquí el informe completo con resultado, trabajo realizado, evidencia verificable, bloqueos y próximo paso. No inventes UUID ni afirmes haber guardado el informe.",
     "6. No incluyas contraseñas, tokens, claves privadas ni otros secretos en el informe.",
     "7. No marques como completada una tarea. El humano/REY registrará el informe desde la consola y solo entonces se verificará el cierre.",
     "",
