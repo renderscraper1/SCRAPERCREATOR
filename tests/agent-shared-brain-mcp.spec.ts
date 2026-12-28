@@ -21,6 +21,10 @@ const consolePackageSource = await readFile(
   new URL("../apps/agent-console/package.json", import.meta.url),
   "utf8",
 );
+const renderBlueprint = await readFile(
+  new URL("../render.yaml", import.meta.url),
+  "utf8",
+);
 
 const expectedTools = [
   "agent_whoami",
@@ -116,4 +120,16 @@ test("the OAuth console prevents open redirects and uses only a publishable brow
   expect(consoleClientSource).toContain("VITE_SUPABASE_PUBLISHABLE_KEY");
   expect(consoleClientSource).not.toMatch(/SERVICE_ROLE|SECRET_KEY|service_role/i);
   expect(consolePackageSource).toContain('"@supabase/supabase-js": "2.121.0"');
+});
+
+
+test("the agent console Render blueprint is static, free of backend compute and has safe SPA routing", async () => {
+  expect(renderBlueprint).toContain("runtime: static");
+  expect(renderBlueprint).toContain("rootDir: apps/agent-console");
+  expect(renderBlueprint).toContain("staticPublishPath: dist");
+  expect(renderBlueprint).toContain("source: /*");
+  expect(renderBlueprint).toContain("destination: /index.html");
+  expect(renderBlueprint).toContain("VITE_SUPABASE_PUBLISHABLE_KEY");
+  expect(renderBlueprint).not.toMatch(/service_role|SERVICE_ROLE|SECRET_KEY/i);
+  expect(renderBlueprint).not.toContain("plan:");
 });
