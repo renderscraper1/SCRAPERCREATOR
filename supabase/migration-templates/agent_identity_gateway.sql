@@ -108,6 +108,7 @@ CREATE TABLE IF NOT EXISTS private.agent_task_leases (
   claimed_at timestamptz NOT NULL DEFAULT now(),
   heartbeat_at timestamptz NOT NULL DEFAULT now(),
   expires_at timestamptz NOT NULL,
+  released_at timestamptz,
   PRIMARY KEY (project_key, task_id),
   CONSTRAINT agent_task_leases_task_fk
     FOREIGN KEY (project_key, task_id)
