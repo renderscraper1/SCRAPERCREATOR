@@ -13,9 +13,31 @@ function formatError(error) {
   return error?.message || "La operación no pudo completarse.";
 }
 
-function buildAgentPrompt(actor, task, packet) {
+async function readTaskSpecification(task) {
+  const eventId = task?.source_refs?.execution_spec_event_id;
+  if (!eventId) return { data: null, error: null };
+
+  const { data, error } = await supabase.rpc("agent_read_event", {
+    p_event_id: eventId,
+  });
+  if (error) return { data: null, error };
+  if (
+    data?.task_id !== task?.task_id ||
+    typeof data?.details?.full_task_prompt !== "string" ||
+    !data.details.full_task_prompt.trim()
+  ) {
+    return {
+      data: null,
+      error: new Error("La especificación completa no coincide con la tarea asignada o no está disponible."),
+    };
+  }
+  return { data, error: null };
+}
+
+function buildAgentPrompt(actor, task, packet, taskSpec) {
   const identity = actor?.principal ?? {};
   const taskData = packet?.task ?? task ?? {};
+  const fullTaskPrompt = taskSpec?.details?.full_task_prompt;
   return [
     "Actuás como un agente independiente dentro de SCRAPERCREATOR.",
     `Identidad operativa: ${identity.display_name ?? identity.agent_key ?? "Agente"} (${identity.agent_key ?? "sin clave"}).`,
@@ -25,15 +47,22 @@ function buildAgentPrompt(actor, task, packet) {
     "INSTRUCCIONES OBLIGATORIAS:",
     "1. Trabajá únicamente sobre el objetivo y los criterios de aceptación de esta tarea.",
     "2. No afirmes que modificaste Supabase, GitHub, archivos ni otros sistemas si no realizaste realmente esa acción.",
-    "3. Esta sesión de ChatGPT Free no tiene conexión directa con la memoria de SCRAPERCREATOR. No intentes simular escrituras ni inventar IDs de eventos.",
-    "4. Al terminar, devolvé un informe claro con: resultado, trabajo realizado, evidencia verificable, bloqueos y próximo paso.",
-    "5. No incluyas contraseñas, tokens, claves privadas ni otros secretos en el informe.",
-    "6. No marques como completada una tarea si no se cumple el criterio de aceptación.",
+    "3. Este chat de ChatGPT Free NO está autenticado en Supabase ni en la consola. No intentes ejecutar SQL/RPC, abrir sitios externos, usar TinyFish/TinyFish u otros navegadores/agentes, ni solicitar contraseñas. El humano opera la consola desde el navegador.",
+    "4. No intentes reclamar la tarea desde este chat. El claim y la lectura de la especificación los realiza la consola autenticada antes de copiarte este prompt.",
+    "5. Al terminar, devolvé aquí el informe completo con resultado, trabajo realizado, evidencia verificable, bloqueos y próximo paso. No inventes UUID ni afirmes haber guardado el informe.",
+    "6. No incluyas contraseñas, tokens, claves privadas ni otros secretos en el informe.",
+    "7. No marques como completada una tarea. El humano/REY registrará el informe desde la consola y solo entonces se verificará el cierre.",
     "",
     "PAQUETE DE INICIO COMPARTIDO (fuente de verdad para esta tarea):",
     JSON.stringify(packet, null, 2),
     "",
-    "7. Cuando termines, pegá el informe completo en el campo “Informe devuelto por ChatGPT” de esta consola SCRAPERCREATOR; el operador lo guardará para registrar el resultado en la memoria compartida.",
+    "ESPECIFICACIÓN COMPLETA DE LA TAREA:",
+    typeof fullTaskPrompt === "string" && fullTaskPrompt.trim()
+      ? fullTaskPrompt
+      : "Esta tarea no tiene una especificación extendida referenciada. Usá el objetivo y criterio de aceptación del paquete.",
+    "",
+    "FLUJO DE DEVOLUCIÓN:",
+    "Entregá el informe en esta conversación. El operador humano copiará tu respuesta completa y la pegará en el formulario de la consola SCRAPERCREATOR que ya tiene la sesión Supabase autenticada. La consola registrará la escritura bajo el connection_id del operador. No necesitás ni debés acceder a las credenciales del navegador.",
   ].join("\n");
 }
 
@@ -137,12 +166,18 @@ export default function FreeBridgePage() {
             supabase.rpc("agent_startup_packet", { p_task_id: saved.task_id }),
           ]);
           if (!taskResult.error && !packetResult.error) {
+            const specResult = await readTaskSpecification(taskResult.data);
             setActive({
               task: taskResult.data,
               packet: packetResult.data,
+              taskSpec: specResult.data,
+              specError: specResult.error?.message ?? "",
               lease_generation: saved.lease_generation,
               expires_at: renewed?.expires_at,
             });
+            if (specResult.error) {
+              setError(`La tarea se recuperó, pero no se pudo cargar su especificación completa: ${formatError(specResult.error)}`);
+            }
             setNotice("Se recuperó tu tarea activa y se renovó su reserva.");
           }
         } else {
@@ -190,13 +225,17 @@ export default function FreeBridgePage() {
       supabase.rpc("agent_read_task", { p_task_id: task.task_id }),
       supabase.rpc("agent_startup_packet", { p_task_id: task.task_id }),
     ]);
-    if (taskResult.error || packetResult.error) {
+    const specResult = taskResult.error
+      ? { data: null, error: null }
+      : await readTaskSpecification(taskResult.data);
+    if (taskResult.error || packetResult.error || specResult.error) {
       const { error: releaseError } = await supabase.rpc("agent_release_task_lease", {
         p_task_id: task.task_id,
         p_lease_generation: Number(claim.lease_generation),
         p_request_id: requestId(),
       });
-      setError(`${formatError(taskResult.error || packetResult.error)}${releaseError ? ` No se pudo liberar la reserva: ${formatError(releaseError)}` : " La reserva fallida fue liberada."}`);
+      const failure = taskResult.error || packetResult.error || specResult.error;
+      setError(`${formatError(failure)}${releaseError ? ` No se pudo liberar la reserva: ${formatError(releaseError)}` : " La reserva fallida fue liberada."}`);
       setWorking(false);
       return;
     }
@@ -204,6 +243,8 @@ export default function FreeBridgePage() {
     const next = {
       task: taskResult.data,
       packet: packetResult.data,
+      taskSpec: specResult.data,
+      specError: "",
       lease_generation: Number(claim.lease_generation),
       expires_at: claim.expires_at,
     };
@@ -225,7 +266,14 @@ export default function FreeBridgePage() {
 
   async function copyPrompt() {
     if (!active) return;
-    const prompt = buildAgentPrompt(actor, active.task, active.packet);
+    if (
+      active.task?.source_refs?.execution_spec_event_id &&
+      !active.taskSpec?.details?.full_task_prompt
+    ) {
+      setError(active.specError || "La especificación completa todavía no está disponible. No copies un prompt incompleto.");
+      return;
+    }
+    const prompt = buildAgentPrompt(actor, active.task, active.packet, active.taskSpec);
     try {
       await navigator.clipboard.writeText(prompt);
       setNotice("Prompt copiado. Pegalo en la conversación de la cuenta ChatGPT Free asignada a esta identidad.");
@@ -372,7 +420,7 @@ export default function FreeBridgePage() {
     );
   }
 
-  const promptText = active ? buildAgentPrompt(actor, active.task, active.packet) : "";
+  const promptText = active ? buildAgentPrompt(actor, active.task, active.packet, active.taskSpec) : "";
 
   return (
     <main className="free-bridge-shell">
@@ -419,8 +467,12 @@ export default function FreeBridgePage() {
 
           <div className="prompt-panel">
             <div className="prompt-heading">
-              <div><strong>Prompt listo para ChatGPT Free</strong><span>Incluye la identidad y el paquete de inicio de esta tarea.</span></div>
-              <button type="button" onClick={() => void copyPrompt()}>Copiar prompt</button>
+              <div><strong>Prompt listo para ChatGPT Free</strong><span>Incluye identidad, paquete de inicio y especificación completa leída por la sesión autenticada del navegador.</span></div>
+              <button
+                type="button"
+                onClick={() => void copyPrompt()}
+                disabled={Boolean(active.task?.source_refs?.execution_spec_event_id && !active.taskSpec?.details?.full_task_prompt)}
+              >Copiar prompt</button>
             </div>
             <textarea readOnly value={promptText} rows={12} aria-label="Prompt de tarea" />
           </div>
