@@ -27,6 +27,9 @@ test("Super Brain startup RPC stays read-only, task-scoped and byte-bounded", as
     resolve(process.cwd(), "supabase/tests/agent_startup_packet.test.sql"),
     "utf8",
   );
+  expect(databaseTest).toContain("SELECT plan(1);");
+  expect(databaseTest).toContain("SELECT lives_ok($test$");
+  expect(databaseTest).toContain("SELECT * FROM finish();");
   expect(databaseTest).toContain("ROLLBACK;");
   expect(databaseTest).toContain("octet_length(v_packet::text) > 4096");
   expect(databaseTest).toContain("v_before_state IS DISTINCT FROM v_after_state");
