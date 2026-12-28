@@ -316,13 +316,13 @@ BEGIN
           'objective', t.objective,
           'acceptance_gate', t.acceptance_gate,
           'priority', t.priority,
-          'submitted_at', b.submitted_at,
-          'report_batch_id', b.batch_id,
-          'report_sha256', b.total_sha256,
-          'report_chars', b.total_chars,
-          'report_bytes', b.total_bytes
+          'submitted_at', t.submitted_at,
+          'report_batch_id', t.batch_id,
+          'report_sha256', t.total_sha256,
+          'report_chars', t.total_chars,
+          'report_bytes', t.total_bytes
         )
-        ORDER BY t.priority ASC, b.submitted_at ASC
+        ORDER BY t.priority ASC, t.submitted_at ASC
       ),
       '[]'::jsonb
     )
