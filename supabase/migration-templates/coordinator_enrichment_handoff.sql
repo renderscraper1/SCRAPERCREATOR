@@ -132,7 +132,12 @@ BEGIN
       'last_error',coalesce(v_queue.last_error,v_product.last_error),
       'source_updated_at',v_product.updated_at
     );
-    v_digest := encode(extensions.digest(convert_to(v_payload::text,'UTF8'),'sha256'),'hex');
+    -- Canonicalize numeric(5,4) confidence before hashing so JSON transports
+    -- that serialize 0.9800 as 0.98 produce the same digest on the owner worker.
+    v_digest := encode(extensions.digest(convert_to(
+      jsonb_set(v_payload,'{confidence}',
+        to_jsonb((v_payload->>'confidence')::numeric(5,4)),true)::text,
+      'UTF8'),'sha256'),'hex');
     v_payload := v_payload || jsonb_build_object('result_sha256',v_digest);
 
     INSERT INTO public.scraper_cluster_outbox(
