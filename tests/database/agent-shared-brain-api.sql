@@ -500,6 +500,17 @@ BEGIN
     RAISE EXCEPTION 'worker report manifest did not finalize with its lease and SHA-256: %', v_worker_manifest_final;
   END IF;
 
+  v_worker_manifest_final := public.agent_get_active_report_batch(
+    'SC-API-WORKER-CANNOT-ACCEPT',
+    (v_worker_claim->>'lease_generation')::bigint
+  );
+  IF v_worker_manifest_final->>'found' IS DISTINCT FROM 'true'
+     OR v_worker_manifest_final->>'status' IS DISTINCT FROM 'complete'
+     OR v_worker_manifest_final->>'target_status' IS DISTINCT FROM 'submitted'
+     OR v_worker_manifest_final->>'lease_generation' IS DISTINCT FROM v_worker_claim->>'lease_generation' THEN
+    RAISE EXCEPTION 'active report manifest readback is not complete and bound to this lease: %', v_worker_manifest_final;
+  END IF;
+
   v_worker_status := public.agent_update_task_status(
     'SC-API-WORKER-CANNOT-ACCEPT',
     'submitted',
