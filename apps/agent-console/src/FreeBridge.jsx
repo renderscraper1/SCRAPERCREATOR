@@ -31,6 +31,12 @@ function splitReportByUtf8Bytes(value, maxBytes = REPORT_CHUNK_BYTES) {
   return chunks;
 }
 
+async function sha256Hex(value) {
+  const bytes = new TextEncoder().encode(value);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
 function formatError(error) {
   return error?.message || "La operación no pudo completarse.";
 }
@@ -101,9 +107,9 @@ export default function FreeBridgePage() {
   const [report, setReport] = useState("");
   const [nextAction, setNextAction] = useState("");
   const [reportStatus, setReportStatus] = useState("submitted");
+  const [activeBatch, setActiveBatch] = useState(null);
   const [uploadProgress, setUploadProgress] = useState(null);
   const renewLock = useRef(false);
-  const reportBatchRef = useRef(null);
   const authUserIdRef = useRef(null);
 
   const storageKey = useMemo(
@@ -164,7 +170,7 @@ export default function FreeBridgePage() {
       } catch {
         // The old server-side lease remains fenced and expires independently.
       }
-      reportBatchRef.current = null;
+      setActiveBatch(null);
       setActor(null);
       setTasks([]);
       setActive(null);
@@ -221,6 +227,11 @@ export default function FreeBridgePage() {
           ]);
           if (!taskResult.error && !packetResult.error) {
             const specResult = await readTaskSpecification(taskResult.data);
+            const batchResult = await supabase.rpc("agent_get_active_report_batch", {
+              p_task_id: saved.task_id,
+              p_lease_generation: saved.lease_generation,
+            });
+            if (!alive) return;
             setActive({
               task: taskResult.data,
               packet: packetResult.data,
@@ -229,10 +240,33 @@ export default function FreeBridgePage() {
               lease_generation: saved.lease_generation,
               expires_at: renewed?.expires_at,
             });
+            if (batchResult.error) {
+              setActiveBatch(null);
+              setNotice(`Se recuperó la tarea y su lease, pero no se pudo consultar el manifiesto del informe: ${formatError(batchResult.error)}`);
+            } else if (batchResult.data?.found) {
+              const recoveredBatch = batchResult.data;
+              setActiveBatch(recoveredBatch);
+              setSummary(recoveredBatch.summary ?? "");
+              setNextAction(recoveredBatch.next_action ?? "");
+              setReportStatus(recoveredBatch.target_status ?? "submitted");
+              setUploadProgress({
+                saved: recoveredBatch.part_count ?? 0,
+                total: recoveredBatch.expected_parts ?? 0,
+                batchId: recoveredBatch.batch_id,
+              });
+              setNotice(
+                recoveredBatch.status === "complete"
+                  ? "Se recuperó un informe completo y verificado. Podés reintentar el cierre sin volver a pegarlo."
+                  : `Se recuperó un envío parcial: ${recoveredBatch.part_count}/${recoveredBatch.expected_parts} fragmentos están guardados. Pegá el mismo informe completo para continuar desde los fragmentos faltantes.`
+              );
+            } else {
+              setActiveBatch(null);
+              setUploadProgress(null);
+              setNotice("Se recuperó tu tarea activa y se renovó su reserva.");
+            }
             if (specResult.error) {
               setError(`La tarea se recuperó, pero no se pudo cargar su especificación completa: ${formatError(specResult.error)}`);
             }
-            setNotice("Se recuperó tu tarea activa y se renovó su reserva.");
           }
         } else {
           try { localStorage.removeItem(`scrapercreator-free-active:${identity.principal.agent_key}`); } catch {}
@@ -302,7 +336,7 @@ export default function FreeBridgePage() {
       lease_generation: Number(claim.lease_generation),
       expires_at: claim.expires_at,
     };
-    reportBatchRef.current = null;
+    setActiveBatch(null);
     setUploadProgress(null);
     setActive(next);
     try {
@@ -340,52 +374,44 @@ export default function FreeBridgePage() {
 
   async function submitReport(event) {
     event.preventDefault();
-    if (!active || working || !report.trim()) return;
-    if (report.length > MAX_REPORT_CHARS) {
+    if (!active || working) return;
+
+    const reportText = report.trim();
+    const continuingCompletedBatch = activeBatch?.status === "complete";
+    if (!continuingCompletedBatch && !reportText) return;
+    if (reportText.length > MAX_REPORT_CHARS) {
       setError(`El informe supera el límite de ${MAX_REPORT_CHARS.toLocaleString("es-AR")} caracteres.`);
       return;
     }
 
-    const reportText = report.trim();
-    const summaryText = summary.trim() || `Informe completo devuelto por ${actor?.principal?.display_name ?? "el agente"}; pendiente de revisión del director.`;
-    const nextActionText = nextAction.trim();
-    const matchesPendingBatch = (batch) =>
-      batch &&
-      batch.task_id === active.task.task_id &&
-      batch.lease_generation === active.lease_generation &&
-      batch.report === reportText &&
-      batch.summary === summaryText &&
-      batch.next_action === nextActionText &&
-      batch.status === reportStatus;
+    const summaryText = activeBatch?.summary
+      ?? summary.trim()
+      ?? `Informe completo devuelto por ${actor?.principal?.display_name ?? "el agente"}; pendiente de revisión del director.`;
+    const normalizedSummary = summaryText || `Informe completo devuelto por ${actor?.principal?.display_name ?? "el agente"}; pendiente de revisión del director.`;
+    const nextActionText = activeBatch?.next_action ?? nextAction.trim();
+    const targetStatus = activeBatch?.target_status ?? reportStatus;
 
-    let batch = reportBatchRef.current;
-    if (!matchesPendingBatch(batch)) {
-      const chunks = splitReportByUtf8Bytes(reportText);
-      const batchId = requestId();
-      batch = {
-        id: batchId,
-        task_id: active.task.task_id,
-        lease_generation: active.lease_generation,
-        report: reportText,
-        summary: summaryText,
-        next_action: nextActionText,
-        status: reportStatus,
-        submittedAt: new Date().toISOString(),
-        chunks,
-        savedParts: new Set(),
-        partRequestIds: chunks.map(() => requestId()),
-        checkpointRequestId: requestId(),
-        statusRequestId: requestId(),
-      };
+    if (activeBatch && (
+      activeBatch.task_id !== active.task.task_id ||
+      Number(activeBatch.lease_generation) !== Number(active.lease_generation)
+    )) {
+      setError("El manifiesto recuperado no coincide con la tarea y el lease activos. No se continuará el envío.");
+      return;
+    }
 
-      // Validate the entire batch before writing the first event.
+    let chunks = null;
+    if (!continuingCompletedBatch) {
+      chunks = splitReportByUtf8Bytes(reportText);
+      if (chunks.length < 1 || chunks.length > 64) {
+        setError("El informe debe dividirse en entre 1 y 64 fragmentos. Revisá su tamaño antes de continuar.");
+        return;
+      }
       for (let index = 0; index < chunks.length; index += 1) {
         const details = {
           report: chunks[index],
           submitted_via: "scrapercreator_free_bridge",
           next_action: nextActionText,
           handoff: "manual_copy_paste",
-          report_batch_id: batchId,
           report_part: index + 1,
           report_parts_total: chunks.length,
         };
@@ -394,96 +420,185 @@ export default function FreeBridgePage() {
           return;
         }
       }
-      reportBatchRef.current = batch;
+      if (activeBatch && chunks.length !== Number(activeBatch.expected_parts)) {
+        setError(
+          `El manifiesto pendiente espera ${activeBatch.expected_parts} fragmentos, pero el informe pegado ahora produce ${chunks.length}. Pegá exactamente el informe original o descartá el borrador para iniciar uno nuevo.`
+        );
+        return;
+      }
     }
 
     setWorking(true);
     setError("");
     setNotice("");
 
-    const requestedFinalEventType = reportStatus === "blocked"
-      ? "blocker"
-      : reportStatus === "submitted" ? "test_result" : "progress";
-    const encoder = new TextEncoder();
-
-    // Send each safe-sized event in order. Stable request IDs make retries idempotent.
-    for (let index = 0; index < batch.chunks.length; index += 1) {
-      if (batch.savedParts.has(index)) continue;
-
-      const partNumber = index + 1;
-      const details = {
-        report: batch.chunks[index],
-        submitted_via: "scrapercreator_free_bridge",
-        next_action: nextActionText,
-        handoff: "manual_copy_paste",
-        report_batch_id: batch.id,
-        report_part: partNumber,
-        report_parts_total: batch.chunks.length,
-      };
-      const refs = {
-        transport: "human_operator",
-        handoff: "manual_chatgpt_free",
-        task_id: active.task.task_id,
-        report_batch_id: batch.id,
-        report_part: partNumber,
-        report_parts_total: batch.chunks.length,
-      };
-      const detailsBytes = encoder.encode(JSON.stringify(details)).length;
-      if (detailsBytes > MAX_DETAILS_BYTES) {
-        setError(`La parte ${partNumber} excede el límite interno. No se continuó el envío.`);
-        setWorking(false);
-        return;
-      }
-
-      setUploadProgress({
-        saved: batch.savedParts.size,
-        total: batch.chunks.length,
-        batchId: batch.id,
-      });
-      setNotice(`Guardando informe completo automáticamente: ${batch.savedParts.size + 1}/${batch.chunks.length} partes…`);
-
-      const eventType = index === batch.chunks.length - 1
-        ? requestedFinalEventType
-        : "progress";
-      const partSummary = `${summaryText.slice(0, 1600)} · informe ${partNumber}/${batch.chunks.length}`;
-      const { error: eventError } = await supabase.rpc("agent_append_event", {
-        p_event_type: eventType,
-        p_summary: partSummary.slice(0, 2000),
-        p_details: details,
+    let manifest = activeBatch;
+    if (!manifest || manifest.status !== "complete") {
+      const { data, error: startError } = await supabase.rpc("agent_start_or_resume_report_batch", {
         p_task_id: active.task.task_id,
         p_lease_generation: active.lease_generation,
-        p_source_refs: refs,
-        p_tags: ["free_bridge", "manual_handoff", "report_chunk"],
-        p_request_id: batch.partRequestIds[index],
+        p_batch_id: manifest?.batch_id ?? requestId(),
+        p_expected_parts: manifest?.expected_parts ?? chunks.length,
+        p_summary: normalizedSummary,
+        p_next_action: nextActionText,
+        p_target_status: targetStatus,
+        p_request_id: requestId(),
       });
+      if (startError) {
+        setError(`No se pudo iniciar o recuperar el manifiesto del informe: ${formatError(startError)}`);
+        setWorking(false);
+        return;
+      }
+      manifest = data;
+      setActiveBatch(manifest);
+      setSummary(manifest.summary ?? "");
+      setNextAction(manifest.next_action ?? "");
+      setReportStatus(manifest.target_status ?? "submitted");
+    }
 
-      if (eventError) {
-        setUploadProgress({
-          saved: batch.savedParts.size,
-          total: batch.chunks.length,
-          batchId: batch.id,
-        });
-        setError(
-          `Se guardaron ${batch.savedParts.size} de ${batch.chunks.length} partes. El formulario conserva el informe; pulsá “Guardar informe” otra vez para continuar sin duplicar lo ya registrado. ${formatError(eventError)}`
-        );
+    if (manifest.status === "receiving") {
+      if (!chunks) {
+        setError("El manifiesto tiene fragmentos pendientes. Pegá el informe original completo para verificarlo y continuar.");
         setWorking(false);
         return;
       }
 
-      batch.savedParts.add(index);
-      setUploadProgress({
-        saved: batch.savedParts.size,
-        total: batch.chunks.length,
-        batchId: batch.id,
+      const savedParts = new Map(
+        (Array.isArray(manifest.parts) ? manifest.parts : [])
+          .map(part => [Number(part.part_number), part])
+      );
+
+      for (let index = 0; index < chunks.length; index += 1) {
+        const partNumber = index + 1;
+        const chunk = chunks[index];
+        const chunkBytes = new TextEncoder().encode(chunk).length;
+        const chunkHash = await sha256Hex(chunk);
+        const savedPart = savedParts.get(partNumber);
+
+        if (savedPart) {
+          if (
+            savedPart.part_sha256 !== chunkHash ||
+            Number(savedPart.part_bytes) !== chunkBytes ||
+            Number(savedPart.parts_total) !== chunks.length
+          ) {
+            setError(
+              `El fragmento ${partNumber} no coincide con el que quedó guardado anteriormente. No se sobrescribió evidencia. Descartá el borrador para iniciar otro envío.`
+            );
+            setWorking(false);
+            return;
+          }
+          setUploadProgress({
+            saved: savedParts.size,
+            total: chunks.length,
+            batchId: manifest.batch_id,
+          });
+          continue;
+        }
+
+        setUploadProgress({
+          saved: savedParts.size,
+          total: chunks.length,
+          batchId: manifest.batch_id,
+        });
+        setNotice(
+          `Guardando informe en memoria compartida: ${savedParts.size + 1}/${chunks.length} fragmentos…`
+        );
+
+        const { data: partData, error: partError } = await supabase.rpc("agent_append_report_batch_part", {
+          p_task_id: active.task.task_id,
+          p_lease_generation: active.lease_generation,
+          p_batch_id: manifest.batch_id,
+          p_part_number: partNumber,
+          p_parts_total: chunks.length,
+          p_report: chunk,
+          p_request_id: requestId(),
+        });
+
+        if (partError) {
+          const { data: latest } = await supabase.rpc("agent_get_active_report_batch", {
+            p_task_id: active.task.task_id,
+            p_lease_generation: active.lease_generation,
+          });
+          if (latest?.found) {
+            manifest = latest;
+            setActiveBatch(latest);
+            setUploadProgress({
+              saved: latest.part_count ?? 0,
+              total: latest.expected_parts ?? chunks.length,
+              batchId: latest.batch_id,
+            });
+          }
+          setError(
+            `El servidor conserva ${latest?.part_count ?? savedParts.size} de ${chunks.length} fragmentos. El borrador queda guardado; podés volver a pulsar “Guardar informe” después de pegar el informe original. ${formatError(partError)}`
+          );
+          setWorking(false);
+          return;
+        }
+
+        savedParts.set(partNumber, {
+          part_number: partNumber,
+          parts_total: chunks.length,
+          part_bytes: chunkBytes,
+          part_sha256: partData?.part_sha256 ?? chunkHash,
+          event_id: partData?.event_id,
+        });
+        setUploadProgress({
+          saved: savedParts.size,
+          total: chunks.length,
+          batchId: manifest.batch_id,
+        });
+        setActiveBatch({
+          ...manifest,
+          part_count: savedParts.size,
+          parts: Array.from(savedParts.values()).sort((a, b) => a.part_number - b.part_number),
+        });
+      }
+
+      const { data: finalized, error: finalizeError } = await supabase.rpc("agent_finalize_report_batch", {
+        p_task_id: active.task.task_id,
+        p_lease_generation: active.lease_generation,
+        p_batch_id: manifest.batch_id,
+        p_request_id: requestId(),
       });
+      if (finalizeError) {
+        const { data: latest } = await supabase.rpc("agent_get_active_report_batch", {
+          p_task_id: active.task.task_id,
+          p_lease_generation: active.lease_generation,
+        });
+        if (latest?.found) {
+          manifest = latest;
+          setActiveBatch(latest);
+          setUploadProgress({
+            saved: latest.part_count ?? 0,
+            total: latest.expected_parts ?? chunks.length,
+            batchId: latest.batch_id,
+          });
+        }
+        setError(`Los fragmentos quedaron guardados, pero el servidor no pudo finalizar el manifiesto: ${formatError(finalizeError)}`);
+        setWorking(false);
+        return;
+      }
+      manifest = finalized;
+      setActiveBatch(finalized);
+      setUploadProgress({
+        saved: finalized.part_count ?? chunks.length,
+        total: finalized.expected_parts ?? chunks.length,
+        batchId: finalized.batch_id,
+      });
+    } else if (manifest.status !== "complete") {
+      setError(`El manifiesto quedó en un estado no enviable: ${manifest.status}.`);
+      setWorking(false);
+      return;
     }
 
     const refs = {
       transport: "human_operator",
       handoff: "manual_chatgpt_free",
       task_id: active.task.task_id,
-      report_batch_id: batch.id,
-      report_parts_total: batch.chunks.length,
+      report_batch_id: manifest.batch_id,
+      report_parts_total: manifest.expected_parts,
+      report_sha256: manifest.total_sha256,
+      manifest_version: 1,
     };
 
     let checkpointWarning = "";
@@ -491,64 +606,96 @@ export default function FreeBridgePage() {
       const { error: checkpointError } = await supabase.rpc("agent_save_checkpoint", {
         p_checkpoint: {
           active_task_id: active.task.task_id,
-          status: reportStatus === "submitted" ? "handoff" : reportStatus,
-          summary: summaryText.slice(0, 3500),
+          status: targetStatus === "submitted" ? "handoff" : targetStatus,
+          summary: normalizedSummary.slice(0, 3500),
           next_action: nextActionText || "REY debe revisar el informe y definir la siguiente acción.",
           completed_since_last: "",
-          blockers: reportStatus === "blocked" ? [summaryText.slice(0, 500)] : [],
+          blockers: targetStatus === "blocked" ? [normalizedSummary.slice(0, 500)] : [],
           open_loops: [],
           project_snapshot: {
             handoff: "manual_chatgpt_free",
-            report_batch_id: batch.id,
-            report_parts_saved: batch.chunks.length,
-            submitted_at: batch.submittedAt,
+            report_batch_id: manifest.batch_id,
+            report_parts_saved: manifest.part_count,
+            report_sha256: manifest.total_sha256,
+            submitted_at: new Date().toISOString(),
           },
           source_refs: refs,
         },
         p_lease_generation: active.lease_generation,
-        p_request_id: batch.checkpointRequestId,
+        p_request_id: requestId(),
       });
       if (checkpointError) {
-        checkpointWarning = ` El informe completo quedó guardado, pero el checkpoint no: ${formatError(checkpointError)}`;
+        checkpointWarning = ` El informe quedó completo y verificado, pero el checkpoint no: ${formatError(checkpointError)}`;
       }
     }
 
-    if (reportStatus !== "in_progress") {
-      const { error: statusError } = await supabase.rpc("agent_update_task_status", {
-        p_task_id: active.task.task_id,
-        p_status: reportStatus,
-        p_blocker: reportStatus === "blocked" ? summaryText.slice(0, 1000) : null,
-        p_lease_generation: active.lease_generation,
-        p_request_id: batch.statusRequestId,
+    const { error: statusError } = await supabase.rpc("agent_update_task_status", {
+      p_task_id: active.task.task_id,
+      p_status: targetStatus,
+      p_blocker: targetStatus === "blocked" ? normalizedSummary.slice(0, 1000) : null,
+      p_lease_generation: active.lease_generation,
+      p_request_id: requestId(),
+    });
+    if (statusError) {
+      setActiveBatch(manifest);
+      setUploadProgress({
+        saved: manifest.part_count ?? manifest.expected_parts,
+        total: manifest.expected_parts,
+        batchId: manifest.batch_id,
       });
-      if (statusError) {
-        setNotice(`Las ${batch.chunks.length} partes quedaron registradas, pero no se pudo cambiar el estado de la tarea: ${formatError(statusError)}.${checkpointWarning} Volvé a pulsar “Guardar informe” para reintentar el cierre sin duplicar el informe.`);
-        setUploadProgress({
-          saved: batch.savedParts.size,
-          total: batch.chunks.length,
-          batchId: batch.id,
-        });
-        setWorking(false);
-        return;
-      }
+      setNotice(
+        `El informe completo quedó guardado y verificado (${manifest.part_count}/${manifest.expected_parts} fragmentos), pero no se pudo cerrar el estado de la tarea: ${formatError(statusError)}.${checkpointWarning} Volvé a pulsar “Guardar informe”; no se volverán a subir los fragmentos ya guardados.`
+      );
+      setWorking(false);
+      return;
+    }
+
+    if (targetStatus === "in_progress") {
+      setNotice(
+        `Avance parcial guardado y verificado (${manifest.part_count} fragmentos). La reserva sigue activa.${checkpointWarning}`
+      );
+      await renewLease(false);
+    } else {
       try { if (storageKey) localStorage.removeItem(storageKey); } catch {}
       setActive(null);
-      const statusLabel = reportStatus === "submitted"
-        ? "enviada a revisión de REY"
-        : "bloqueada";
-      setNotice(`Informe completo registrado en ${batch.chunks.length} partes; tarea ${statusLabel}.${checkpointWarning}`);
-    } else {
-      setNotice(`Informe completo registrado en ${batch.chunks.length} partes en la memoria compartida.${checkpointWarning}`);
-      await renewLease(false);
+      setNotice(
+        targetStatus === "submitted"
+          ? `Informe completo registrado y enviado a revisión de REY (${manifest.part_count} fragmentos; SHA-256 verificado).${checkpointWarning}`
+          : `Informe completo registrado; tarea bloqueada con evidencia verificable (${manifest.part_count} fragmentos).${checkpointWarning}`
+      );
     }
 
-    reportBatchRef.current = null;
+    setActiveBatch(null);
     setUploadProgress(null);
     setSummary("");
     setReport("");
     setNextAction("");
+    setReportStatus("submitted");
     setWorking(false);
     await loadTasks();
+  }
+
+  async function abandonReportDraft() {
+    if (!active || !activeBatch || activeBatch.status !== "receiving" || working) return;
+    setWorking(true);
+    const { error: abandonError } = await supabase.rpc("agent_abandon_report_batch", {
+      p_task_id: active.task.task_id,
+      p_lease_generation: active.lease_generation,
+      p_batch_id: activeBatch.batch_id,
+      p_request_id: requestId(),
+    });
+    setWorking(false);
+    if (abandonError) {
+      setError(`No se pudo descartar el borrador. La evidencia guardada sigue intacta: ${formatError(abandonError)}`);
+      return;
+    }
+    setActiveBatch(null);
+    setUploadProgress(null);
+    setSummary("");
+    setReport("");
+    setNextAction("");
+    setReportStatus("submitted");
+    setNotice("Borrador abandonado. Los fragmentos históricos permanecen en la memoria compartida; ya podés iniciar un informe nuevo.");
   }
 
   async function releaseTask() {
@@ -564,7 +711,7 @@ export default function FreeBridgePage() {
     } else {
       try { if (storageKey) localStorage.removeItem(storageKey); } catch {}
       setActive(null);
-      reportBatchRef.current = null;
+      setActiveBatch(null);
       setUploadProgress(null);
       setNotice("Reserva liberada. La tarea volvió a estar disponible según sus dependencias y estado.");
     }
