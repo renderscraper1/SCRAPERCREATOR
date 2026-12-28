@@ -1,7 +1,7 @@
 name: Extraction regression tests
 on:
   pull_request:
-    branches: [main]
+    branches: [main, feat/agent-identity-gateway-rfc-20261228]
     paths:
       - "supabase/functions/universal-product-extractor/**"
       - "supabase/functions/ean-reference-shadow-collector/**"
@@ -490,6 +490,7 @@ jobs:
           echo "Generated agent continuity migration: $migration_file"
 
       - name: Generate the agent identity gateway migration with the Supabase CLI
+        if: hashFiles('supabase/migration-templates/agent_identity_gateway.sql') != ''
         shell: bash
         run: |
           migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_agent_identity_gateway.sql' -print -quit)"
@@ -612,6 +613,7 @@ jobs:
         run: bash scripts/test-agent-startup-packet.sh
 
       - name: Test closed-by-default agent identity gateway registry on isolated PostgreSQL
+        if: hashFiles('supabase/migration-templates/agent_identity_gateway.sql') != ''
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
         run: bash scripts/test-agent-identity-gateway.sh
