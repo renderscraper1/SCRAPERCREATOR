@@ -346,7 +346,7 @@ BEGIN
            pe.identity_status AS product_identity_status,
            pe.ean_identity_verified AS product_identity_verified
     FROM public.global_product_offers o
-    JOIN public.product_extractions pe ON pe.id=o.product_extraction_id
+    JOIN public.product_extractions_enriched pe ON pe.id=o.product_extraction_id
   $legacy_view$;
 END;
 $views$;
