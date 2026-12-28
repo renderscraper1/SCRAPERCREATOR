@@ -658,3 +658,28 @@ jobs:
             test-results/
           if-no-files-found: ignore
           retention-days: 14
+
+  mcp-oauth-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: 2.9.9
+      - uses: supabase/setup-cli@v3
+        with:
+          version: latest
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes postgresql-client
+      - name: Validate the isolated OAuth/MCP test harness syntax
+        run: |
+          bash -n scripts/test-agent-mcp-oauth-e2e.sh
+          node --check tests/agent-mcp-oauth-e2e.mjs
+      - name: Run disposable two-identity OAuth and MCP integration
+        run: bash scripts/test-agent-mcp-oauth-e2e.sh
