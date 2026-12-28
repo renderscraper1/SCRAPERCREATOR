@@ -19,18 +19,26 @@ The verification RPC is executable only by `service_role`. Its evidence is store
 
 A GTIN, product name or brand change automatically revokes previous product-to-GTIN proof. It must be independently checked again.
 
-## Legacy data
+## Staged legacy-data rollout
 
-The migration does not delete or rewrite historical product rows or old `global_product_id` values. It adds the new proof flag with a default of false. Existing checksum-only links are:
-- masked from `product_extractions_enriched.global_product_id`;
-- excluded from `global_product_offers`;
-- excluded from cross-store attribute consensus;
-- listed in `product_extraction_gtin_identity_review` for later revalidation.
+The first-stage migration does not delete, overwrite or hide historical `global_product_id` links from the compatibility views. It preserves the current catalog surface and labels checksum-only records explicitly:
 
-Consequently, trusted global offer counts can fall after rollout until old records are independently revalidated. This is intentional fail-closed behavior, not data deletion.
+- `product_extractions_enriched` retains the legacy link and reports `identity_status = 'legacy_gtin_checksum_only'` until proof exists.
+- `global_product_offers` remains unchanged for compatibility; `global_product_offers_legacy` appends `product_identity_verified` and `product_identity_status`.
+- `product_extraction_gtin_identity_review` lists rows that require revalidation.
+
+In parallel, the migration creates proof-filtered views for new consumers:
+
+- `global_product_attribute_consensus_trusted`
+- `product_extractions_enriched_trusted`
+- `global_product_offers_trusted`
+
+Only `ean_identity_verified = true` rows contribute to trusted consensus or appear in trusted offers. A checksum-only legacy row remains available for audit and compatibility, but it cannot influence trusted cross-store inference.
+
+This is deliberately a two-stage rollout. A later cutover may switch canonical consumers to the trusted views only after identity-proof coverage, catalog parity and application compatibility have been measured. The migration does not bulk-mark historical records as verified.
 
 ## Revalidation
 
 Use `public.verify_product_gtin_identity(url, source, evidence)` only after the independent reference or human review has actually been completed. Never generate proof fields merely because a checksum passes or because a row has previously been marked `ean_verified`.
 
-The migration is designed to be additive and reversible at the view/function level. It does not perform a bulk identity backfill.
+The migration is designed to be additive and reversible at the view/function level. It does not perform a bulk identity backfill. Stage one exposes proof-filtered views without removing the legacy compatibility surface.
