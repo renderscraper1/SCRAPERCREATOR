@@ -32,9 +32,14 @@ BEGIN
   FROM public.product_extractions_enriched
   WHERE url='https://legacy-shop.example/product/dove-400';
 
-  IF enriched_global_id IS DISTINCT FROM legacy_global_id
-     OR enriched_status <> 'legacy_gtin_checksum_only' THEN
-    RAISE EXCEPTION 'legacy compatibility view must preserve and label the old global link';
+  IF enriched_global_id IS DISTINCT FROM legacy_global_id THEN
+    RAISE EXCEPTION 'legacy compatibility view changed global_product_id: expected %, got %',
+      legacy_global_id,enriched_global_id;
+  END IF;
+
+  IF enriched_status IS DISTINCT FROM 'legacy_gtin_checksum_only' THEN
+    RAISE EXCEPTION 'legacy compatibility view identity_status mismatch: expected legacy_gtin_checksum_only, got %',
+      enriched_status;
   END IF;
 
   SELECT count(*) INTO offers_count
