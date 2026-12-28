@@ -187,7 +187,12 @@ export default function FreeBridgePage() {
       supabase.rpc("agent_startup_packet", { p_task_id: task.task_id }),
     ]);
     if (taskResult.error || packetResult.error) {
-      setError(formatError(taskResult.error || packetResult.error));
+      const { error: releaseError } = await supabase.rpc("agent_release_task_lease", {
+        p_task_id: task.task_id,
+        p_lease_generation: Number(claim.lease_generation),
+        p_request_id: requestId(),
+      });
+      setError(`${formatError(taskResult.error || packetResult.error)}${releaseError ? ` No se pudo liberar la reserva: ${formatError(releaseError)}` : " La reserva fallida fue liberada."}`);
       setWorking(false);
       return;
     }
@@ -364,7 +369,7 @@ export default function FreeBridgePage() {
         <div>
           <p className="eyebrow">SCRAPERCREATOR / FREE BRIDGE</p>
           <h1>Consola de agentes</h1>
-          <p className="muted">Conectá varias cuentas gratuitas mediante una transferencia explícita de tareas e informes.</p>
+          <p className="muted">Coordiná varias identidades independientes con cuentas ChatGPT Free mediante copia y pegado entre cada conversación y esta consola.</p>
         </div>
         <div className="identity-card">
           <strong>{actor.principal.display_name}</strong>

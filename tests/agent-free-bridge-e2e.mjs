@@ -78,12 +78,52 @@ function seed(a, b) {
 async function signIn(browser, user, expectedIdentity) {
   const context = await browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
   const page = await context.newPage();
+  const diagnostics = {
+    pageErrors: [],
+    consoleErrors: [],
+    failedRequests: [],
+    errorResponses: [],
+  };
+  page.on("pageerror", (error) => diagnostics.pageErrors.push(error.message.slice(0, 500)));
+  page.on("console", (message) => {
+    if (message.type() === "error") diagnostics.consoleErrors.push(message.text().slice(0, 500));
+  });
+  page.on("requestfailed", (request) => {
+    const url = new URL(request.url());
+    diagnostics.failedRequests.push({
+      method: request.method(),
+      path: url.pathname,
+      error: request.failure()?.errorText ?? "unknown",
+    });
+  });
+  page.on("response", (response) => {
+    const url = new URL(response.url());
+    if (response.status() >= 400 && (
+      url.pathname.includes("/auth/v1/") || url.pathname.includes("/rest/v1/")
+    )) {
+      diagnostics.errorResponses.push({
+        status: response.status(),
+        method: response.request().method(),
+        path: url.pathname,
+      });
+    }
+  });
+
   await page.goto(`${APP_URL}/login?next=%2Fbridge`, { waitUntil: "domcontentloaded" });
   await page.getByLabel("Correo electrónico").fill(user.email);
   await page.getByLabel("Contraseña").fill(user.password);
   await page.getByRole("button", { name: "Ingresar" }).click();
-  await page.getByRole("heading", { name: "Tareas disponibles" }).waitFor({ timeout: 20000 });
-  await page.getByText(expectedIdentity, { exact: true }).waitFor({ timeout: 10000 });
+  try {
+    await page.getByRole("heading", { name: "Tareas disponibles" }).waitFor({ timeout: 20000 });
+    await page.getByText(expectedIdentity, { exact: true }).waitFor({ timeout: 10000 });
+  } catch (error) {
+    const current = new URL(page.url());
+    const safeUrl = `${current.origin}${current.pathname}?keys=${[...current.searchParams.keys()].join(",")}`;
+    const body = (await page.locator("body").innerText().catch(() => "(body unavailable)")).slice(0, 5000);
+    throw new Error(
+      `Free Bridge sign-in did not reach the task list. url=${safeUrl}; title=${await page.title().catch(() => "")}; body=${JSON.stringify(body)}; diagnostics=${JSON.stringify(diagnostics)}; cause=${error.message}`,
+    );
+  }
 
   const accessToken = await page.evaluate(() => {
     const key = Object.keys(localStorage).find((name) => name.includes("auth-token"));
