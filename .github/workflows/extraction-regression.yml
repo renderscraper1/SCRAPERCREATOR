@@ -12,6 +12,7 @@ on:
       - "supabase/migration-templates/**"
       - "scripts/**"
       - "tests/**"
+      - "apps/agent-console/**"
       - "playwright.config.ts"
       - "package.json"
       - ".github/workflows/extraction-regression.yml"
@@ -71,6 +72,7 @@ jobs:
           deno check supabase/functions/_shared/strategy-learning.ts
           deno check supabase/functions/_shared/cluster-routing.ts
           deno check supabase/functions/scraper-cluster-coordinator/index.ts
+          deno check supabase/functions/agent-shared-brain-mcp/index.ts
           deno check supabase/functions/shard-data-import/index.ts
           deno check supabase/functions/shard-data-migration-controller/index.ts
           deno test supabase/functions/shard-data-migration-controller/deterministic-uuid.test.ts
@@ -81,6 +83,10 @@ jobs:
       - run: npm install --ignore-scripts --no-package-lock --no-audit --no-fund
       - run: npx playwright install --with-deps chromium
       - run: npm test
+      - name: Build the agent login and OAuth consent console
+        run: |
+          npm --prefix apps/agent-console install --ignore-scripts --no-package-lock --no-audit --no-fund
+          npm --prefix apps/agent-console run build
       - uses: supabase/setup-cli@v3
         with:
           version: latest
