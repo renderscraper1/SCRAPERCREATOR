@@ -1,9 +1,7 @@
 -- Authenticated API contract tests. This runs in a disposable PostgreSQL database.
 BEGIN;
 
--- Provision fixtures as the trusted database role; clients never write the registry directly.
-SET LOCAL ROLE service_role;
-
+-- Auth users are test fixtures provisioned by the trusted SQL runner.
 INSERT INTO auth.users (id)
 VALUES
   ('10000000-0000-4000-8000-000000000001'),
@@ -11,6 +9,9 @@ VALUES
   ('10000000-0000-4000-8000-000000000003'),
   ('10000000-0000-4000-8000-000000000004'),
   ('10000000-0000-4000-8000-000000000005');
+
+-- Registry and connection fixtures are provisioned through the trusted service role.
+SET LOCAL ROLE service_role;
 
 INSERT INTO private.agent_principals (agent_key, display_name, role_key)
 VALUES
