@@ -61,6 +61,30 @@ async function bridgeRpc(env, action, fields = {}) {
   return result;
 }
 
+
+async function bootstrapVaultSecret(env) {
+  const response = await fetch(
+    `${env.SUPABASE_URL.replace(/\/$/, "")}/rest/v1/rpc/agent_supervisor_register_hmac_secret`,
+    {
+      method: "POST",
+      headers: {
+        apikey: env.SUPABASE_PUBLISHABLE_KEY,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ p_secret: env.SUPERVISOR_HMAC_SECRET }),
+    },
+  );
+  if (!response.ok) {
+    const body = await response.text();
+    throw new Error(`Bridge HMAC bootstrap HTTP ${response.status}: ${body.slice(0, 300)}`);
+  }
+  const result = await response.json();
+  if (!result || result.ok !== true) {
+    throw new Error("Bridge HMAC bootstrap returned an invalid response");
+  }
+  return result;
+}
+
 function choiceProbability(answer, choice) {
   const probabilities = answer?.probabilities;
   const value = probabilities && typeof probabilities[choice] === "number"
@@ -207,6 +231,7 @@ async function evaluateReport(env, task, report) {
 }
 
 async function runCycle(env) {
+  await bootstrapVaultSecret(env);
   const queue = await bridgeRpc(env, "list_submitted", { limit: MAX_TASKS_PER_RUN });
   const tasks = Array.isArray(queue.tasks) ? queue.tasks : [];
   if (tasks.length === 0) {
@@ -289,6 +314,7 @@ export default {
 };
 
 export {
+  bootstrapVaultSecret,
   bridgeRpc,
   evaluateReport,
   mapRiskLevel,
