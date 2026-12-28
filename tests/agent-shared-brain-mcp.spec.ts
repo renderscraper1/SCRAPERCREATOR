@@ -9,6 +9,18 @@ const configSource = await readFile(
   new URL("../supabase/config.toml", import.meta.url),
   "utf8",
 );
+const consoleSource = await readFile(
+  new URL("../apps/agent-console/src/App.jsx", import.meta.url),
+  "utf8",
+);
+const consoleClientSource = await readFile(
+  new URL("../apps/agent-console/src/supabase.js", import.meta.url),
+  "utf8",
+);
+const consolePackageSource = await readFile(
+  new URL("../apps/agent-console/package.json", import.meta.url),
+  "utf8",
+);
 
 const expectedTools = [
   "agent_whoami",
@@ -83,4 +95,25 @@ test("the stateless MCP endpoint rejects oversized bodies and unsupported method
   expect(functionSource).toContain('"request_too_large"');
   expect(functionSource).toContain('"method_not_allowed"');
   expect(functionSource).toContain('req.method !== "POST"');
+});
+
+
+test("the hosted OAuth console provides login-only and explicit consent decisions", async () => {
+  expect(consoleSource).toContain("signInWithPassword");
+  expect(consoleSource).toContain("getAuthorizationDetails(authorizationId)");
+  expect(consoleSource).toContain("approveAuthorization(authorizationId");
+  expect(consoleSource).toContain("denyAuthorization(authorizationId");
+  expect(consoleSource).toContain("details.redirect_uri");
+  expect(consoleSource).toContain("details.client?.name");
+  expect(consoleSource).not.toContain("signUp(");
+  expect(consoleSource).not.toContain(".admin.");
+});
+
+test("the OAuth console prevents open redirects and uses only a publishable browser key", async () => {
+  expect(consoleSource).toContain("safeNextPath");
+  expect(consoleSource).toContain("url.origin !== window.location.origin");
+  expect(consoleClientSource).toContain("VITE_SUPABASE_URL");
+  expect(consoleClientSource).toContain("VITE_SUPABASE_PUBLISHABLE_KEY");
+  expect(consoleClientSource).not.toMatch(/SERVICE_ROLE|SECRET_KEY|service_role/i);
+  expect(consolePackageSource).toContain('"@supabase/supabase-js": "2.121.0"');
 });
