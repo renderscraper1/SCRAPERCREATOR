@@ -9,12 +9,14 @@ IDENTITY_MIGRATION_FILE="$ROOT_DIR/supabase/migration-templates/agent_identity_g
 API_MIGRATION_FILE="$ROOT_DIR/supabase/migration-templates/agent_shared_brain_api.sql"
 AUTHORITY_MIGRATION_FILE="$ROOT_DIR/supabase/migrations/20261228102222_agent_task_acceptance_authority.sql"
 LIFECYCLE_MIGRATION_FILE="$ROOT_DIR/supabase/migrations/20261228102532_agent_task_submission_lifecycle.sql"
+REVIEW_MIGRATION_FILE="$ROOT_DIR/supabase/migrations/20261228114500_agent_coordinator_review_queue.sql"
+REVIEW_TEST_FILE="$ROOT_DIR/tests/database/agent-coordinator-review-queue.sql"
 REGISTRY_TEST_FILE="$ROOT_DIR/tests/database/agent-identity-gateway.sql"
 API_TEST_FILE="$ROOT_DIR/tests/database/agent-shared-brain-api.sql"
 TEST_DATABASE="scrapercreator_agent_identity_test"
 TEST_DATABASE_URL="${DATABASE_URL%/*}/$TEST_DATABASE"
 
-if [[ -z "$BASE_MIGRATION_FILE" || ! -f "$STARTUP_MIGRATION_FILE" || -z "$IDENTITY_MIGRATION_FILE" || -z "$API_MIGRATION_FILE" || ! -f "$AUTHORITY_MIGRATION_FILE" || ! -f "$LIFECYCLE_MIGRATION_FILE" || ! -f "$REGISTRY_TEST_FILE" || ! -f "$API_TEST_FILE" ]]; then
+if [[ -z "$BASE_MIGRATION_FILE" || ! -f "$STARTUP_MIGRATION_FILE" || -z "$IDENTITY_MIGRATION_FILE" || -z "$API_MIGRATION_FILE" || ! -f "$AUTHORITY_MIGRATION_FILE" || ! -f "$LIFECYCLE_MIGRATION_FILE" || ! -f "$REVIEW_MIGRATION_FILE" || ! -f "$REVIEW_TEST_FILE" || ! -f "$REGISTRY_TEST_FILE" || ! -f "$API_TEST_FILE" ]]; then
   echo "FAIL: continuity, startup, identity and API migrations plus registry and shared-brain API SQL regressions are required" >&2
   exit 1
 fi
@@ -72,7 +74,9 @@ psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$IDENTITY_MIGRATION_FILE"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$API_MIGRATION_FILE"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$AUTHORITY_MIGRATION_FILE"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$LIFECYCLE_MIGRATION_FILE"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$REVIEW_MIGRATION_FILE"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$REGISTRY_TEST_FILE"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$API_TEST_FILE"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$REVIEW_TEST_FILE"
 
 echo "PASS: authenticated shared-brain API, identity binding, capability enforcement, lease fencing, idempotency, attributed writes and closed-by-default ACL"
