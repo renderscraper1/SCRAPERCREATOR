@@ -608,6 +608,9 @@ export default function FreeBridgePage() {
         <div className="identity-card">
           <strong>{actor.principal.display_name}</strong>
           <span>{actor.principal.agent_key} · {actor.principal.role_key}</span>
+          {hasCapability(actor, "task.review.read") && (
+            <a className="text-link" href="/review">Revisar entregas</a>
+          )}
           <button className="secondary" type="button" onClick={() => void signOut()}>Salir</button>
         </div>
       </header>
