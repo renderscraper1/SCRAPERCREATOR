@@ -79,7 +79,7 @@ CREATE TABLE IF NOT EXISTS public.product_global_identity_history (
     CHECK (change_reason IN ('identity_attributes_changed', 'identity_verification_revoked')),
   changed_fields text[] NOT NULL,
   changed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-  changed_by_role text NOT NULL DEFAULT session_user
+  changed_by_role text NOT NULL DEFAULT current_user
 );
 
 CREATE INDEX IF NOT EXISTS product_global_identity_history_extraction_idx
@@ -167,7 +167,7 @@ BEGIN
           CASE WHEN NEW.brand IS DISTINCT FROM OLD.brand THEN 'brand'::text END,
           CASE WHEN v_identity_proof_revoked THEN 'ean_identity_verified'::text END
         ], NULL),
-        session_user::text
+        current_user::text
       );
     END IF;
 

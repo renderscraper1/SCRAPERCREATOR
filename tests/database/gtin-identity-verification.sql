@@ -103,6 +103,7 @@ $test$;
 
 -- A routine enrichment update may name identity columns in SET without
 -- changing their values. That must not erase an existing legacy association.
+SET ROLE service_role;
 UPDATE public.product_extractions
 SET ean=ean,
     ean_verified=ean_verified,
@@ -110,6 +111,7 @@ SET ean=ean,
     name=name,
     brand=brand
 WHERE url='https://legacy-shop.example/product/dove-400';
+RESET ROLE;
 
 DO $test$
 DECLARE
@@ -157,9 +159,11 @@ END;
 $test$;
 
 -- A real EAN change archives the old link and removes it from current offers.
+SET ROLE service_role;
 UPDATE public.product_extractions
 SET ean='8445290114174'
 WHERE url='https://legacy-shop.example/product/dove-400';
+RESET ROLE;
 
 DO $test$
 DECLARE
@@ -196,6 +200,7 @@ BEGIN
       AND current_ean='8445290114174'
       AND change_reason='identity_attributes_changed'
       AND changed_fields @> ARRAY['ean']::text[]
+      AND changed_by_role='service_role'
   ) THEN
     RAISE EXCEPTION 'changed legacy association was not preserved as an auditable historical record';
   END IF;
@@ -237,12 +242,14 @@ $test$;
 
 -- An unchanged update on a newly discovered checksum-only row must not
 -- create a global link or upgrade its proof status.
+SET ROLE service_role;
 UPDATE public.product_extractions
 SET ean=ean,
     ean_verified=ean_verified,
     name=name,
     brand=brand
 WHERE url='https://new-shop.example/product/nescafe-gold';
+RESET ROLE;
 
 DO $test$
 BEGIN
@@ -418,6 +425,7 @@ $test$;
 
 
 -- A routine enrichment refresh preserves an already verified current identity.
+SET ROLE service_role;
 UPDATE public.product_extractions
 SET ean=ean,
     ean_verified=ean_verified,
@@ -425,6 +433,7 @@ SET ean=ean,
     name=name,
     brand=brand
 WHERE url='https://new-shop.example/product/nescafe-gold';
+RESET ROLE;
 
 DO $test$
 DECLARE
@@ -455,9 +464,11 @@ END;
 $test$;
 
 -- Changing the product name invalidates an earlier identity proof too.
+SET ROLE service_role;
 UPDATE public.product_extractions
 SET name='Unrelated Replacement Product'
 WHERE url='https://new-shop.example/product/nescafe-gold';
+RESET ROLE;
 
 DO $test$
 DECLARE
@@ -480,7 +491,8 @@ BEGIN
     AND previous_ean='8445290114174'
     AND previous_name='Nescafe Cafe Gold Intenso 250 G'
     AND previous_ean_identity_verified IS TRUE
-    AND change_reason='identity_attributes_changed';
+    AND change_reason='identity_attributes_changed'
+    AND changed_by_role='service_role';
   SELECT count(*) INTO trusted_count
   FROM public.global_product_offers_trusted
   WHERE url='https://new-shop.example/product/nescafe-gold';
@@ -514,9 +526,11 @@ FROM public.verify_product_gtin_identity(
 RESET ROLE;
 
 -- Changing the GTIN invalidates old proof and removes the trusted global link.
+SET ROLE service_role;
 UPDATE public.product_extractions
 SET ean='7791293051017'
 WHERE url='https://new-shop.example/product/nescafe-gold';
+RESET ROLE;
 
 DO $test$
 DECLARE
@@ -554,6 +568,7 @@ BEGIN
       AND h.current_ean='7791293051017'
       AND h.change_reason='identity_attributes_changed'
       AND h.changed_fields @> ARRAY['ean']::text[]
+      AND h.changed_by_role='service_role'
   ) THEN
     RAISE EXCEPTION 'changing the GTIN must retain the previously verified global link in history';
   END IF;
