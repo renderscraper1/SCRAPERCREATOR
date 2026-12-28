@@ -93,6 +93,27 @@ test("coordinator handoff authenticates domain ownership and publishes a digest-
   expect(centralMigration).toContain("status='result_queued'");
 });
 
+test("direct extraction requires explicit live Content-Signal permission before Gemini", async () => {
+  const source = await readFile(
+    resolve(process.cwd(), "supabase/functions/universal-product-extractor/index.ts"),
+    "utf8",
+  );
+  const start = source.indexOf("async function extractOne(");
+  const end = source.indexOf("async function enqueueProductEnrichment(", start);
+  expect(start).toBeGreaterThanOrEqual(0);
+  expect(end).toBeGreaterThan(start);
+  const extractOne = source.slice(start, end);
+
+  expect(extractOne).toContain(
+    "const aiInputAllowed = fetched.policy.allowed && hasExplicitAiInputPermission(contentSignals)",
+  );
+  expect(extractOne).toContain(
+    'const aiTrainAllowed = contentSignals.some((signal) => signal === "ai-train=yes")',
+  );
+  expect(extractOne).toContain("const ai = useAi && needsAi && aiInputAllowed");
+  expect(extractOne).not.toContain('!contentSignals.some((signal) => signal === "ai-input=no")');
+});
+
 test("coordinator enrichment never invokes Gemini for legacy excerpts without AI-input permission", async () => {
   const source = await readFile(
     resolve(process.cwd(), "supabase/functions/universal-product-extractor/index.ts"),
