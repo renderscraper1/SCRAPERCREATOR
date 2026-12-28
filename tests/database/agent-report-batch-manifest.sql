@@ -115,7 +115,8 @@ BEGIN
     'REPORT-MANIFEST-QA-SUBMIT',lease_generation
   );
   IF resumed_batch->>'batch_id' IS DISTINCT FROM '71000000-0000-4000-8000-000000000001'
-     OR resumed_batch->>'status' IS DISTINCT FROM 'receiving' THEN
+     OR resumed_batch->>'status' IS DISTINCT FROM 'receiving'
+     OR resumed_batch->>'lease_generation' IS DISTINCT FROM lease_generation::text THEN
     RAISE EXCEPTION 'receiving manifest was not recoverable from server state: %',resumed_batch;
   END IF;
 
