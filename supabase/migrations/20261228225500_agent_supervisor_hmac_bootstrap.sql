@@ -14,7 +14,15 @@ ALTER TABLE private.agent_supervisor_machine_credentials
   ADD CONSTRAINT agent_supervisor_machine_secret_commitment_check
   CHECK (
     secret_commitment IS NULL
-    OR secret_commitment ~ '^[0-9a-f]{64}
+    OR secret_commitment ~ '^[0-9a-f]{64}$'
+  );
+
+ALTER TABLE private.agent_supervisor_machine_credentials
+  ADD CONSTRAINT agent_supervisor_machine_secret_fingerprint_check
+  CHECK (
+    secret_fingerprint IS NULL
+    OR secret_fingerprint ~ '^[0-9a-f]{64}$'
+  );
 
 CREATE OR REPLACE FUNCTION public.agent_supervisor_register_hmac_secret(
   p_secret text
