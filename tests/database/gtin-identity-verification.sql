@@ -168,7 +168,7 @@ DECLARE
   current_global_id uuid;
   offers_count integer;
 BEGIN
-  SELECT pe.id,pe.global_product_id
+  SELECT pe.id,b.global_product_id
   INTO legacy_id,legacy_global_id
   FROM public.gtin_identity_fixture_baseline b
   JOIN public.product_extractions pe ON pe.url=b.url
