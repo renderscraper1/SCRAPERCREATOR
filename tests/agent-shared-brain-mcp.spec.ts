@@ -29,6 +29,10 @@ const freeBridgeStyles = await readFile(
   new URL("../apps/agent-console/src/free-bridge.css", import.meta.url),
   "utf8",
 );
+const coordinatorReviewSource = await readFile(
+  new URL("../apps/agent-console/src/CoordinatorReview.jsx", import.meta.url),
+  "utf8",
+);
 const agentConsoleReadme = await readFile(
   new URL("../apps/agent-console/README.md", import.meta.url),
   "utf8",
@@ -155,8 +159,9 @@ test("the primary agent console route supports personal ChatGPT Free through exp
   expect(freeBridgeSource).not.toContain('value="completed"');
   expect(freeBridgeSource).toContain('value="submitted"');
   expect(freeBridgeSource).toContain('status: targetStatus === "submitted" ? "handoff" : targetStatus');
-  expect(freeBridgeSource).toContain('integrity_level');
   expect(freeBridgeSource).not.toMatch(/SERVICE_ROLE|SECRET_KEY|service_role|OPENAI_API_KEY/i);
+  expect(coordinatorReviewSource).toContain("integrity_level");
+  expect(coordinatorReviewSource).toContain("sha256_verified");
   expect(freeBridgeStyles.length).toBeGreaterThan(1000);
   expect(agentConsoleReadme).toContain("ChatGPT Free manual handoff");
   expect(agentConsoleReadme).toContain("manual copy/paste bridge");
