@@ -47,18 +47,23 @@ function seed(a, b) {
     VALUES ('scrapercreator') ON CONFLICT DO NOTHING;
 
     INSERT INTO private.agent_continuity_tasks
-      (project_key,task_id,title,status,priority,objective,acceptance_gate,next_action,dependencies,source_refs)
+      (project_key,task_id,title,status,priority,objective,acceptance_gate,next_action,dependencies,source_refs,assigned_agent_key)
     VALUES
       ('scrapercreator','FREE-BRIDGE-E2E-A','Tarea A dedicada','queued',1,
        'Validar identidad y flujo de handoff de la primera cuenta gratuita.',
        'A copia un prompt con su identidad y guarda un informe atribuido.',
        'Copiar el prompt, probarlo en ChatGPT Free y devolver el resultado.',
-       ARRAY[]::text[],jsonb_build_object('fixture','free-bridge-e2e')),
+       ARRAY[]::text[],jsonb_build_object('fixture','free-bridge-e2e'),'free-bridge-a'),
       ('scrapercreator','FREE-BRIDGE-E2E-B','Tarea B dedicada','queued',1,
        'Validar que la segunda identidad conserva su propio contexto y lease.',
        'B reclama una tarea distinta sin acceder al lease de A.',
        'Realizar el handoff independiente de B.',
-       ARRAY[]::text[],jsonb_build_object('fixture','free-bridge-e2e'));
+       ARRAY[]::text[],jsonb_build_object('fixture','free-bridge-e2e'),'free-bridge-b'),
+      ('scrapercreator','FREE-BRIDGE-E2E-SHARED','Tarea compartida de lease','queued',2,
+       'Probar conflicto de lease entre identidades en una tarea no asignada.',
+       'Solo una conexión puede mantener el lease activo.',
+       'Ejecutar una reclamación concurrente negativa desde B.',
+       ARRAY[]::text[],jsonb_build_object('fixture','free-bridge-e2e'),NULL);
 
     INSERT INTO private.agent_principals(agent_key,display_name,role_key) VALUES
       ('free-bridge-a','Free Bridge A','coordinator'),
@@ -135,6 +140,25 @@ async function signIn(browser, user, expectedIdentity) {
   return { context, page, accessToken };
 }
 
+async function browserRpc(page, { apiUrl, publishableKey, accessToken, functionName, args }) {
+  return page.evaluate(async ({ apiUrl, publishableKey, accessToken, functionName, args }) => {
+    const response = await fetch(`${apiUrl}/rest/v1/rpc/${functionName}`, {
+      method: "POST",
+      headers: {
+        apikey: publishableKey,
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(args),
+    });
+    const text = await response.text();
+    let body;
+    try { body = text ? JSON.parse(text) : {}; }
+    catch { body = { raw: text.slice(0, 1000) }; }
+    return { ok: response.ok, status: response.status, body };
+  }, { apiUrl, publishableKey, accessToken, functionName, args });
+}
+
 function scalar(sql) {
   return execFileSync("psql", [DB_URL,"-X","-A","-t","-v","ON_ERROR_STOP=1","-c",sql], {
     encoding: "utf8",
@@ -168,18 +192,41 @@ async function main() {
       "B's available queue must not list A's active lease");
     assert.equal(await bPage.locator(".task-row").filter({hasText:"FREE-BRIDGE-E2E-B"}).count(),1);
 
-    const conflictResponse = await fetch(`${API_URL}/rest/v1/rpc/agent_claim_task`, {
-      method: "POST",
-      headers: {
-        apikey: PUBLISHABLE_KEY,
-        Authorization: `Bearer ${bSession.accessToken}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({p_task_id:"FREE-BRIDGE-E2E-A",p_request_id:randomUUID()}),
+    const assignmentDenied = await browserRpc(bPage, {
+      apiUrl: API_URL, publishableKey: PUBLISHABLE_KEY, accessToken: bSession.accessToken,
+      functionName: "agent_claim_task",
+      args: {p_task_id:"FREE-BRIDGE-E2E-A",p_request_id:randomUUID()},
     });
-    const conflict = await conflictResponse.json();
-    assert.ok(!conflictResponse.ok,"B must not claim A's active lease");
-    assert.equal(conflict.code,"55P03","The conflict must come from the lease owner guard");
+    assert.equal(assignmentDenied.ok,false,"B must not claim A's explicitly assigned task");
+    assert.equal(assignmentDenied.body.code,"42501","The assigned-agent guard must reject cross-operator claims");
+
+    // Assigned tasks are hidden from another operator's queue but remain visible in shared memory.
+    const sharedRead = await browserRpc(bPage, {
+      apiUrl: API_URL, publishableKey: PUBLISHABLE_KEY, accessToken: bSession.accessToken,
+      functionName: "agent_read_task", args: {p_task_id:"FREE-BRIDGE-E2E-A"},
+    });
+    assert.equal(sharedRead.ok,true,"memory.read is intentionally project-wide");
+    assert.equal(sharedRead.body.task_id,"FREE-BRIDGE-E2E-A","B must be able to read shared task context");
+
+    const sharedClaim = await browserRpc(aPage, {
+      apiUrl: API_URL, publishableKey: PUBLISHABLE_KEY, accessToken: aSession.accessToken,
+      functionName: "agent_claim_task",
+      args: {p_task_id:"FREE-BRIDGE-E2E-SHARED",p_request_id:randomUUID()},
+    });
+    assert.equal(sharedClaim.ok,true,"A must claim the unassigned shared fixture");
+    const sharedLeaseDenial = await browserRpc(bPage, {
+      apiUrl: API_URL, publishableKey: PUBLISHABLE_KEY, accessToken: bSession.accessToken,
+      functionName: "agent_claim_task",
+      args: {p_task_id:"FREE-BRIDGE-E2E-SHARED",p_request_id:randomUUID()},
+    });
+    assert.equal(sharedLeaseDenial.ok,false,"B must not take a lease currently held by A");
+    assert.equal(sharedLeaseDenial.body.code,"55P03","The active-lease guard must reject B's claim");
+    const sharedRelease = await browserRpc(aPage, {
+      apiUrl: API_URL, publishableKey: PUBLISHABLE_KEY, accessToken: aSession.accessToken,
+      functionName: "agent_release_task_lease",
+      args: {p_task_id:"FREE-BRIDGE-E2E-SHARED",p_lease_generation:sharedClaim.body.lease_generation,p_request_id:randomUUID()},
+    });
+    assert.equal(sharedRelease.ok,true,"A must release the shared lease after the negative test");
 
     await bPage.locator(".task-row").filter({hasText:"FREE-BRIDGE-E2E-B"})
       .getByRole("button",{name:"Tomar tarea"}).click();
@@ -223,13 +270,27 @@ async function main() {
     `);
     assert.equal(checkpointCount,"1","A's report submission should save a shared checkpoint");
 
+    await aPage.getByRole("button",{name:"Liberar tarea"}).click();
+    await aPage.getByRole("status").filter({hasText:"Reserva liberada"}).waitFor({timeout:15000});
+    const secondTab = await aSession.context.newPage();
+    await secondTab.goto(`${APP_URL}/bridge`,{waitUntil:"domcontentloaded"});
+    await secondTab.getByText("free-bridge-a",{exact:true}).waitFor({timeout:15000});
+    await secondTab.getByRole("button",{name:"Salir"}).click();
+    await aPage.waitForURL(url => url.pathname === "/login", {timeout:15000});
+    assert.equal(new URL(aPage.url()).pathname,"/login",
+      "A second tab signing out must make the original bridge discard its authenticated identity");
+    await secondTab.close();
+
     console.log(JSON.stringify({
       result:"passed",
       auth_identities:2,
       manual_free_prompt_handoff:"passed",
       identity_isolation:"passed",
       separate_task_leases:"passed",
-      active_lease_exclusion:"passed",
+      assigned_task_claim_denial_from_browser:"passed",
+      shared_memory_read_policy:"passed",
+      active_lease_exclusion_from_browser:"passed",
+      cross_tab_signout_reset:"passed",
       attributed_report_write:"passed",
       checkpoint_write:"passed",
       native_chatgpt_mcp_required:false,
