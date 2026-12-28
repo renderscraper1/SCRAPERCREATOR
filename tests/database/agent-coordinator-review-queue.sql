@@ -36,7 +36,8 @@ VALUES
 ('scrapercreator','REVIEW-QA-ACCEPT','Accept test','submitted',1,'Test accept','Must accept','Review accept',ARRAY[]::text[],'{}'::jsonb,'{}'::jsonb,'review-qa-worker'),
 ('scrapercreator','REVIEW-QA-CHILD-RETURN','Child return','queued',2,'Return dependency gate','Must remain blocked','Wait parent',ARRAY['REVIEW-QA-RETURN']::text[],'{}'::jsonb,'{}'::jsonb,'review-qa-worker'),
 ('scrapercreator','REVIEW-QA-CHILD-ACCEPT','Child accept','queued',2,'Accept dependency gate','Must unlock after accept','Wait parent',ARRAY['REVIEW-QA-ACCEPT']::text[],'{}'::jsonb,'{}'::jsonb,'review-qa-worker'),
-('scrapercreator','REVIEW-QA-INCOMPLETE','Incomplete report','submitted',3,'Reject partial report','Requires complete batch','Finish report',ARRAY[]::text[],'{}'::jsonb,'{}'::jsonb,'review-qa-worker');
+('scrapercreator','REVIEW-QA-INCOMPLETE','Incomplete report','submitted',3,'Reject partial report','Requires complete batch','Finish report',ARRAY[]::text[],'{}'::jsonb,'{}'::jsonb,'review-qa-worker'),
+('scrapercreator','REVIEW-QA-SELF','Coordinator self-review test','submitted',1,'Reject same-principal review','Reviewer must differ from submitter','Deny self-review',ARRAY[]::text[],'{}'::jsonb,'{}'::jsonb,'review-qa-coordinator');
 
 INSERT INTO private.agent_continuity_events
 (event_id,project_key,task_id,event_type,importance,summary,details,source_refs,tags,created_at)
@@ -55,6 +56,9 @@ VALUES
  '{}'::jsonb,ARRAY['free_bridge','report_chunk'],transaction_timestamp()-interval '2 seconds'),
 ('61000000-0000-4000-8000-000000000005','scrapercreator','REVIEW-QA-INCOMPLETE','test_result','high','Incomplete report',
  jsonb_build_object('report','ONLY-ONE-PART','report_batch_id','62000000-0000-4000-8000-000000000003','report_part','1','report_parts_total','2'),
+ '{}'::jsonb,ARRAY['free_bridge','report_chunk'],transaction_timestamp()-interval '2 seconds'),
+('61000000-0000-4000-8000-000000000006','scrapercreator','REVIEW-QA-SELF','test_result','high','Coordinator self-review report',
+ jsonb_build_object('report','SELF-REVIEW-REPORT','report_batch_id','62000000-0000-4000-8000-000000000004','report_part','1','report_parts_total','1'),
  '{}'::jsonb,ARRAY['free_bridge','report_chunk'],transaction_timestamp()-interval '2 seconds');
 
 INSERT INTO private.agent_activity_log
@@ -69,6 +73,17 @@ FROM (VALUES
 ) x(task_id,request_id,final_event_id)
 JOIN private.agent_principals p ON p.agent_key='review-qa-worker'
 JOIN private.agent_connections c ON c.principal_id=p.principal_id AND c.auth_user_id='60000000-0000-4000-8000-000000000002';
+
+INSERT INTO private.agent_activity_log
+(principal_id,connection_id,transport_kind,action,project_key,task_id,request_id,outcome,details,source_refs)
+SELECT p.principal_id,c.connection_id,'human_operator','agent_update_task_status',
+       'scrapercreator','REVIEW-QA-SELF','60000000-0000-4000-8000-000000000014','success',
+       jsonb_build_object('status','submitted','event_id','61000000-0000-4000-8000-000000000006','previous_status','in_progress'),
+       '{}'::jsonb
+FROM private.agent_principals p
+JOIN private.agent_connections c ON c.principal_id=p.principal_id
+WHERE p.agent_key='review-qa-coordinator'
+  AND c.auth_user_id='60000000-0000-4000-8000-000000000001';
 
 DO $review_acl$
 BEGIN
@@ -115,6 +130,26 @@ BEGIN
      OR NOT (q->'tasks' @> '[{"task_id":"REVIEW-QA-ACCEPT"}]'::jsonb) THEN
     RAISE EXCEPTION 'coordinator queue did not include submitted fixtures';
   END IF;
+
+  BEGIN
+    PERFORM public.agent_review_submitted_task(
+      'REVIEW-QA-SELF','62000000-0000-4000-8000-000000000004',
+      'accept',NULL,'60000000-0000-4000-8000-000000000041'
+    );
+    RAISE EXCEPTION 'coordinator accepted its own submission';
+  EXCEPTION WHEN SQLSTATE '42501' THEN
+    NULL;
+  END;
+
+  BEGIN
+    PERFORM public.agent_review_submitted_task(
+      'REVIEW-QA-SELF','62000000-0000-4000-8000-000000000004',
+      'return_for_revision','Self-review must be prohibited','60000000-0000-4000-8000-000000000042'
+    );
+    RAISE EXCEPTION 'coordinator returned its own submission';
+  EXCEPTION WHEN SQLSTATE '42501' THEN
+    NULL;
+  END;
 
   batch := public.agent_read_report_batch(
     'REVIEW-QA-RETURN','62000000-0000-4000-8000-000000000001'
@@ -248,6 +283,7 @@ DECLARE
   t_return private.agent_continuity_tasks%ROWTYPE;
   t_accept private.agent_continuity_tasks%ROWTYPE;
   t_incomplete private.agent_continuity_tasks%ROWTYPE;
+  t_self private.agent_continuity_tasks%ROWTYPE;
   count_report_chunks integer;
 BEGIN
   SELECT * INTO t_return FROM private.agent_continuity_tasks
@@ -280,8 +316,15 @@ BEGIN
   IF t_incomplete.status IS DISTINCT FROM 'submitted' THEN
     RAISE EXCEPTION 'incomplete report review changed task status';
   END IF;
+
+  SELECT * INTO t_self FROM private.agent_continuity_tasks
+  WHERE project_key='scrapercreator' AND task_id='REVIEW-QA-SELF';
+  IF t_self.status IS DISTINCT FROM 'submitted'
+     OR t_self.metadata ? 'review' THEN
+    RAISE EXCEPTION 'coordinator self-review changed task status or metadata';
+  END IF;
 END;
 $$;
 
 ROLLBACK;
-SELECT 'PASS: coordinator review queue, report reconstruction, incomplete batch rejection, accept/return, submitter reassignment, idempotency, worker/observer denial and dependency gates' AS result;
+SELECT 'PASS: coordinator review queue, report reconstruction, incomplete batch rejection, accept/return, self-review denial, submitter reassignment, idempotency, worker/observer denial and dependency gates' AS result;
