@@ -114,6 +114,13 @@ BEGIN
     RAISE EXCEPTION 'public RPC must be SECURITY DEFINER owned by agent_gateway_owner';
   END IF;
 
+  IF pg_catalog.pg_get_functiondef('private.agent_actor_context()'::regprocedure)
+       NOT LIKE '%current_setting(''request.jwt.claim.sub'', true)%'
+     OR pg_catalog.pg_get_functiondef('private.agent_actor_context()'::regprocedure)
+       LIKE '%auth.uid()%' THEN
+    RAISE EXCEPTION 'gateway identity must read the verified PostgREST JWT subject without requiring auth schema access';
+  END IF;
+
   -- RLS must authorize the gateway function owner, not let it bypass the policies.
   IF NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_policies

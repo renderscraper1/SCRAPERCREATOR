@@ -1,6 +1,6 @@
 -- Authenticated, typed shared-brain API for independent SCRAPERCREATOR agents.
 -- All public RPCs are SECURITY DEFINER with a pinned search_path. They derive identity
--- only from auth.uid(), check the private connection registry and capabilities, and
+-- only from the verified JWT subject in PostgREST's transaction-scoped request context, check the private connection registry and capabilities, and
 -- never expose table-level grants or accept a caller-supplied actor identity.
 -- The MCP Edge Function will call these RPCs with a caller-scoped Supabase Auth client.
 
@@ -35,11 +35,10 @@ $role$;
 GRANT agent_gateway_owner TO postgres WITH INHERIT FALSE;
 GRANT agent_gateway_owner TO postgres WITH SET TRUE;
 
-GRANT USAGE ON SCHEMA private, auth, public, extensions TO agent_gateway_owner;
+GRANT USAGE ON SCHEMA private, public, extensions TO agent_gateway_owner;
 -- PostgreSQL requires CREATE on a function's schema when transferring ownership.
 -- This is temporary and revoked immediately after the ownership transfer below.
 GRANT CREATE ON SCHEMA private, public TO agent_gateway_owner;
-GRANT EXECUTE ON FUNCTION auth.uid() TO agent_gateway_owner;
 GRANT EXECUTE ON FUNCTION extensions.digest(bytea, text) TO agent_gateway_owner;
 
 GRANT SELECT ON TABLE
@@ -154,13 +153,13 @@ RETURNS jsonb
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
-SET search_path = pg_catalog, private, auth
+SET search_path = pg_catalog, private
 AS $function$
 DECLARE
   v_auth_user_id uuid;
   v_actor jsonb;
 BEGIN
-  v_auth_user_id := auth.uid();
+  v_auth_user_id := nullif(current_setting('request.jwt.claim.sub', true), '')::uuid;
   IF v_auth_user_id IS NULL THEN
     RAISE EXCEPTION 'authenticated agent identity is required'
       USING ERRCODE = '28000';
@@ -363,7 +362,7 @@ RETURNS jsonb
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
-SET search_path = pg_catalog, private, auth
+SET search_path = pg_catalog, private
 AS $function$
 DECLARE
   v_actor jsonb;
@@ -394,7 +393,7 @@ RETURNS jsonb
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
-SET search_path = pg_catalog, private, auth
+SET search_path = pg_catalog, private
 AS $function$
 DECLARE
   v_actor jsonb;
@@ -416,7 +415,7 @@ RETURNS jsonb
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
-SET search_path = pg_catalog, private, auth
+SET search_path = pg_catalog, private
 AS $function$
 DECLARE
   v_actor jsonb;
@@ -452,7 +451,7 @@ RETURNS jsonb
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
-SET search_path = pg_catalog, private, auth
+SET search_path = pg_catalog, private
 AS $function$
 DECLARE
   v_actor jsonb;
@@ -485,7 +484,7 @@ RETURNS jsonb
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
-SET search_path = pg_catalog, private, auth
+SET search_path = pg_catalog, private
 AS $function$
 DECLARE
   v_actor jsonb;
@@ -539,7 +538,7 @@ CREATE OR REPLACE FUNCTION public.agent_claim_task(
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = pg_catalog, private, auth
+SET search_path = pg_catalog, private
 AS $function$
 DECLARE
   v_actor jsonb;
@@ -690,7 +689,7 @@ CREATE OR REPLACE FUNCTION public.agent_renew_task_lease(
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = pg_catalog, private, auth
+SET search_path = pg_catalog, private
 AS $function$
 DECLARE
   v_actor jsonb;
@@ -763,7 +762,7 @@ CREATE OR REPLACE FUNCTION public.agent_release_task_lease(
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = pg_catalog, private, auth
+SET search_path = pg_catalog, private
 AS $function$
 DECLARE
   v_actor jsonb;
@@ -835,7 +834,7 @@ CREATE OR REPLACE FUNCTION public.agent_append_event(
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = pg_catalog, private, auth
+SET search_path = pg_catalog, private
 AS $function$
 DECLARE
   v_actor jsonb;
@@ -921,7 +920,7 @@ CREATE OR REPLACE FUNCTION public.agent_save_checkpoint(
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = pg_catalog, private, auth
+SET search_path = pg_catalog, private
 AS $function$
 DECLARE
   v_actor jsonb;
@@ -984,7 +983,7 @@ CREATE OR REPLACE FUNCTION public.agent_update_task_status(
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = pg_catalog, private, auth
+SET search_path = pg_catalog, private
 AS $function$
 DECLARE
   v_actor jsonb;
@@ -1143,7 +1142,7 @@ GRANT EXECUTE ON FUNCTION public.agent_append_event(text, text, jsonb, text, big
 GRANT EXECUTE ON FUNCTION public.agent_save_checkpoint(jsonb, bigint, uuid) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.agent_update_task_status(text, text, text, bigint, uuid) TO authenticated;
 
-COMMENT ON FUNCTION public.agent_whoami() IS 'Returns only the logical agent principal and the authenticated connection bound to auth.uid().';
+COMMENT ON FUNCTION public.agent_whoami() IS 'Returns only the logical agent principal and the authenticated connection bound to the verified JWT subject in PostgREST request context.';
 COMMENT ON FUNCTION public.agent_startup_packet(text) IS 'Read-only task-scoped startup packet for the authenticated agent.';
 COMMENT ON FUNCTION public.agent_claim_task(text, uuid) IS 'Atomically claims a task with a per-connection idempotency key and fencing generation.';
 COMMENT ON FUNCTION public.agent_append_event(text, text, jsonb, text, bigint, jsonb, text[], uuid) IS 'Appends a bounded continuity event with authenticated actor attribution in the same transaction.';
