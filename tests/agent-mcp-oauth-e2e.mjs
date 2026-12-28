@@ -173,7 +173,26 @@ async function authorize(client,user,receiver,browser) {
     const result=await callback;
     assert.equal(result.state,state);
     assert.ok(result.code,`OAuth callback error: ${result.error}`);
-    return {code:result.code,verifier};
+    const userSession=await page.evaluate((expectedUserId)=>{
+      for(let i=0;i<localStorage.length;i++){
+        const key=localStorage.key(i);
+        if(!key) continue;
+        try {
+          const value=JSON.parse(localStorage.getItem(key)??"null");
+          if(value?.user?.id===expectedUserId &&
+             typeof value.access_token==="string" &&
+             typeof value.refresh_token==="string"){
+            return {access_token:value.access_token,refresh_token:value.refresh_token};
+          }
+        } catch {}
+      }
+      return null;
+    },user.id);
+    assert.ok(
+      userSession?.access_token&&userSession?.refresh_token,
+      "Authenticated user session was not persisted before OAuth grant revocation",
+    );
+    return {code:result.code,verifier,userSession};
   } finally { await context.close(); }
 }
 
@@ -247,9 +266,12 @@ function toolJson(result,label) {
   return JSON.parse(text);
 }
 
-async function revokeGrant(token,clientId) {
+async function revokeGrant(userSession,clientId) {
   const client=createClient(API_URL,PUBLISHABLE_KEY,{auth:{autoRefreshToken:false,detectSessionInUrl:false,persistSession:false}});
-  const session=await client.auth.setSession({access_token:token.access_token,refresh_token:token.refresh_token});
+  const session=await client.auth.setSession({
+    access_token:userSession.access_token,
+    refresh_token:userSession.refresh_token,
+  });
   if(session.error) throw session.error;
   const revoke=await client.auth.oauth.revokeGrant({ clientId });
   if(revoke.error) throw revoke.error;
@@ -323,7 +345,7 @@ async function main() {
     const readEvent=toolJson(await mb.call("agent_read_event",{event_id:appended.event_id}),"read event B");
     assert.equal(readEvent.summary,"OAuth/MCP E2E attributed event.");
 
-    await revokeGrant(ra,ca.client_id);
+    await revokeGrant(aa.userSession,ca.client_id);
     const afterRevoke=await fetch(`${API_URL}/auth/v1/oauth/token`,{
       method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},
       body:new URLSearchParams({grant_type:"refresh_token",client_id:ca.client_id,refresh_token:ra.refresh_token}),
