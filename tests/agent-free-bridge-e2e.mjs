@@ -237,7 +237,7 @@ async function main() {
     await aPage.locator("#report-body").fill("ChatGPT Free devolvió un resultado de prueba. La transferencia manual quedó registrada en SCRAPERCREATOR.");
     await aPage.locator("#report-next").fill("REY puede revisar el evento de prueba.");
     await aPage.getByRole("button",{name:"Guardar informe"}).click();
-    await aPage.getByRole("status").filter({hasText:"Informe registrado en la memoria compartida"}).waitFor({timeout:15000});
+    await aPage.getByRole("status").filter({hasText:"Informe completo registrado en"}).waitFor({timeout:15000});
 
     const auditCount = scalar(`
       SELECT count(*)::text
