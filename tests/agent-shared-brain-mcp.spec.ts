@@ -145,7 +145,9 @@ test("the primary agent console route supports personal ChatGPT Free through exp
   expect(freeBridgeSource).toContain('supabase.rpc("agent_save_checkpoint"');
   expect(freeBridgeSource).toContain('supabase.rpc("agent_update_task_status"');
   expect(freeBridgeSource).toContain('supabase.rpc("agent_renew_task_lease"');
-  expect(freeBridgeSource).toContain("supabase.auth.signOut()");
+  expect(freeBridgeSource).toContain('supabase.auth.signOut({ scope: "local" })');
+  expect(freeBridgeSource).toContain("onAuthStateChange");
+  expect(freeBridgeSource).toContain('task.status.accept');
   expect(freeBridgeSource).not.toMatch(/SERVICE_ROLE|SECRET_KEY|service_role|OPENAI_API_KEY/i);
   expect(freeBridgeStyles.length).toBeGreaterThan(1000);
   expect(agentConsoleReadme).toContain("ChatGPT Free manual handoff");
