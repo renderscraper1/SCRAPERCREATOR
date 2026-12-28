@@ -412,6 +412,46 @@ BEGIN
 END;
 $function$;
 
+-- Public RPC: read one exact checkpoint by numeric ID for just-in-time evidence retrieval.
+CREATE OR REPLACE FUNCTION public.agent_read_checkpoint(p_checkpoint_id bigint)
+RETURNS jsonb
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, private
+AS $function$
+DECLARE
+  v_actor jsonb;
+  v_checkpoint jsonb;
+BEGIN
+  v_actor := private.agent_require_capability('memory.read');
+
+  SELECT jsonb_build_object(
+    'checkpoint_id', c.checkpoint_id,
+    'checkpoint_no', c.checkpoint_no,
+    'active_task_id', c.active_task_id,
+    'status', c.status,
+    'summary', c.summary,
+    'next_action', c.next_action,
+    'completed_since_last', c.completed_since_last,
+    'blockers', c.blockers,
+    'open_loops', c.open_loops,
+    'project_snapshot', c.project_snapshot,
+    'source_refs', c.source_refs,
+    'created_at', c.created_at
+  )
+  INTO v_checkpoint
+  FROM private.agent_continuity_checkpoints AS c
+  WHERE c.project_key = 'scrapercreator'
+    AND c.checkpoint_id = p_checkpoint_id;
+
+  RETURN COALESCE(
+    v_checkpoint,
+    jsonb_build_object('found', false, 'checkpoint_id', p_checkpoint_id)
+  );
+END;
+$function$;
+
 -- Public RPC: read one task record; no arbitrary project/schema/table selector.
 CREATE OR REPLACE FUNCTION public.agent_read_task(p_task_id text)
 RETURNS jsonb
@@ -1124,6 +1164,7 @@ REVOKE ALL ON FUNCTION private.agent_complete_write_request(uuid, uuid, jsonb) F
 REVOKE ALL ON FUNCTION public.agent_whoami() FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.agent_startup_packet(text) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.agent_read_task(text) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.agent_read_checkpoint(bigint) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.agent_read_event(uuid) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.agent_list_claimable_tasks(integer) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.agent_claim_task(text, uuid) FROM PUBLIC, anon;
@@ -1136,6 +1177,7 @@ REVOKE ALL ON FUNCTION public.agent_update_task_status(text, text, text, bigint,
 GRANT EXECUTE ON FUNCTION public.agent_whoami() TO authenticated;
 GRANT EXECUTE ON FUNCTION public.agent_startup_packet(text) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.agent_read_task(text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.agent_read_checkpoint(bigint) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.agent_read_event(uuid) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.agent_list_claimable_tasks(integer) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.agent_claim_task(text, uuid) TO authenticated;
@@ -1147,6 +1189,7 @@ GRANT EXECUTE ON FUNCTION public.agent_update_task_status(text, text, text, bigi
 
 COMMENT ON FUNCTION public.agent_whoami() IS 'Returns only the logical agent principal and the authenticated connection bound to the verified JWT subject in PostgREST request context.';
 COMMENT ON FUNCTION public.agent_startup_packet(text) IS 'Read-only task-scoped startup packet for the authenticated agent.';
+COMMENT ON FUNCTION public.agent_read_checkpoint(bigint) IS 'Reads one exact project checkpoint by ID, gated by the authenticated memory.read capability.';
 COMMENT ON FUNCTION public.agent_claim_task(text, uuid) IS 'Atomically claims a task with a per-connection idempotency key and fencing generation.';
 COMMENT ON FUNCTION public.agent_append_event(text, text, jsonb, text, bigint, jsonb, text[], uuid) IS 'Appends a bounded continuity event with authenticated actor attribution in the same transaction.';
 COMMENT ON FUNCTION public.agent_save_checkpoint(jsonb, bigint, uuid) IS 'Saves a task-scoped checkpoint only while the authenticated connection holds the active lease.';
@@ -1162,6 +1205,7 @@ ALTER FUNCTION private.agent_complete_write_request(uuid, uuid, jsonb) OWNER TO 
 ALTER FUNCTION public.agent_whoami() OWNER TO agent_gateway_owner;
 ALTER FUNCTION public.agent_startup_packet(text) OWNER TO agent_gateway_owner;
 ALTER FUNCTION public.agent_read_task(text) OWNER TO agent_gateway_owner;
+ALTER FUNCTION public.agent_read_checkpoint(bigint) OWNER TO agent_gateway_owner;
 ALTER FUNCTION public.agent_read_event(uuid) OWNER TO agent_gateway_owner;
 ALTER FUNCTION public.agent_list_claimable_tasks(integer) OWNER TO agent_gateway_owner;
 ALTER FUNCTION public.agent_claim_task(text, uuid) OWNER TO agent_gateway_owner;
