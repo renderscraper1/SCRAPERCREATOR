@@ -2,9 +2,66 @@ const MODEL_ID = "@cf/cloudflare/clef";
 const EVALUATOR_VERSION = "clef-audit-gate-v1.0.0";
 const MAX_REPORT_CHARS = 24000;
 const MAX_TASKS_PER_RUN = 1;
+const KEY_OBJECT_NAME = "scrapercreator-supervisor-hmac-v1";
+const KEY_STORAGE_NAME = "hmac-key-v1";
+const FINGERPRINT_STORAGE_NAME = "hmac-fingerprint-v1";
 
 function toHex(bytes) {
   return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+
+/**
+ * Private, SQLite-backed Durable Object key store.
+ * Durable Object storage is encrypted at rest by Cloudflare and is only
+ * accessible through the Worker's internal namespace binding. No HTTP route
+ * exposes the HMAC key.
+ */
+export class SupervisorKeyStore {
+  constructor(state, env) {
+    this.state = state;
+    this.env = env;
+    this.ready = state.blockConcurrencyWhile(async () => {
+      let secret = await state.storage.get(KEY_STORAGE_NAME);
+      if (typeof secret !== "string" || !/^[0-9a-f]{64}$/.test(secret)) {
+        const bytes = new Uint8Array(32);
+        crypto.getRandomValues(bytes);
+        secret = toHex(bytes);
+        await state.storage.put(KEY_STORAGE_NAME, secret);
+      }
+      const digest = await crypto.subtle.digest(
+        "SHA-256",
+        new TextEncoder().encode(secret),
+      );
+      const fingerprint = toHex(digest);
+      await state.storage.put(FINGERPRINT_STORAGE_NAME, fingerprint);
+    });
+  }
+
+  async getKeyMaterial() {
+    await this.ready;
+    const secret = await this.state.storage.get(KEY_STORAGE_NAME);
+    const fingerprint = await this.state.storage.get(FINGERPRINT_STORAGE_NAME);
+    if (typeof secret !== "string" || !/^[0-9a-f]{64}$/.test(secret) ||
+        typeof fingerprint !== "string" || !/^[0-9a-f]{64}$/.test(fingerprint)) {
+      throw new Error("Supervisor Durable Object key store is not initialized");
+    }
+    return { secret, fingerprint };
+  }
+
+  async getFingerprint() {
+    const material = await this.getKeyMaterial();
+    return material.fingerprint;
+  }
+}
+
+async function getKeyMaterial(env) {
+  if (!env.SUPERVISOR_KEY_STORE) {
+    throw new Error("Supervisor Durable Object binding is missing");
+  }
+  const id = env.SUPERVISOR_KEY_STORE.idFromName(KEY_OBJECT_NAME);
+  const stub = env.SUPERVISOR_KEY_STORE.get(id);
+  return await stub.getKeyMaterial();
 }
 
 async function signPayload(secret, payloadText) {
@@ -26,7 +83,7 @@ async function signPayload(secret, payloadText) {
   return toHex(signature);
 }
 
-async function bridgeRpc(env, action, fields = {}) {
+async function bridgeRpc(env, secret, action, fields = {}) {
   const payload = {
     action,
     timestamp_ms: Date.now(),
@@ -35,7 +92,7 @@ async function bridgeRpc(env, action, fields = {}) {
     ...fields,
   };
   const payloadText = JSON.stringify(payload);
-  const signature = await signPayload(env.SUPERVISOR_HMAC_SECRET, payloadText);
+  const signature = await signPayload(secret, payloadText);
   const response = await fetch(
     `${env.SUPABASE_URL.replace(/\/$/, "")}/rest/v1/rpc/agent_supervisor_shadow_gateway`,
     {
@@ -62,7 +119,7 @@ async function bridgeRpc(env, action, fields = {}) {
 }
 
 
-async function bootstrapVaultSecret(env) {
+async function bootstrapVaultSecret(env, secret) {
   const response = await fetch(
     `${env.SUPABASE_URL.replace(/\/$/, "")}/rest/v1/rpc/agent_supervisor_register_hmac_secret`,
     {
@@ -71,7 +128,7 @@ async function bootstrapVaultSecret(env) {
         apikey: env.SUPABASE_PUBLISHABLE_KEY,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ p_secret: env.SUPERVISOR_HMAC_SECRET }),
+      body: JSON.stringify({ p_secret: secret }),
     },
   );
   if (!response.ok) {
@@ -231,15 +288,16 @@ async function evaluateReport(env, task, report) {
 }
 
 async function runCycle(env) {
-  await bootstrapVaultSecret(env);
-  const queue = await bridgeRpc(env, "list_submitted", { limit: MAX_TASKS_PER_RUN });
+  const keyMaterial = await getKeyMaterial(env);
+  await bootstrapVaultSecret(env, keyMaterial.secret);
+  const queue = await bridgeRpc(env, keyMaterial.secret, "list_submitted", { limit: MAX_TASKS_PER_RUN });
   const tasks = Array.isArray(queue.tasks) ? queue.tasks : [];
   if (tasks.length === 0) {
     return { evaluated: 0, reason: "no_manifest_backed_submitted_tasks" };
   }
 
   const task = tasks[0];
-  const read = await bridgeRpc(env, "read_report", {
+  const read = await bridgeRpc(env, keyMaterial.secret, "read_report", {
     task_id: task.task_id,
     report_batch_id: task.report_batch_id,
   });
@@ -259,7 +317,7 @@ async function runCycle(env) {
     );
   }
 
-  const stored = await bridgeRpc(env, "record_shadow", {
+  const stored = await bridgeRpc(env, keyMaterial.secret, "record_shadow", {
     task_id: task.task_id,
     report_batch_id: task.report_batch_id,
     report_sha256: report.sha256,
@@ -290,6 +348,18 @@ async function runCycle(env) {
 }
 
 export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname === "/.well-known/supervisor-key-fingerprint") {
+      const material = await getKeyMaterial(env);
+      return Response.json(
+        { fingerprint: material.fingerprint },
+        { headers: { "Cache-Control": "no-store, max-age=0" } },
+      );
+    }
+    return new Response("Not found", { status: 404 });
+  },
+
   async scheduled(controller, env) {
     const startedAt = Date.now();
     try {
@@ -314,8 +384,10 @@ export default {
 };
 
 export {
+  SupervisorKeyStore,
   bootstrapVaultSecret,
   bridgeRpc,
+  getKeyMaterial,
   evaluateReport,
   mapRiskLevel,
   runCycle,
