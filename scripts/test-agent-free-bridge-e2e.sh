@@ -62,6 +62,8 @@ psql "$DB_URL" -X -v ON_ERROR_STOP=1 -1 -f "$ROOT_DIR/supabase/migration-templat
 psql "$DB_URL" -X -v ON_ERROR_STOP=1 -1 -f "$ROOT_DIR/supabase/migrations/20261228050000_superbrain_thin_bootstrap.sql"
 psql "$DB_URL" -X -v ON_ERROR_STOP=1 -1 -f "$ROOT_DIR/supabase/migration-templates/agent_identity_gateway.sql"
 psql "$DB_URL" -X -v ON_ERROR_STOP=1 -1 -f "$ROOT_DIR/supabase/migration-templates/agent_shared_brain_api.sql"
+psql "$DB_URL" -X -v ON_ERROR_STOP=1 -1 -f "$ROOT_DIR/supabase/migrations/20261228091000_agent_task_assignment_isolation.sql"
+psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migration-templates/agent_task_acceptance_authority.sql"
 
 npm --prefix "$ROOT_DIR/apps/agent-console" install --ignore-scripts --no-package-lock --no-audit --no-fund
 VITE_SUPABASE_URL="$API_URL" \
