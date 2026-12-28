@@ -102,7 +102,6 @@ CREATE OR REPLACE FUNCTION private.agent_assert_task_lease(
 )
 RETURNS void
 LANGUAGE plpgsql
-STABLE
 SECURITY DEFINER
 SET search_path = pg_catalog, private
 AS $function$
@@ -115,16 +114,18 @@ BEGIN
       USING ERRCODE = '22023';
   END IF;
 
-  IF NOT EXISTS (
-    SELECT 1
-    FROM private.agent_task_leases AS l
-    WHERE l.project_key = 'scrapercreator'
-      AND l.task_id = p_task_id
-      AND l.connection_id = p_connection_id
-      AND l.lease_generation = p_lease_generation
-      AND l.released_at IS NULL
-      AND l.expires_at > clock_timestamp()
-  ) THEN
+  -- Lock the lease row so a concurrent reclaim cannot fence this write mid-transaction.
+  PERFORM 1
+  FROM private.agent_task_leases AS l
+  WHERE l.project_key = 'scrapercreator'
+    AND l.task_id = p_task_id
+    AND l.connection_id = p_connection_id
+    AND l.lease_generation = p_lease_generation
+    AND l.released_at IS NULL
+    AND l.expires_at > clock_timestamp()
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
     RAISE EXCEPTION 'task lease is absent, expired, released or fenced by a newer owner'
       USING ERRCODE = '55000';
   END IF;
@@ -509,7 +510,7 @@ BEGIN
   )
   VALUES (
     'scrapercreator', p_task_id, 'task_updated', 'high',
-    'Task ' || p_task_id || ' claimed by authenticated agent ' || v_actor->>'agent_key',
+    'Task ' || p_task_id || ' claimed by authenticated agent ' || (v_actor->>'agent_key'),
     jsonb_build_object(
       'status', 'in_progress',
       'lease_generation', v_lease.lease_generation,
@@ -715,7 +716,7 @@ BEGIN
   v_actor := private.agent_require_capability('memory.event.append');
   v_connection_id := (v_actor->>'connection_id')::uuid;
   IF p_request_id IS NULL
-     OR p_event_type NOT IN ('decision','progress','blocker','test_result','incident','lesson','scope_change','memory_repair')
+     OR p_event_type IS NULL OR p_event_type NOT IN ('decision','progress','blocker','test_result','incident','lesson','scope_change','memory_repair')
      OR nullif(btrim(p_summary), '') IS NULL
      OR length(p_summary) > 2000
      OR jsonb_typeof(COALESCE(p_details, '{}'::jsonb)) IS DISTINCT FROM 'object'
@@ -858,11 +859,13 @@ DECLARE
   v_task private.agent_continuity_tasks%ROWTYPE;
   v_event_id uuid;
   v_response jsonb;
+  v_previous_status text;
+  v_previous_blocker text;
 BEGIN
   v_actor := private.agent_require_capability('task.status.update');
   v_connection_id := (v_actor->>'connection_id')::uuid;
   IF p_request_id IS NULL OR nullif(btrim(p_task_id), '') IS NULL
-     OR p_status NOT IN ('queued','in_progress','blocked','waiting','completed') THEN
+     OR p_status IS NULL OR p_status NOT IN ('queued','in_progress','blocked','waiting','completed') THEN
     RAISE EXCEPTION 'task_id, valid status and request_id are required'
       USING ERRCODE = '22023';
   END IF;
@@ -880,10 +883,6 @@ BEGIN
   );
   IF v_replay IS NOT NULL THEN RETURN v_replay; END IF;
 
-  PERFORM private.agent_assert_task_lease(
-    p_task_id, p_lease_generation, v_connection_id
-  );
-
   SELECT *
   INTO v_task
   FROM private.agent_continuity_tasks
@@ -895,6 +894,13 @@ BEGIN
     RAISE EXCEPTION 'task % was not found', p_task_id
       USING ERRCODE = 'P0002';
   END IF;
+
+  -- Keep lock order consistent with claim_task: task row, then lease row.
+  PERFORM private.agent_assert_task_lease(
+    p_task_id, p_lease_generation, v_connection_id
+  );
+  v_previous_status := v_task.status;
+  v_previous_blocker := v_task.blocker;
 
   IF p_status <> v_task.status AND NOT (
     (v_task.status = 'queued' AND p_status = 'in_progress')
@@ -936,7 +942,7 @@ BEGIN
     CASE WHEN p_status = 'completed' THEN 'task_completed' ELSE 'task_updated' END,
     CASE WHEN p_status IN ('blocked','completed') THEN 'high' ELSE 'normal' END,
     'Task ' || p_task_id || ' status changed to ' || p_status,
-    jsonb_build_object('previous_status', v_task.status,
+    jsonb_build_object('previous_status', v_previous_status,
                        'status', p_status, 'blocker', v_task.blocker),
     v_task.source_refs
   )
@@ -955,7 +961,7 @@ BEGIN
     (v_actor->>'principal_id')::uuid, v_connection_id,
     v_actor->>'transport_kind', 'agent_update_task_status',
     'scrapercreator', p_task_id, p_request_id, 'success',
-    jsonb_build_object('previous_status', v_task.status,
+    jsonb_build_object('previous_status', v_previous_status,
                        'status', p_status, 'event_id', v_event_id),
     v_task.source_refs
   );
