@@ -435,14 +435,21 @@ BEGIN
      OR v_status->>'report_sha256' IS DISTINCT FROM v_lease_manifest->>'total_sha256' THEN
     RAISE EXCEPTION 'manifest-backed submission failed: %', v_status;
   END IF;
-  v_lease_review := public.agent_review_submitted_task(
-    'SC-API-LEASE-TEST-1', v_lease_report_batch_id, 'accept', NULL,
-    '20000000-0000-4000-8000-000000000024'
-  );
-  IF v_lease_review->>'status' IS DISTINCT FROM 'completed'
-     OR v_lease_review->>'integrity_level' IS DISTINCT FROM 'sha256_verified'
-     OR v_lease_review->>'report_sha256' IS DISTINCT FROM v_lease_manifest->>'total_sha256' THEN
-    RAISE EXCEPTION 'coordinator could not accept the manifest-backed report: %', v_lease_review;
+  -- This fixture is submitted by REY's own principal, so the coordinator
+  -- must reject self-review even though the report manifest is complete.
+  BEGIN
+    PERFORM public.agent_review_submitted_task(
+      'SC-API-LEASE-TEST-1', v_lease_report_batch_id, 'accept', NULL,
+      '20000000-0000-4000-8000-000000000024'
+    );
+    RAISE EXCEPTION 'coordinator self-review must be rejected';
+  EXCEPTION WHEN SQLSTATE '42501' THEN
+    NULL;
+  END;
+  v_status := public.agent_read_task('SC-API-LEASE-TEST-1');
+  IF v_status->>'status' IS DISTINCT FROM 'submitted'
+     OR coalesce(v_status->'metadata' ? 'review', false) THEN
+    RAISE EXCEPTION 'denied coordinator self-review changed task status or review metadata';
   END IF;
 
   -- A released or superseded fencing token cannot append another write.
