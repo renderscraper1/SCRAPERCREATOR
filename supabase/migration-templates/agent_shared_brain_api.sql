@@ -29,6 +29,9 @@ END;
 $role$;
 
 GRANT USAGE ON SCHEMA private, auth, public, extensions TO agent_gateway_owner;
+-- PostgreSQL requires CREATE on a function's schema when transferring ownership.
+-- This is temporary and revoked immediately after the ownership transfer below.
+GRANT CREATE ON SCHEMA private, public TO agent_gateway_owner;
 GRANT EXECUTE ON FUNCTION auth.uid() TO agent_gateway_owner;
 GRANT EXECUTE ON FUNCTION extensions.digest(bytea, text) TO agent_gateway_owner;
 
@@ -1152,6 +1155,8 @@ ALTER FUNCTION public.agent_release_task_lease(text, bigint, uuid) OWNER TO agen
 ALTER FUNCTION public.agent_append_event(text, text, jsonb, text, bigint, jsonb, text[], uuid) OWNER TO agent_gateway_owner;
 ALTER FUNCTION public.agent_save_checkpoint(jsonb, bigint, uuid) OWNER TO agent_gateway_owner;
 ALTER FUNCTION public.agent_update_task_status(text, text, text, bigint, uuid) OWNER TO agent_gateway_owner;
+
+REVOKE CREATE ON SCHEMA private, public FROM agent_gateway_owner;
 
 COMMENT ON FUNCTION public.agent_whoami() IS 'Returns only the logical agent principal and the authenticated connection bound to auth.uid().';
 COMMENT ON FUNCTION public.agent_startup_packet(text) IS 'Read-only task-scoped startup packet for the authenticated agent.';
