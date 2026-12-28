@@ -388,33 +388,62 @@ BEGIN
     RAISE EXCEPTION 'authenticated checkpoint read-back did not preserve the exact checkpoint';
   END IF;
 
-  v_lease_report_batch_id := '31000000-0000-4000-8000-000000000001';
+  -- A worker submission is accepted only when backed by a complete,
+  -- server-hashed manifest. Exercise the full lifecycle through the public RPCs.
+  v_lease_report_batch_id := '30000000-0000-4000-8000-000000000002';
   v_lease_manifest := public.agent_start_or_resume_report_batch(
-    'SC-API-LEASE-TEST-1',
-    v_generation,
-    v_lease_report_batch_id,
-    1,
-    'Authenticated API lease test report.',
-    'Coordinator must review the manifest-backed report.',
-    'submitted',
-    '20000000-0000-4000-8000-000000000020'
+    'SC-API-LEASE-TEST-1', v_generation, v_lease_report_batch_id, 1,
+    'Authenticated API lease test report.', 'REY reviews the manifest-backed API result.',
+    'submitted', '20000000-0000-4000-8000-000000000020'
   );
   IF v_lease_manifest->>'status' IS DISTINCT FROM 'receiving'
      OR v_lease_manifest->>'lease_generation' IS DISTINCT FROM v_generation::text THEN
-    RAISE EXCEPTION 'lease report manifest did not bind to the first REY lease: %',v_lease_manifest;
+    RAISE EXCEPTION 'lease report manifest was not bound to the active REY lease: %', v_lease_manifest;
   END IF;
-
   v_lease_manifest_part := public.agent_append_report_batch_part(
-    'SC-API-LEASE-TEST-1',
-    v_generation,
-    v_lease_report_batch_id,
-    1,
-    1,
-    'Authenticated API lease test report.',
-    '20000000-0000-4000-8000-000000000021'
+    'SC-API-LEASE-TEST-1', v_generation, v_lease_report_batch_id, 1, 1,
+    'Authenticated API lease test report.', '20000000-0000-4000-8000-000000000021'
   );
   IF v_lease_manifest_part->>'saved' IS DISTINCT FROM 'true'
-     OR v_lease_manifest_part->>'part_sha256' !~ '^[0-9a-f]{64}
+     OR v_lease_manifest_part->>'part_sha256' !~ '^[0-9a-f]{64}$' THEN
+    RAISE EXCEPTION 'lease report part was not stored with a server SHA-256: %', v_lease_manifest_part;
+  END IF;
+  v_lease_manifest_final := public.agent_finalize_report_batch(
+    'SC-API-LEASE-TEST-1', v_generation, v_lease_report_batch_id,
+    '20000000-0000-4000-8000-000000000022'
+  );
+  IF v_lease_manifest_final->>'status' IS DISTINCT FROM 'complete'
+     OR v_lease_manifest_final->>'integrity_level' IS DISTINCT FROM 'sha256_verified'
+     OR v_lease_manifest_final->>'lease_generation' IS DISTINCT FROM v_generation::text THEN
+    RAISE EXCEPTION 'lease manifest did not finalize with its lease and SHA-256: %', v_lease_manifest_final;
+  END IF;
+  v_lease_manifest := public.agent_get_active_report_batch(
+    'SC-API-LEASE-TEST-1', v_generation
+  );
+  IF v_lease_manifest->>'found' IS DISTINCT FROM 'true'
+     OR v_lease_manifest->>'status' IS DISTINCT FROM 'complete'
+     OR v_lease_manifest->>'target_status' IS DISTINCT FROM 'submitted'
+     OR v_lease_manifest->>'lease_generation' IS DISTINCT FROM v_generation::text THEN
+    RAISE EXCEPTION 'active lease report manifest readback is incomplete or incorrectly fenced: %', v_lease_manifest;
+  END IF;
+  v_status := public.agent_update_task_status(
+    'SC-API-LEASE-TEST-1', 'submitted', NULL, v_generation,
+    '20000000-0000-4000-8000-000000000023'
+  );
+  IF v_status->>'updated' IS DISTINCT FROM 'true'
+     OR v_status->>'status' IS DISTINCT FROM 'submitted'
+     OR v_status->>'report_sha256' IS DISTINCT FROM v_lease_manifest->>'total_sha256' THEN
+    RAISE EXCEPTION 'manifest-backed submission failed: %', v_status;
+  END IF;
+  v_lease_review := public.agent_review_submitted_task(
+    'SC-API-LEASE-TEST-1', v_lease_report_batch_id, 'accept', NULL,
+    '20000000-0000-4000-8000-000000000024'
+  );
+  IF v_lease_review->>'status' IS DISTINCT FROM 'completed'
+     OR v_lease_review->>'integrity_level' IS DISTINCT FROM 'sha256_verified'
+     OR v_lease_review->>'report_sha256' IS DISTINCT FROM v_lease_manifest->>'total_sha256' THEN
+    RAISE EXCEPTION 'coordinator could not accept the manifest-backed report: %', v_lease_review;
+  END IF;
 
   -- A released or superseded fencing token cannot append another write.
   BEGIN
