@@ -30,7 +30,7 @@ jwt_expiry = 3600
 enable_signup = false
 
 [auth.email]
-enable_signup = false
+enabled = true
 enable_confirmations = false
 
 [auth.oauth_server]
