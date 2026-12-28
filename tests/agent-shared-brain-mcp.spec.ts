@@ -1,0 +1,86 @@
+import { expect, test } from "@playwright/test";
+import { readFile } from "node:fs/promises";
+
+const functionSource = await readFile(
+  new URL("../supabase/functions/agent-shared-brain-mcp/index.ts", import.meta.url),
+  "utf8",
+);
+const configSource = await readFile(
+  new URL("../supabase/config.toml", import.meta.url),
+  "utf8",
+);
+
+const expectedTools = [
+  "agent_whoami",
+  "agent_startup_packet",
+  "agent_read_task",
+  "agent_read_event",
+  "agent_list_claimable_tasks",
+  "agent_claim_task",
+  "agent_renew_task_lease",
+  "agent_release_task_lease",
+  "agent_append_event",
+  "agent_save_checkpoint",
+  "agent_update_task_status",
+];
+
+test("shared-brain MCP server uses Supabase OAuth discovery before user-token verification", async () => {
+  expect(functionSource).toContain('withOAuthProtectedResource()');
+  expect(functionSource).toContain('withSupabase({ auth: "user" })');
+  expect(functionSource.indexOf("withOAuthProtectedResource()")).toBeLessThan(
+    functionSource.indexOf('withSupabase({ auth: "user" })'),
+  );
+  expect(functionSource).toContain("pipeline(");
+  expect(functionSource).toContain("Deno.serve(");
+  expect(configSource).toContain("[functions.agent-shared-brain-mcp]");
+  expect(configSource).toContain("verify_jwt = false");
+});
+
+test("the MCP tool registry exposes exactly the typed shared-brain contract", async () => {
+  const registered = [...functionSource.matchAll(/server\.registerTool\(\s*"([^"]+)"/g)]
+    .map((match) => match[1]);
+  expect(registered).toEqual(expectedTools);
+  for (const toolName of expectedTools) {
+    expect(functionSource).toContain(`"${toolName}"`);
+  }
+});
+
+test("each tool calls a fixed public RPC and never exposes arbitrary database access", async () => {
+  for (const rpcName of expectedTools) {
+    expect(functionSource).toContain(`"${rpcName}"`);
+  }
+  expect(functionSource).toContain("supabase.rpc(functionName, args)");
+  expect(functionSource).not.toMatch(/\.from\s*\(/);
+  expect(functionSource).not.toMatch(/SUPABASE_SERVICE_ROLE_KEY|SUPABASE_SECRET_KEY|service_role/i);
+  expect(functionSource).not.toMatch(/fetch\s*\(/);
+});
+
+test("write tools require idempotency keys and task-scoped fencing generations", async () => {
+  for (const writeTool of [
+    "agent_claim_task",
+    "agent_renew_task_lease",
+    "agent_release_task_lease",
+    "agent_append_event",
+    "agent_save_checkpoint",
+    "agent_update_task_status",
+  ]) {
+    const index = functionSource.indexOf(`"${writeTool}"`);
+    expect(index).toBeGreaterThanOrEqual(0);
+  }
+  expect(functionSource).toContain("request_id: requestIdSchema");
+  expect(functionSource).toContain("lease_generation: z.number().int().positive()");
+});
+
+test("RPC errors are reduced to safe public codes instead of leaking database messages", async () => {
+  expect(functionSource).toContain("function safeRpcErrorCode");
+  expect(functionSource).toContain("JSON.stringify({ error: safeCode })");
+  expect(functionSource).not.toContain("error.message");
+  expect(functionSource).not.toContain("console.log");
+});
+
+test("the stateless MCP endpoint rejects oversized bodies and unsupported methods", async () => {
+  expect(functionSource).toContain("MAX_CONTENT_LENGTH = 64 * 1024");
+  expect(functionSource).toContain('"request_too_large"');
+  expect(functionSource).toContain('"method_not_allowed"');
+  expect(functionSource).toContain('req.method !== "POST"');
+});
