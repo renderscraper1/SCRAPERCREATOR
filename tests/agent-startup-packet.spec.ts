@@ -24,12 +24,11 @@ test("Super Brain startup RPC stays read-only, task-scoped and byte-bounded", as
   expect(migration).toContain("TO service_role");
 
   const databaseTest = await readFile(
-    resolve(process.cwd(), "supabase/tests/agent_startup_packet.test.sql"),
+    resolve(process.cwd(), "tests/database/agent-startup-packet.sql"),
     "utf8",
   );
-  expect(databaseTest).toContain("SELECT plan(1);");
-  expect(databaseTest).toContain("SELECT lives_ok($test$");
-  expect(databaseTest).toContain("SELECT * FROM finish();");
+  expect(databaseTest).toContain("SET LOCAL ROLE service_role;");
+  expect(databaseTest).toContain("SQLSTATE '54000'");
   expect(databaseTest).toContain("ROLLBACK;");
   expect(databaseTest).toContain("octet_length(v_packet::text) > 4096");
   expect(databaseTest).toContain("v_before_state IS DISTINCT FROM v_after_state");
@@ -37,6 +36,15 @@ test("Super Brain startup RPC stays read-only, task-scoped and byte-bounded", as
   expect(databaseTest).toContain("has_function_privilege('authenticated'");
   expect(databaseTest).toContain("has_function_privilege('service_role'");
   expect(databaseTest).toContain("source_refs did not round-trip exactly");
+  expect(databaseTest).toContain("oversized packet must fail");
+
+  const runner = await readFile(
+    resolve(process.cwd(), "scripts/test-agent-startup-packet.sh"),
+    "utf8",
+  );
+  expect(runner).toContain("CREATE DATABASE $TEST_DATABASE");
+  expect(runner).toContain("DROP DATABASE IF EXISTS $TEST_DATABASE WITH (FORCE)");
+  expect(runner).toContain("STARTUP_MIGRATION_FILE");
 });
 
 test("agent startup documentation requires the read-only task-specific packet", async () => {
