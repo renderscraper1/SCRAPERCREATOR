@@ -100,7 +100,7 @@ export default function FreeBridgePage() {
   const [summary, setSummary] = useState("");
   const [report, setReport] = useState("");
   const [nextAction, setNextAction] = useState("");
-  const [reportStatus, setReportStatus] = useState("in_progress");
+  const [reportStatus, setReportStatus] = useState("submitted");
   const [uploadProgress, setUploadProgress] = useState(null);
   const renewLock = useRef(false);
   const reportBatchRef = useRef(null);
@@ -314,7 +314,7 @@ export default function FreeBridgePage() {
     setSummary("");
     setReport("");
     setNextAction("");
-    setReportStatus("in_progress");
+    setReportStatus("submitted");
     setNotice("Tarea reservada. Copiá el prompt y trabajá en tu chat gratuito de ChatGPT.");
     setWorking(false);
     await loadTasks();
@@ -403,7 +403,7 @@ export default function FreeBridgePage() {
 
     const requestedFinalEventType = reportStatus === "blocked"
       ? "blocker"
-      : reportStatus === "completed" ? "test_result" : "progress";
+      : reportStatus === "submitted" ? "test_result" : "progress";
     const encoder = new TextEncoder();
 
     // Send each safe-sized event in order. Stable request IDs make retries idempotent.
@@ -491,10 +491,10 @@ export default function FreeBridgePage() {
       const { error: checkpointError } = await supabase.rpc("agent_save_checkpoint", {
         p_checkpoint: {
           active_task_id: active.task.task_id,
-          status: reportStatus,
+          status: reportStatus === "submitted" ? "handoff" : reportStatus,
           summary: summaryText.slice(0, 3500),
           next_action: nextActionText || "REY debe revisar el informe y definir la siguiente acción.",
-          completed_since_last: reportStatus === "completed" ? summaryText.slice(0, 1000) : "",
+          completed_since_last: "",
           blockers: reportStatus === "blocked" ? [summaryText.slice(0, 500)] : [],
           open_loops: [],
           project_snapshot: {
@@ -533,7 +533,10 @@ export default function FreeBridgePage() {
       }
       try { if (storageKey) localStorage.removeItem(storageKey); } catch {}
       setActive(null);
-      setNotice(`Informe completo registrado en ${batch.chunks.length} partes y tarea ${reportStatus === "completed" ? "completada" : "bloqueada"}.${checkpointWarning}`);
+      const statusLabel = reportStatus === "submitted"
+        ? "enviada a revisión de REY"
+        : "bloqueada";
+      setNotice(`Informe completo registrado en ${batch.chunks.length} partes; tarea ${statusLabel}.${checkpointWarning}`);
     } else {
       setNotice(`Informe completo registrado en ${batch.chunks.length} partes en la memoria compartida.${checkpointWarning}`);
       await renewLease(false);
@@ -654,8 +657,8 @@ export default function FreeBridgePage() {
             <h3>Devolver el resultado a la memoria compartida</h3>
             <label htmlFor="report-status">Estado informado</label>
             <select id="report-status" value={reportStatus} onChange={event => setReportStatus(event.target.value)} disabled={working || Boolean(uploadProgress)}>
-              <option value="in_progress">Avance / resultado parcial</option>
-              <option value="completed" disabled={!hasCapability(actor, "task.status.accept")}>Completada — requiere aprobación de REY</option>
+              <option value="submitted">Entregar informe para revisión de REY</option>
+              <option value="in_progress">Avance parcial (conservar la reserva)</option>
               <option value="blocked" disabled={!hasCapability(actor, "task.status.update")}>Bloqueada</option>
             </select>
             <label htmlFor="report-summary">Resumen verificable (opcional)</label>
