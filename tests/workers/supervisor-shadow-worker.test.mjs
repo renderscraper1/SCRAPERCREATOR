@@ -1,0 +1,190 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  bridgeRpc,
+  evaluateReport,
+  mapRiskLevel,
+  runCycle,
+  signPayload,
+} from "../../workers/supervisor-shadow/index.js";
+
+const SECRET = "0123456789abcdef0123456789abcdef";
+const SUPABASE_URL = "https://bridge.example.supabase.co";
+const PUBLISHABLE = "sb_publishable_test_key";
+
+test("maps Clef risk scores to the four documented risk bands", () => {
+  assert.equal(mapRiskLevel({ score: 0 }), "low");
+  assert.equal(mapRiskLevel({ score: 1 }), "moderate");
+  assert.equal(mapRiskLevel({ score: 2 }), "high");
+  assert.equal(mapRiskLevel({ score: 3 }), "critical");
+  assert.equal(mapRiskLevel({ score: Number.NaN }), "high");
+});
+
+test("creates a fixed-length HMAC-SHA256 signature", async () => {
+  const signature = await signPayload(SECRET, '{"action":"list_submitted"}');
+  assert.match(signature, /^[0-9a-f]{64}$/);
+});
+
+test("rejects a manifest without sha256_verified before calling Workers AI", async () => {
+  let calls = 0;
+  const result = await evaluateReport(
+    { AI: { run: async () => { calls++; return {}; } } },
+    { task_id: "T-1" },
+    { integrity_level: "legacy_sequence_only", sha256: "a".repeat(64), report: "report" },
+  );
+  assert.equal(result.decision, "escalate");
+  assert.equal(result.shadow_only, true);
+  assert.equal(calls, 0);
+});
+
+test("does not send over-sized reports to Workers AI", async () => {
+  let calls = 0;
+  const result = await evaluateReport(
+    { AI: { run: async () => { calls++; return {}; } } },
+    { task_id: "T-2" },
+    { integrity_level: "sha256_verified", sha256: "a".repeat(64), report: "x".repeat(24001) },
+  );
+  assert.equal(result.decision, "escalate");
+  assert.match(result.rationale, /no text was sent to the model/);
+  assert.equal(calls, 0);
+});
+
+test("maps structured Clef answers into a shadow-only evaluation", async () => {
+  let modelId;
+  const result = await evaluateReport(
+    {
+      AI: {
+        run: async (model, input) => {
+          modelId = model;
+          assert.equal(input.state.task_id, "T-3");
+          assert.equal(input.state.report_integrity, "sha256_verified");
+          return {
+            answers: {
+              gate_decision: {
+                choice: "accept",
+                confidence: 0.91,
+                probabilities: { accept: 0.95, return_for_revision: 0.02, escalate: 0.03 },
+              },
+              risk_level: { score: 0.1 },
+              unsupported_claims: { noul: 0.05 },
+            },
+            usage: { input_tokens: 400 },
+          };
+        },
+      },
+    },
+    { task_id: "T-3", title: "Audit", objective: "Read-only", acceptance_gate: "Complete" },
+    { integrity_level: "sha256_verified", sha256: "b".repeat(64), report: "Evidence" },
+  );
+  assert.equal(modelId, "@cf/cloudflare/clef");
+  assert.equal(result.decision, "accept");
+  assert.equal(result.confidence, 0.91);
+  assert.equal(result.risk_level, "low");
+  assert.equal(result.shadow_only, true);
+  assert.equal(result.report_sha256, "b".repeat(64));
+});
+
+test("Bridge calls are HMAC signed and use only the publishable apikey header", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  let captured;
+  globalThis.fetch = async (url, init) => {
+    captured = { url, init, body: JSON.parse(init.body) };
+    return new Response(JSON.stringify({ ok: true, action: "list_submitted", tasks: [] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  await bridgeRpc(
+    { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY: PUBLISHABLE, SUPERVISOR_HMAC_SECRET: SECRET },
+    "list_submitted",
+    { limit: 1 },
+  );
+
+  assert.equal(captured.url, `${SUPABASE_URL}/rest/v1/rpc/agent_supervisor_shadow_gateway`);
+  assert.equal(captured.init.headers.apikey, PUBLISHABLE);
+  assert.equal("Authorization" in captured.init.headers, false);
+  const payloadText = captured.body.p_payload_text;
+  const expected = await signPayload(SECRET, payloadText);
+  assert.equal(captured.body.p_signature, expected);
+  const payload = JSON.parse(payloadText);
+  assert.equal(payload.action, "list_submitted");
+  assert.match(payload.nonce, /^[0-9a-f-]{36}$/i);
+});
+
+test("one cycle reads, evaluates and stores a shadow result without any task-transition call", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const actions = [];
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    const payload = JSON.parse(body.p_payload_text);
+    actions.push(payload.action);
+
+    let result;
+    if (payload.action === "list_submitted") {
+      result = {
+        ok: true,
+        tasks: [{
+          task_id: "T-4",
+          title: "Read-only audit",
+          objective: "Check architecture",
+          acceptance_gate: "Complete evidence",
+          report_batch_id: "e2000000-0000-4000-8000-000000000001",
+        }],
+      };
+    } else if (payload.action === "read_report") {
+      result = {
+        ok: true,
+        report: {
+          found: true,
+          integrity_level: "sha256_verified",
+          sha256: "c".repeat(64),
+          report: "## Evidence\nVerified",
+        },
+      };
+    } else if (payload.action === "record_shadow") {
+      assert.equal(payload.evaluation.shadow_only, true);
+      assert.equal(payload.report_sha256, "c".repeat(64));
+      result = {
+        ok: true,
+        shadow_only: true,
+        replayed: false,
+        decision_id: "e3000000-0000-4000-8000-000000000001",
+        task_status_changed: false,
+      };
+    } else {
+      throw new Error(`Unexpected action ${payload.action}`);
+    }
+
+    return new Response(JSON.stringify(result), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  const result = await runCycle({
+    SUPABASE_URL,
+    SUPABASE_PUBLISHABLE_KEY: PUBLISHABLE,
+    SUPERVISOR_HMAC_SECRET: SECRET,
+    AI: {
+      run: async () => ({
+        answers: {
+          gate_decision: {
+            choice: "accept",
+            confidence: 0.88,
+            probabilities: { accept: 0.9, return_for_revision: 0.04, escalate: 0.06 },
+          },
+          risk_level: { score: 0.2 },
+          unsupported_claims: { noul: 0.07 },
+        },
+      }),
+    },
+  });
+
+  assert.deepEqual(actions, ["list_submitted", "read_report", "record_shadow"]);
+  assert.equal(result.evaluated, 1);
+  assert.equal(result.shadow_only, true);
+  assert.equal(result.task_id, "T-4");
+});
