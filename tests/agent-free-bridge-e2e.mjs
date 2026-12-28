@@ -252,32 +252,73 @@ async function main() {
     assert.ok((await bPage.locator(".identity-card").innerText()).includes("free-bridge-b"));
 
     await aPage.locator("#report-summary").fill("Informe A guardado bajo la identidad autenticada.");
-    await aPage.locator("#report-body").fill("ChatGPT Free devolvió un resultado de prueba. La transferencia manual quedó registrada en SCRAPERCREATOR.");
+    const reportBody = "ChatGPT Free devolvió un resultado de prueba. La transferencia manual quedó registrada en SCRAPERCREATOR.\\n"
+      + "EVIDENCIA DE RECUPERACIÓN DURABLE. ".repeat(1800);
+    const expectedParts = Math.ceil(Buffer.byteLength(reportBody, "utf8") / 8000);
+    assert.ok(expectedParts >= 2, "the E2E report must span multiple durable chunks");
+    await aPage.locator("#report-body").fill(reportBody);
     await aPage.locator("#report-next").fill("REY puede revisar el evento de prueba.");
+
+    let appendCalls = 0;
+    await aPage.route("**/rest/v1/rpc/agent_append_report_batch_part", async route => {
+      appendCalls += 1;
+      if (appendCalls === 2) {
+        await route.abort();
+        return;
+      }
+      await route.continue();
+    });
     await aPage.getByRole("button",{name:"Guardar informe"}).click();
-    await aPage.getByRole("status").filter({hasText:"Informe completo registrado en"}).waitFor({timeout:15000});
+    await aPage.locator(".bridge-error").waitFor({timeout:15000});
+    assert.equal(appendCalls,2,"the E2E must interrupt the upload after the first part has been persisted");
+    const savedPartsBeforeReload = scalar(`
+      SELECT count(*)::text
+      FROM private.agent_report_batch_parts p
+      JOIN private.agent_report_batches b ON b.batch_id=p.batch_id
+      WHERE b.task_id='FREE-BRIDGE-E2E-A'
+        AND b.status='receiving';
+    `);
+    assert.equal(savedPartsBeforeReload,"1","exactly one part must be durable before the simulated reload");
+
+    await aPage.unroute("**/rest/v1/rpc/agent_append_report_batch_part");
+    await aPage.reload({waitUntil:"domcontentloaded"});
+    await aPage.getByRole("heading",{name:"Tarea A dedicada"}).waitFor({timeout:20000});
+    await aPage.getByText(new RegExp(`Se recuperó un envío parcial: 1/${expectedParts} fragmentos están guardados`))
+      .waitFor({timeout:15000});
+    await aPage.locator("#report-body").fill(reportBody);
+    await aPage.getByRole("button",{name:"Guardar informe"}).click();
+    await aPage.getByRole("status").filter({hasText:"Informe completo registrado y enviado a revisión de REY"}).waitFor({timeout:30000});
 
     const auditCount = scalar(`
       SELECT count(*)::text
       FROM private.agent_activity_log l
       JOIN private.agent_principals p ON p.principal_id=l.principal_id
       WHERE p.agent_key='free-bridge-a'
-        AND l.action='agent_append_event'
+        AND l.action='agent_append_report_batch_part'
         AND l.task_id='FREE-BRIDGE-E2E-A'
         AND l.transport_kind='human_operator'
         AND l.outcome='success';
     `);
-    assert.equal(auditCount,"1","The report must be attributed to A's separate human-operator connection");
+    assert.equal(auditCount,String(expectedParts),"Every durable report fragment must be attributed to A's separate human-operator connection");
 
     const reportCount = scalar(`
       SELECT count(*)::text
-      FROM private.agent_continuity_events
+      FROM private.agent_report_batch_parts p
+      JOIN private.agent_report_batches b ON b.batch_id=p.batch_id
+      WHERE b.project_key='scrapercreator'
+        AND b.task_id='FREE-BRIDGE-E2E-A'
+        AND b.status='submitted';
+    `);
+    assert.equal(reportCount,String(expectedParts),"Every chunk must exist exactly once in the completed durable manifest");
+
+    const manifestDigest = scalar(`
+      SELECT total_sha256
+      FROM private.agent_report_batches
       WHERE project_key='scrapercreator'
         AND task_id='FREE-BRIDGE-E2E-A'
-        AND event_type IN ('progress','test_result')
-        AND details->>'report' LIKE 'ChatGPT Free devolvió un resultado%';
+        AND status='submitted';
     `);
-    assert.equal(reportCount,"1","The manual ChatGPT response must be persisted in shared memory");
+    assert.match(manifestDigest,/^[0-9a-f]{64}$/u,"The submitted manifest must persist the server-calculated total SHA-256");
 
     const checkpointCount = scalar(`
       SELECT count(*)::text
@@ -309,7 +350,7 @@ async function main() {
       .getByRole("button",{name:"Abrir informe"}).click();
     await reviewerPage.locator(".review-report").getByText("ChatGPT Free devolvió un resultado", {exact:false})
       .waitFor({timeout:15000});
-    await reviewerPage.getByText("legacy_sequence_only",{exact:true}).waitFor();
+    await reviewerPage.getByText("sha256_verified",{exact:true}).waitFor();
     reviewerPage.once("dialog", dialog => dialog.accept());
     await reviewerPage.getByRole("button",{name:"Aceptar informe"}).click();
     await reviewerPage.getByRole("status").filter({hasText:"Informe aceptado"}).waitFor({timeout:15000});
@@ -354,6 +395,9 @@ async function main() {
       active_lease_exclusion_from_browser:"passed",
       cross_tab_signout_reset:"passed",
       attributed_report_write:"passed",
+      durable_manifest_upload:"passed",
+      interrupted_upload_recovery_after_reload:"passed",
+      server_sha256_verification:"passed",
       checkpoint_write:"passed",
       native_chatgpt_mcp_required:false,
       openai_api_required:false,
