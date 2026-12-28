@@ -201,7 +201,7 @@ async function revokeGrant(token,clientId) {
   const client=createClient(API_URL,PUBLISHABLE_KEY,{auth:{autoRefreshToken:false,detectSessionInUrl:false,persistSession:false}});
   const session=await client.auth.setSession({access_token:token.access_token,refresh_token:token.refresh_token});
   if(session.error) throw session.error;
-  const revoke=await client.auth.oauth.revokeGrant(clientId);
+  const revoke=await client.auth.oauth.revokeGrant({ clientId });
   if(revoke.error) throw revoke.error;
 }
 
