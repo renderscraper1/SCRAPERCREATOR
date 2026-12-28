@@ -265,8 +265,6 @@ TO service_role;
 -- Activity is append-only even for service_role application code.
 GRANT SELECT, INSERT ON TABLE private.agent_activity_log TO service_role;
 
-COMMENT ON SCHEMA private IS
-  'Internal SCRAPERCREATOR registry and continuity data; not exposed through the Supabase Data API.';
 COMMENT ON TABLE private.agent_roles IS
   'Configurable logical role presets; permissions are explicit capability rows.';
 COMMENT ON TABLE private.agent_role_capabilities IS
