@@ -168,11 +168,6 @@ async function authorize(client,user,receiver,browser) {
         `OAuth consent page did not render. url=${safeUrl}; title=${await page.title().catch(()=>"")}; body=${JSON.stringify(body)}; diagnostics=${JSON.stringify(browserDiagnostics)}; cause=${error.message}`,
       );
     }
-    await page.getByText(callbackUri,{exact:false}).first().waitFor({timeout:10000});
-    await page.getByRole("button",{name:"Autorizar",exact:true}).click();
-    const result=await callback;
-    assert.equal(result.state,state);
-    assert.ok(result.code,`OAuth callback error: ${result.error}`);
     const userSession=await page.evaluate((expectedUserId)=>{
       for(let i=0;i<localStorage.length;i++){
         const key=localStorage.key(i);
@@ -192,6 +187,11 @@ async function authorize(client,user,receiver,browser) {
       userSession?.access_token&&userSession?.refresh_token,
       "Authenticated user session was not persisted before OAuth grant revocation",
     );
+    await page.getByText(callbackUri,{exact:false}).first().waitFor({timeout:10000});
+    await page.getByRole("button",{name:"Autorizar",exact:true}).click();
+    const result=await callback;
+    assert.equal(result.state,state);
+    assert.ok(result.code,`OAuth callback error: ${result.error}`);
     return {code:result.code,verifier,userSession};
   } finally { await context.close(); }
 }
