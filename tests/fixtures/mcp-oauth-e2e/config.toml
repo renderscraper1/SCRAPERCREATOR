@@ -1,0 +1,42 @@
+project_id = "scrapercreator-mcp-oauth-e2e"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+port = 54322
+shadow_port = 54320
+major_version = 17
+
+[studio]
+enabled = false
+
+[storage]
+enabled = false
+
+[analytics]
+enabled = false
+
+[auth]
+enabled = true
+signing_keys_path = "./signing_keys.json"
+site_url = "http://127.0.0.1:3000"
+additional_redirect_urls = ["http://127.0.0.1:8787/callback"]
+jwt_expiry = 3600
+enable_signup = false
+
+[auth.email]
+enabled = true
+enable_confirmations = false
+
+[auth.oauth_server]
+enabled = true
+authorization_url_path = "/oauth/consent"
+allow_dynamic_registration = true
+
+[functions.agent-shared-brain-mcp]
+verify_jwt = false

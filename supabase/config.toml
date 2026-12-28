@@ -6,3 +6,16 @@ verify_jwt = false
 
 [functions.product-reference-benchmark-capture]
 verify_jwt = false
+
+# The OAuth protected-resource discovery endpoint must be reachable before JWT
+# verification. The Edge Function middleware performs OAuth discovery and then
+# validates the caller's Supabase Auth access token on every request.
+[functions.agent-shared-brain-mcp]
+verify_jwt = false
+
+# OAuth authorization remains disabled until a hosted sign-in/consent frontend
+# and asymmetric Supabase Auth JWT signing are configured and verified.
+[auth.oauth_server]
+enabled = false
+authorization_url_path = "/oauth/consent"
+allow_dynamic_registration = true

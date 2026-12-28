@@ -1,7 +1,7 @@
 name: Extraction regression tests
 on:
   pull_request:
-    branches: [main]
+    branches: [main, feat/agent-identity-gateway-rfc-20261228]
     paths:
       - "supabase/functions/universal-product-extractor/**"
       - "supabase/functions/ean-reference-shadow-collector/**"
@@ -12,8 +12,11 @@ on:
       - "supabase/migration-templates/**"
       - "scripts/**"
       - "tests/**"
+      - "apps/agent-console/**"
       - "playwright.config.ts"
       - "package.json"
+      - "render.yaml"
+      - "deno.json"
       - ".github/workflows/extraction-regression.yml"
       - "urls_con_ean_verificado (1).json"
   push:
@@ -29,6 +32,7 @@ on:
       - "tests/**"
       - "playwright.config.ts"
       - "package.json"
+      - "render.yaml"
       - ".github/workflows/extraction-regression.yml"
       - "urls_con_ean_verificado (1).json"
 permissions:
@@ -71,6 +75,7 @@ jobs:
           deno check supabase/functions/_shared/strategy-learning.ts
           deno check supabase/functions/_shared/cluster-routing.ts
           deno check supabase/functions/scraper-cluster-coordinator/index.ts
+          deno check supabase/functions/agent-shared-brain-mcp/index.ts
           deno check supabase/functions/shard-data-import/index.ts
           deno check supabase/functions/shard-data-migration-controller/index.ts
           deno test supabase/functions/shard-data-migration-controller/deterministic-uuid.test.ts
@@ -78,9 +83,17 @@ jobs:
           deno test tests/enrichment-evidence.test.ts
           deno test supabase/functions/_shared/robots-policy.test.ts
           deno test supabase/functions/_shared/visit-time-policy.test.ts
+      # Deno's nodeModulesDir:auto materializes its own npm tree for the Edge Function checks.
+      # Remove that generated tree before npm installs the independent Playwright dependencies.
+      - name: Clear Deno-managed Node modules before npm install
+        run: rm -rf node_modules
       - run: npm install --ignore-scripts --no-package-lock --no-audit --no-fund
       - run: npx playwright install --with-deps chromium
       - run: npm test
+      - name: Build the agent login and OAuth consent console
+        run: |
+          npm --prefix apps/agent-console install --ignore-scripts --no-package-lock --no-audit --no-fund
+          npm --prefix apps/agent-console run build
       - uses: supabase/setup-cli@v3
         with:
           version: latest
@@ -489,6 +502,40 @@ jobs:
           cmp -s "$migration_file" supabase/migration-templates/agent_continuity_memory.sql
           echo "Generated agent continuity migration: $migration_file"
 
+      - name: Generate the agent identity gateway migration with the Supabase CLI
+        if: hashFiles('supabase/migration-templates/agent_identity_gateway.sql') != ''
+        shell: bash
+        run: |
+          migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_agent_identity_gateway.sql' -print -quit)"
+          if [[ -z "$migration_file" ]]; then
+            supabase migration new agent_identity_gateway
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_agent_identity_gateway.sql' -print -quit)"
+          fi
+          if [[ -z "$migration_file" ]]; then
+            echo "Supabase CLI did not create the agent identity gateway migration" >&2
+            exit 1
+          fi
+          cp supabase/migration-templates/agent_identity_gateway.sql "$migration_file"
+          cmp -s "$migration_file" supabase/migration-templates/agent_identity_gateway.sql
+          echo "Generated agent identity gateway migration: $migration_file"
+
+      - name: Generate authenticated shared-brain API migration with the Supabase CLI
+        if: hashFiles('supabase/migration-templates/agent_shared_brain_api.sql') != ''
+        shell: bash
+        run: |
+          migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_agent_shared_brain_api.sql' -print -quit)"
+          if [[ -z "$migration_file" ]]; then
+            supabase migration new agent_shared_brain_api
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_agent_shared_brain_api.sql' -print -quit)"
+          fi
+          if [[ -z "$migration_file" ]]; then
+            echo "Supabase CLI did not create the shared-brain API migration" >&2
+            exit 1
+          fi
+          cp supabase/migration-templates/agent_shared_brain_api.sql "$migration_file"
+          cmp -s "$migration_file" supabase/migration-templates/agent_shared_brain_api.sql
+          echo "Generated authenticated shared-brain API migration: $migration_file"
+
       - name: Install PostgreSQL client
         run: |
           sudo apt-get update
@@ -590,6 +637,17 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
         run: bash scripts/test-agent-continuity-memory.sh
 
+      - name: Test Super Brain task-scoped startup packet on isolated PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
+        run: bash scripts/test-agent-startup-packet.sh
+
+      - name: Test authenticated identity registry and shared-brain API on isolated PostgreSQL
+        if: hashFiles('supabase/migration-templates/agent_identity_gateway.sql') != '' && hashFiles('supabase/migration-templates/agent_shared_brain_api.sql') != ''
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
+        run: bash scripts/test-agent-identity-gateway.sh
+
       - name: Upload Playwright report
         if: always()
         uses: actions/upload-artifact@v5
@@ -600,3 +658,56 @@ jobs:
             test-results/
           if-no-files-found: ignore
           retention-days: 14
+
+  free-bridge-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: supabase/setup-cli@v3
+        with:
+          version: latest
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes postgresql-client
+      - name: Install browser and console dependencies
+        run: |
+          npm install --ignore-scripts --no-package-lock --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: Validate the Free bridge harness syntax
+        run: |
+          bash -n scripts/test-agent-free-bridge-e2e.sh
+          node --check tests/agent-free-bridge-e2e.mjs
+      - name: Run two-identity ChatGPT Free handoff against disposable Supabase (OAuth disabled)
+        run: bash scripts/test-agent-free-bridge-e2e.sh
+
+  # Optional external-MCP transport only; failures must not block the Free-account release path.
+  mcp-oauth-integration:
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: 2.9.9
+      - uses: supabase/setup-cli@v3
+        with:
+          version: latest
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes postgresql-client
+      - name: Validate the isolated OAuth/MCP test harness syntax
+        run: |
+          bash -n scripts/test-agent-mcp-oauth-e2e.sh
+          node --check tests/agent-mcp-oauth-e2e.mjs
+      - name: Run disposable two-identity OAuth and MCP integration
+        run: bash scripts/test-agent-mcp-oauth-e2e.sh
