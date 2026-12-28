@@ -68,7 +68,7 @@ test("each tool calls a fixed public RPC and never exposes arbitrary database ac
   expect(functionSource).toContain("supabase.rpc(functionName, args)");
   expect(functionSource).not.toMatch(/\.from\s*\(/);
   expect(functionSource).not.toMatch(/SUPABASE_SERVICE_ROLE_KEY|SUPABASE_SECRET_KEY|service_role/i);
-  expect(functionSource).not.toMatch(/(^|[^.\\w])fetch\\s*\\(/m);
+  expect(functionSource).not.toMatch(/(^|[^.\w])fetch\s*\(/m);
 });
 
 test("write tools require idempotency keys and task-scoped fencing generations", async () => {
