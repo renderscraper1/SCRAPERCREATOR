@@ -206,6 +206,7 @@ BEGIN
      OR v_payload->>'timestamp_ms' !~ '^[0-9]{13}$'
      OR v_payload->>'nonce' !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
      OR v_payload->>'request_id' !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+     OR v_payload->>'action' IS NULL
      OR v_payload->>'action' NOT IN ('list_submitted', 'read_report', 'record_shadow') THEN
     RAISE EXCEPTION 'invalid supervisor request'
       USING ERRCODE = '22023';
@@ -312,6 +313,14 @@ BEGIN
       ) AS b ON true
       WHERE t.project_key = 'scrapercreator'
         AND t.status = 'submitted'
+        AND NOT EXISTS (
+          SELECT 1
+          FROM private.agent_supervisor_shadow_decisions AS prior
+          WHERE prior.task_id = t.task_id
+            AND prior.report_batch_id = b.batch_id
+            AND prior.model_id = '@cf/cloudflare/clef'
+            AND prior.evaluator_version = 'clef-audit-gate-v1.0.0'
+        )
       ORDER BY t.priority ASC, t.updated_at DESC
       LIMIT v_limit
     ) AS t;
@@ -367,7 +376,8 @@ BEGIN
   v_rationale := COALESCE(v_evaluation->>'rationale', '');
   v_risk_level := v_evaluation->>'risk_level';
 
-  IF v_decision NOT IN ('accept', 'return_for_revision', 'escalate')
+  IF v_decision IS NULL
+     OR v_decision NOT IN ('accept', 'return_for_revision', 'escalate')
      OR length(v_rationale) > 2000
      OR (v_risk_level IS NOT NULL AND v_risk_level NOT IN ('low', 'moderate', 'high', 'critical')) THEN
     RAISE EXCEPTION 'invalid shadow evaluation result'
