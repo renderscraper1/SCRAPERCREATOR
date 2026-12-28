@@ -96,10 +96,8 @@ CREATE POLICY agent_supervisor_shadow_decisions_gateway
 GRANT USAGE ON SCHEMA vault TO agent_gateway_owner;
 GRANT SELECT ON vault.decrypted_secrets TO agent_gateway_owner;
 GRANT USAGE ON SCHEMA extensions TO agent_gateway_owner;
-GRANT EXECUTE ON FUNCTION private.agent_reconstruct_report_batch(text, uuid)
-  TO agent_gateway_owner;
-GRANT EXECUTE ON FUNCTION private.record_agent_continuity_event(text, text, text, jsonb, text, text, jsonb, text[])
-  TO agent_gateway_owner;
+-- The gateway owner already owns agent_reconstruct_report_batch and already has
+-- EXECUTE on record_agent_continuity_event; preserve those existing ACLs unchanged.
 
 DO $provision$
 DECLARE
