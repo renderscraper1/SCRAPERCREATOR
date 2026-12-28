@@ -721,7 +721,10 @@ BEGIN
      OR length(p_summary) > 2000
      OR jsonb_typeof(COALESCE(p_details, '{}'::jsonb)) IS DISTINCT FROM 'object'
      OR jsonb_typeof(COALESCE(p_source_refs, '{}'::jsonb)) IS DISTINCT FROM 'object'
-     OR COALESCE(cardinality(p_tags), 0) > 32 THEN
+     OR COALESCE(cardinality(p_tags), 0) > 32
+     OR octet_length(COALESCE(p_details, '{}'::jsonb)::text) > 16384
+     OR octet_length(COALESCE(p_source_refs, '{}'::jsonb)::text) > 16384
+     OR EXISTS (SELECT 1 FROM unnest(COALESCE(p_tags, ARRAY[]::text[])) AS tag(value) WHERE length(tag.value) > 64) THEN
     RAISE EXCEPTION 'invalid event payload, event type, summary, refs, tags or request_id'
       USING ERRCODE = '22023';
   END IF;
@@ -801,7 +804,7 @@ BEGIN
   v_connection_id := (v_actor->>'connection_id')::uuid;
   v_task_id := nullif(btrim(p_checkpoint->>'active_task_id'), '');
   IF p_request_id IS NULL OR jsonb_typeof(p_checkpoint) IS DISTINCT FROM 'object'
-     OR v_task_id IS NULL THEN
+     OR v_task_id IS NULL OR octet_length(p_checkpoint::text) > 24576 THEN
     RAISE EXCEPTION 'checkpoint object with active_task_id and request_id are required'
       USING ERRCODE = '22023';
   END IF;
@@ -865,7 +868,8 @@ BEGIN
   v_actor := private.agent_require_capability('task.status.update');
   v_connection_id := (v_actor->>'connection_id')::uuid;
   IF p_request_id IS NULL OR nullif(btrim(p_task_id), '') IS NULL
-     OR p_status IS NULL OR p_status NOT IN ('queued','in_progress','blocked','waiting','completed') THEN
+     OR p_status IS NULL OR p_status NOT IN ('queued','in_progress','blocked','waiting','completed')
+     OR length(COALESCE(p_blocker, '')) > 1000 THEN
     RAISE EXCEPTION 'task_id, valid status and request_id are required'
       USING ERRCODE = '22023';
   END IF;
