@@ -272,6 +272,8 @@ export default function FreeBridgePage() {
       lease_generation: Number(claim.lease_generation),
       expires_at: claim.expires_at,
     };
+    reportBatchRef.current = null;
+    setUploadProgress(null);
     setActive(next);
     try {
       if (storageKey) localStorage.setItem(storageKey, JSON.stringify({
@@ -338,6 +340,7 @@ export default function FreeBridgePage() {
         summary: summaryText,
         next_action: nextActionText,
         status: reportStatus,
+        submittedAt: new Date().toISOString(),
         chunks,
         savedParts: new Set(),
         partRequestIds: chunks.map(() => requestId()),
@@ -468,7 +471,7 @@ export default function FreeBridgePage() {
             handoff: "manual_chatgpt_free",
             report_batch_id: batch.id,
             report_parts_saved: batch.chunks.length,
-            submitted_at: new Date().toISOString(),
+            submitted_at: batch.submittedAt,
           },
           source_refs: refs,
         },
@@ -528,6 +531,8 @@ export default function FreeBridgePage() {
     } else {
       try { if (storageKey) localStorage.removeItem(storageKey); } catch {}
       setActive(null);
+      reportBatchRef.current = null;
+      setUploadProgress(null);
       setNotice("Reserva liberada. La tarea volvió a estar disponible según sus dependencias y estado.");
     }
     setWorking(false);
