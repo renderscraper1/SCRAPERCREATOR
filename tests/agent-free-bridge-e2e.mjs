@@ -278,7 +278,7 @@ async function main() {
 
     const secondTab = await aSession.context.newPage();
     await secondTab.goto(`${APP_URL}/bridge`,{waitUntil:"domcontentloaded"});
-    await secondTab.getByText("free-bridge-a",{exact:true}).waitFor({timeout:15000});
+    await secondTab.locator(".identity-card").filter({hasText:"free-bridge-a"}).waitFor({state:"visible",timeout:15000});
     await secondTab.getByRole("button",{name:"Salir"}).click();
     await aPage.waitForURL(url => url.pathname === "/login", {timeout:15000});
     assert.equal(new URL(aPage.url()).pathname,"/login",
