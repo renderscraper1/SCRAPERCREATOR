@@ -1,3 +1,5 @@
+import { DurableObject } from "cloudflare:workers";
+
 const MODEL_ID = "@cf/cloudflare/clef";
 const EVALUATOR_VERSION = "clef-audit-gate-v1.0.0";
 const MAX_REPORT_CHARS = 24000;
@@ -17,31 +19,30 @@ function toHex(bytes) {
  * accessible through the Worker's internal namespace binding. No HTTP route
  * exposes the HMAC key.
  */
-export class SupervisorKeyStore {
-  constructor(state, env) {
-    this.state = state;
-    this.env = env;
-    this.ready = state.blockConcurrencyWhile(async () => {
-      let secret = await state.storage.get(KEY_STORAGE_NAME);
+export class SupervisorKeyStore extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.ready = ctx.blockConcurrencyWhile(async () => {
+      let secret = await ctx.storage.get(KEY_STORAGE_NAME);
       if (typeof secret !== "string" || !/^[0-9a-f]{64}$/.test(secret)) {
         const bytes = new Uint8Array(32);
         crypto.getRandomValues(bytes);
         secret = toHex(bytes);
-        await state.storage.put(KEY_STORAGE_NAME, secret);
+        await ctx.storage.put(KEY_STORAGE_NAME, secret);
       }
       const digest = await crypto.subtle.digest(
         "SHA-256",
         new TextEncoder().encode(secret),
       );
       const fingerprint = toHex(digest);
-      await state.storage.put(FINGERPRINT_STORAGE_NAME, fingerprint);
+      await ctx.storage.put(FINGERPRINT_STORAGE_NAME, fingerprint);
     });
   }
 
   async getKeyMaterial() {
     await this.ready;
-    const secret = await this.state.storage.get(KEY_STORAGE_NAME);
-    const fingerprint = await this.state.storage.get(FINGERPRINT_STORAGE_NAME);
+    const secret = await this.ctx.storage.get(KEY_STORAGE_NAME);
+    const fingerprint = await this.ctx.storage.get(FINGERPRINT_STORAGE_NAME);
     if (typeof secret !== "string" || !/^[0-9a-f]{64}$/.test(secret) ||
         typeof fingerprint !== "string" || !/^[0-9a-f]{64}$/.test(fingerprint)) {
       throw new Error("Supervisor Durable Object key store is not initialized");

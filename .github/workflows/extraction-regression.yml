@@ -69,7 +69,7 @@ jobs:
       - name: Validate and test the autonomous shadow supervisor Worker
         run: |
           node --input-type=module --check < workers/supervisor-shadow/index.js
-          node --test tests/workers/supervisor-shadow-worker.test.mjs
+          node --experimental-loader=./tests/workers/cloudflare-workers-loader.mjs --test tests/workers/supervisor-shadow-worker.test.mjs
       - uses: denoland/setup-deno@v2
         with:
           deno-version: 2.9.9
