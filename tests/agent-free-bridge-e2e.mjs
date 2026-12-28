@@ -177,6 +177,22 @@ async function browserRpc(page, { apiUrl, publishableKey, accessToken, functionN
   }, { apiUrl, publishableKey, accessToken, functionName, args });
 }
 
+function utf8ChunkCount(value, maxBytes = 8000) {
+  const encoder = new TextEncoder();
+  let chunks = 0;
+  let currentBytes = 0;
+  for (const character of value) {
+    const characterBytes = encoder.encode(character).length;
+    if (currentBytes > 0 && currentBytes + characterBytes > maxBytes) {
+      chunks += 1;
+      currentBytes = 0;
+    }
+    currentBytes += characterBytes;
+  }
+  if (currentBytes > 0) chunks += 1;
+  return chunks;
+}
+
 function scalar(sql) {
   return execFileSync("psql", [DB_URL,"-X","-A","-t","-v","ON_ERROR_STOP=1","-c",sql], {
     encoding: "utf8",
@@ -254,7 +270,7 @@ async function main() {
     await aPage.locator("#report-summary").fill("Informe A guardado bajo la identidad autenticada.");
     const reportBody = "ChatGPT Free devolvió un resultado de prueba. La transferencia manual quedó registrada en SCRAPERCREATOR.\\n"
       + "EVIDENCIA DE RECUPERACIÓN DURABLE. ".repeat(1800);
-    const expectedParts = Math.ceil(Buffer.byteLength(reportBody, "utf8") / 8000);
+    const expectedParts = utf8ChunkCount(reportBody);
     assert.ok(expectedParts >= 2, "the E2E report must span multiple durable chunks");
     await aPage.locator("#report-body").fill(reportBody);
     await aPage.locator("#report-next").fill("REY puede revisar el evento de prueba.");
