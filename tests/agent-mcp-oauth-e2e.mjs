@@ -113,7 +113,8 @@ async function authorize(client,user,receiver,browser) {
   const context=await browser.newContext();
   try {
     const page=await context.newPage();
-    const browserDiagnostics={pageErrors:[],consoleErrors:[],failedRequests:[]};
+    const browserDiagnostics={pageErrors:[],consoleErrors:[],failedRequests:[],authResponses:[]};
+    const pendingAuthResponses=[];
     page.on("pageerror",error=>browserDiagnostics.pageErrors.push(error.message));
     page.on("console",message=>{
       if(message.type()==="error") browserDiagnostics.consoleErrors.push(message.text().slice(0,500));
@@ -125,6 +126,33 @@ async function authorize(client,user,receiver,browser) {
         error:request.failure()?.errorText??"unknown",
       });
     });
+    page.on("response",response=>{
+      let url;
+      try { url=new URL(response.url()); } catch { return; }
+      if(response.request().method()!=="POST" || url.pathname!=="/auth/v1/token" || response.status()<400) return;
+      pendingAuthResponses.push((async()=>{
+        let payload={};
+        try {
+          const value=await response.json();
+          if(value && typeof value==="object" && !Array.isArray(value)) payload=value;
+        } catch {}
+        const safeText=(value)=>{
+          if(typeof value!=="string" && typeof value!=="number") return undefined;
+          return String(value)
+            .replaceAll(user.email,"[redacted-email]")
+            .replaceAll(user.password,"[redacted-password]")
+            .replace(/eyJ[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+/gu,"[redacted-token]")
+            .slice(0,240);
+        };
+        return {
+          status:response.status(),
+          error:safeText(payload.error),
+          error_code:safeText(payload.error_code),
+          code:safeText(payload.code),
+          message:safeText(payload.msg ?? payload.message ?? payload.error_description),
+        };
+      })());
+    });
     await page.goto(u.toString(),{waitUntil:"domcontentloaded"});
     await page.getByLabel("Correo electrónico").fill(user.email);
     await page.getByLabel("Contraseña").fill(user.password);
@@ -132,6 +160,7 @@ async function authorize(client,user,receiver,browser) {
     try {
       await page.getByRole("heading",{name:"¿Autorizar esta conexión?"}).waitFor({timeout:20000});
     } catch (error) {
+      browserDiagnostics.authResponses=await Promise.all(pendingAuthResponses);
       const currentUrl=new URL(page.url());
       const safeUrl=`${currentUrl.origin}${currentUrl.pathname}?keys=${[...currentUrl.searchParams.keys()].join(",")}`;
       const body=(await page.locator("body").innerText().catch(()=>"(body unavailable)")).slice(0,4000);
