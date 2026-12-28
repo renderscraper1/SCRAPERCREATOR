@@ -483,7 +483,30 @@ BEGIN
     '20000000-0000-4000-8000-000000000019'
   );
   IF v_worker_manifest_part->>'saved' IS DISTINCT FROM 'true'
-     OR v_worker_manifest_part->>'part_sha256' !~ '^[0-9a-f]{64}
+     OR v_worker_manifest_part->>'part_sha256' !~ '^[0-9a-f]{64}$' THEN
+    RAISE EXCEPTION 'worker report manifest part was not stored with a server-calculated SHA-256';
+  END IF;
+
+  v_worker_manifest_final := public.agent_finalize_report_batch(
+    'SC-API-WORKER-CANNOT-ACCEPT',
+    (v_worker_claim->>'lease_generation')::bigint,
+    v_worker_report_batch_id,
+    '20000000-0000-4000-8000-00000000001a'
+  );
+  IF v_worker_manifest_final->>'status' IS DISTINCT FROM 'complete'
+     OR v_worker_manifest_final->>'integrity_level' IS DISTINCT FROM 'sha256_verified'
+     OR v_worker_manifest_final->>'lease_generation' IS DISTINCT FROM v_worker_claim->>'lease_generation' THEN
+    RAISE EXCEPTION 'worker report manifest did not finalize with its lease and SHA-256: %', v_worker_manifest_final;
+  END IF;
+
+  v_worker_status := public.agent_update_task_status(
+    'SC-API-WORKER-CANNOT-ACCEPT',
+    'submitted',
+    NULL,
+    (v_worker_claim->>'lease_generation')::bigint,
+    '20000000-0000-4000-8000-00000000001b'
+  );
+
   IF v_worker_status->>'status' IS DISTINCT FROM 'submitted' THEN
     RAISE EXCEPTION 'worker could not submit its task for coordinator review';
   END IF;
