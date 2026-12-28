@@ -131,10 +131,21 @@ BEGIN
      OR has_function_privilege('anon', 'public.agent_whoami()', 'EXECUTE') THEN
     RAISE EXCEPTION 'agent_whoami must be executable by authenticated only';
   END IF;
-  IF has_table_privilege('authenticated', 'private.agent_connections', 'SELECT')
-     OR has_table_privilege('authenticated', 'private.agent_connections', 'INSERT')
-     OR has_table_privilege('authenticated', 'private.agent_task_leases', 'SELECT')
-     OR has_table_privilege('authenticated', 'private.agent_activity_log', 'INSERT') THEN
+  -- Resolve relation OIDs through pg_catalog: authenticated deliberately has no
+  -- USAGE on private, so casting private.table names to regclass would itself fail.
+  IF EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_class AS c
+    JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'private'
+      AND c.relname IN ('agent_connections','agent_task_leases','agent_activity_log')
+      AND (
+        has_table_privilege('authenticated', c.oid, 'SELECT')
+        OR has_table_privilege('authenticated', c.oid, 'INSERT')
+        OR has_table_privilege('authenticated', c.oid, 'UPDATE')
+        OR has_table_privilege('authenticated', c.oid, 'DELETE')
+      )
+  ) THEN
     RAISE EXCEPTION 'authenticated clients must not have direct registry table privileges';
   END IF;
 
