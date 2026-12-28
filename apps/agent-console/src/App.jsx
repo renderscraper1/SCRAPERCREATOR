@@ -1,0 +1,303 @@
+import { useEffect, useMemo, useState } from "react";
+import { supabase, supabaseConfigReady } from "./supabase.js";
+
+function safeNextPath(value, fallback = "/") {
+  if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//")) {
+    return fallback;
+  }
+  try {
+    const url = new URL(value, window.location.origin);
+    if (url.origin !== window.location.origin) return fallback;
+    return `${url.pathname}${url.search}${url.hash}`;
+  } catch {
+    return fallback;
+  }
+}
+
+function getQueryValue(name) {
+  return new URLSearchParams(window.location.search).get(name);
+}
+
+function ConfigMissing() {
+  return (
+    <main className="page-shell">
+      <section className="panel">
+        <p className="eyebrow">SCRAPERCREATOR</p>
+        <h1>La consola todavía no está configurada</h1>
+        <p className="muted">
+          Faltan la URL del proyecto y la clave publicable de Supabase.
+          No se necesita ni se debe colocar una service-role key en esta aplicación.
+        </p>
+      </section>
+    </main>
+  );
+}
+
+function LoginPage() {
+  const nextPath = useMemo(() => safeNextPath(getQueryValue("next")), []);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    async function redirectIfSignedIn() {
+      const { data } = await supabase.auth.getUser();
+      if (active && data.user) window.location.replace(nextPath);
+    }
+    void redirectIfSignedIn();
+    return () => {
+      active = false;
+    };
+  }, [nextPath]);
+
+  async function handleSubmit(event) {
+    event.preventDefault();
+    if (busy || !email.trim() || !password) return;
+    setBusy(true);
+    setError("");
+
+    const { error: signInError } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
+      password,
+    });
+
+    if (signInError) {
+      setError(
+        signInError.status === 429
+          ? "Demasiados intentos. Esperá un momento y volvé a probar."
+          : "No se pudo iniciar sesión. Verificá tus credenciales.",
+      );
+      setBusy(false);
+      return;
+    }
+
+    window.location.replace(nextPath);
+  }
+
+  return (
+    <main className="page-shell">
+      <section className="panel auth-panel">
+        <p className="eyebrow">SCRAPERCREATOR / IDENTIDAD DE AGENTE</p>
+        <h1>Iniciar sesión</h1>
+        <p className="muted">
+          Entrá con la identidad individual que fue provisionada para este agente.
+          Las cuentas no se crean desde esta pantalla.
+        </p>
+        <form onSubmit={handleSubmit} className="form-stack">
+          <label htmlFor="email">Correo electrónico</label>
+          <input
+            id="email"
+            type="email"
+            autoComplete="username"
+            autoCapitalize="none"
+            spellCheck="false"
+            required
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+            disabled={busy}
+          />
+          <label htmlFor="password">Contraseña</label>
+          <input
+            id="password"
+            type="password"
+            autoComplete="current-password"
+            required
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+            disabled={busy}
+          />
+          {error && <p role="alert" className="error">{error}</p>}
+          <button type="submit" disabled={busy || !email.trim() || !password}>
+            {busy ? "Ingresando…" : "Ingresar"}
+          </button>
+        </form>
+        <p className="footnote">
+          El acceso se valida con Supabase Auth. Esta consola no solicita ni almacena
+          claves privilegiadas.
+        </p>
+      </section>
+    </main>
+  );
+}
+
+function ConsentPage() {
+  const authorizationId = useMemo(() => getQueryValue("authorization_id"), []);
+  const [details, setDetails] = useState(null);
+  const [email, setEmail] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadRequest() {
+      if (!authorizationId) {
+        setError("Falta el identificador de autorización. Iniciá la conexión desde el cliente.");
+        return;
+      }
+
+      const { data: userData, error: userError } = await supabase.auth.getUser();
+      if (userError || !userData.user) {
+        const next = `${window.location.pathname}${window.location.search}`;
+        window.location.replace(`/login?next=${encodeURIComponent(safeNextPath(next, "/"))}`);
+        return;
+      }
+
+      const { data, error: detailsError } =
+        await supabase.auth.oauth.getAuthorizationDetails(authorizationId);
+
+      if (!active) return;
+      if (detailsError) {
+        setError("No se pudo recuperar la solicitud de autorización. Volvé a iniciar la conexión.");
+        return;
+      }
+
+      if (!("authorization_id" in data)) {
+        if (data.redirect_url) window.location.replace(data.redirect_url);
+        else setError("La solicitud ya no está disponible. Iniciá la conexión nuevamente.");
+        return;
+      }
+
+      setDetails(data);
+      setEmail(userData.user.email ?? "Cuenta autenticada");
+    }
+
+    void loadRequest();
+    return () => {
+      active = false;
+    };
+  }, [authorizationId]);
+
+  async function decide(action) {
+    if (!authorizationId || busy) return;
+    setBusy(true);
+    setError("");
+
+    const result = action === "approve"
+      ? await supabase.auth.oauth.approveAuthorization(authorizationId, {
+          skipBrowserRedirect: true,
+        })
+      : await supabase.auth.oauth.denyAuthorization(authorizationId, {
+          skipBrowserRedirect: true,
+        });
+
+    if (result.error || !result.data?.redirect_url) {
+      setError("No se pudo registrar la decisión. Actualizá la página o iniciá la conexión nuevamente.");
+      setBusy(false);
+      return;
+    }
+
+    window.location.assign(result.data.redirect_url);
+  }
+
+  async function changeAccount() {
+    if (busy) return;
+    setBusy(true);
+    await supabase.auth.signOut();
+    const next = `${window.location.pathname}${window.location.search}`;
+    window.location.replace(`/login?next=${encodeURIComponent(safeNextPath(next, "/"))}`);
+  }
+
+  if (error && !details) {
+    return (
+      <main className="page-shell">
+        <section className="panel">
+          <p className="eyebrow">SCRAPERCREATOR / AUTORIZACIÓN</p>
+          <h1>No se pudo cargar la solicitud</h1>
+          <p role="alert" className="error">{error}</p>
+          <p className="muted">Volvé al cliente que inició la conexión y comenzá el proceso nuevamente.</p>
+        </section>
+      </main>
+    );
+  }
+
+  if (!details) {
+    return (
+      <main className="page-shell">
+        <section className="panel">
+          <p className="eyebrow">SCRAPERCREATOR / AUTORIZACIÓN</p>
+          <h1>Verificando solicitud</h1>
+          <p className="muted">Estamos comprobando la identidad y los permisos solicitados.</p>
+        </section>
+      </main>
+    );
+  }
+
+  const scopes = (details.scope ?? "").split(" ").filter(Boolean);
+
+  return (
+    <main className="page-shell">
+      <section className="panel consent-panel">
+        <p className="eyebrow">SCRAPERCREATOR / AUTORIZACIÓN OAUTH</p>
+        <h1>¿Autorizar esta conexión?</h1>
+        <p className="muted">
+          Revisá el cliente y la dirección de retorno antes de conceder acceso.
+          Las herramientas disponibles seguirán limitadas por el rol de tu identidad.
+        </p>
+
+        <dl className="details">
+          <div>
+            <dt>Aplicación</dt>
+            <dd>{details.client?.name ?? "Cliente MCP"}</dd>
+          </div>
+          <div>
+            <dt>Redirige a</dt>
+            <dd className="break-all">{details.redirect_uri}</dd>
+          </div>
+          <div>
+            <dt>Sesión</dt>
+            <dd>{email}</dd>
+          </div>
+          <div>
+            <dt>Permisos OAuth solicitados</dt>
+            <dd>{scopes.length ? scopes.join(", ") : "Los permisos predeterminados de la conexión"}</dd>
+          </div>
+        </dl>
+
+        <p className="notice">
+          Autorizar OAuth no eleva privilegios. La API verifica en cada operación
+          la conexión activa, el rol, la capacidad y, cuando corresponde, el lease de la tarea.
+        </p>
+
+        {error && <p role="alert" className="error">{error}</p>}
+
+        <div className="actions">
+          <button className="secondary" type="button" disabled={busy} onClick={() => void changeAccount()}>
+            Cambiar cuenta
+          </button>
+          <span className="action-spacer" />
+          <button className="secondary" type="button" disabled={busy} onClick={() => void decide("deny")}>
+            Denegar
+          </button>
+          <button type="button" disabled={busy} onClick={() => void decide("approve")}>
+            {busy ? "Procesando…" : "Autorizar"}
+          </button>
+        </div>
+      </section>
+    </main>
+  );
+}
+
+export default function App() {
+  if (!supabaseConfigReady || !supabase) return <ConfigMissing />;
+
+  const path = window.location.pathname;
+  if (path === "/login") return <LoginPage />;
+  if (path === "/oauth/consent") return <ConsentPage />;
+
+  return (
+    <main className="page-shell">
+      <section className="panel">
+        <p className="eyebrow">SCRAPERCREATOR</p>
+        <h1>Conexiones de agentes</h1>
+        <p className="muted">
+          Este sitio administra el inicio de sesión y el consentimiento OAuth
+          para conexiones independientes con la memoria compartida.
+        </p>
+        <a className="text-link" href="/login">Iniciar sesión</a>
+      </section>
+    </main>
+  );
+}
