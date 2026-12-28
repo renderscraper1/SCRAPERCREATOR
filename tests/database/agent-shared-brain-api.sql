@@ -112,6 +112,20 @@ BEGIN
     RAISE EXCEPTION 'gateway-owner connection lookup RLS policy is missing';
   END IF;
 
+  IF has_schema_privilege('agent_gateway_owner', 'private', 'CREATE')
+     OR has_schema_privilege('agent_gateway_owner', 'public', 'CREATE') THEN
+    RAISE EXCEPTION 'gateway function owner must not retain schema CREATE privileges';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_auth_members AS m
+    WHERE m.member = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'agent_gateway_owner')
+       OR m.roleid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'agent_gateway_owner')
+  ) THEN
+    RAISE EXCEPTION 'gateway function owner must not inherit or grant membership in other roles';
+  END IF;
+
   -- ACL contract: only authenticated users can execute the public facade.
   IF NOT has_function_privilege('authenticated', 'public.agent_whoami()', 'EXECUTE')
      OR has_function_privilege('anon', 'public.agent_whoami()', 'EXECUTE') THEN
