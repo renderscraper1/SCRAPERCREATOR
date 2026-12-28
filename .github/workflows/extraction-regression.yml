@@ -250,8 +250,13 @@ jobs:
             echo "Supabase CLI did not create the expected GTIN identity proof migration" >&2
             exit 1
           fi
-          cp supabase/migration-templates/gtin_identity_proof_gate.sql "$migration_file"
-          echo "Generated GTIN identity proof migration through the Supabase CLI: $migration_file"
+          template_file="supabase/migration-templates/gtin_identity_proof_gate.sql"
+          if ! cmp -s "$migration_file" "$template_file"; then
+            echo "FAIL: GTIN identity migration differs from its source template." >&2
+            diff -u "$template_file" "$migration_file" || true
+            exit 1
+          fi
+          echo "Verified GTIN identity migration/template parity: $migration_file"
       - name: Generate the targeted product enrichment context migration with the Supabase CLI
         shell: bash
         run: |

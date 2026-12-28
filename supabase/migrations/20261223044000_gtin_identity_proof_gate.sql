@@ -52,6 +52,44 @@ BEGIN
 END
 $constraint$;
 
+
+-- Keep a durable audit record when a previously linked product changes identity.
+-- This table is intentionally append-only for service_role: history is not a
+-- current global identity and must never be used by trusted offer views.
+CREATE TABLE IF NOT EXISTS public.product_global_identity_history (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  product_extraction_id uuid NOT NULL
+    REFERENCES public.product_extractions(id) ON DELETE RESTRICT,
+  previous_global_product_id uuid NOT NULL
+    REFERENCES public.global_products(id) ON DELETE RESTRICT,
+  previous_ean text,
+  previous_ean_verified boolean NOT NULL,
+  previous_ean_identity_verified boolean NOT NULL,
+  previous_ean_identity_verified_at timestamptz,
+  previous_ean_identity_verification_source text,
+  previous_ean_identity_verification_evidence jsonb NOT NULL DEFAULT '{}'::jsonb,
+  previous_name text,
+  previous_brand text,
+  previous_identity_status text,
+  previous_identity_confidence numeric,
+  current_ean text,
+  current_name text,
+  current_brand text,
+  change_reason text NOT NULL
+    CHECK (change_reason IN ('identity_attributes_changed', 'identity_verification_revoked')),
+  changed_fields text[] NOT NULL,
+  changed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  changed_by_role text NOT NULL DEFAULT session_user
+);
+
+CREATE INDEX IF NOT EXISTS product_global_identity_history_extraction_idx
+  ON public.product_global_identity_history(product_extraction_id, changed_at DESC);
+
+ALTER TABLE public.product_global_identity_history ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.product_global_identity_history
+  FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT ON TABLE public.product_global_identity_history TO service_role;
+
 CREATE OR REPLACE FUNCTION public.sync_product_global_identity()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -66,17 +104,82 @@ DECLARE
   v_name_norm text;
   v_candidate_key text;
   v_reference_gtin text;
+  v_identity_attributes_changed boolean := false;
+  v_identity_proof_revoked boolean := false;
 BEGIN
-  -- Changing the GTIN, product name or brand invalidates prior identity proof.
-  IF TG_OP = 'UPDATE' AND (
-    NEW.ean IS DISTINCT FROM OLD.ean
-    OR NEW.name IS DISTINCT FROM OLD.name
-    OR NEW.brand IS DISTINCT FROM OLD.brand
-  ) THEN
-    NEW.ean_identity_verified := false;
-    NEW.ean_identity_verified_at := NULL;
-    NEW.ean_identity_verification_source := NULL;
-    NEW.ean_identity_verification_evidence := '{}'::jsonb;
+  IF TG_OP = 'UPDATE' THEN
+    v_identity_attributes_changed :=
+      NEW.ean IS DISTINCT FROM OLD.ean
+      OR NEW.name IS DISTINCT FROM OLD.name
+      OR NEW.brand IS DISTINCT FROM OLD.brand;
+
+    v_identity_proof_revoked :=
+      NOT v_identity_attributes_changed
+      AND OLD.ean_identity_verified IS TRUE
+      AND COALESCE(NEW.ean_identity_verified, false) IS FALSE;
+
+    -- Snapshot the previous association before it is removed from the current
+    -- row. A historic link is retained for audit, never promoted as current.
+    IF OLD.global_product_id IS NOT NULL
+       AND (v_identity_attributes_changed OR v_identity_proof_revoked) THEN
+      INSERT INTO public.product_global_identity_history (
+        product_extraction_id,
+        previous_global_product_id,
+        previous_ean,
+        previous_ean_verified,
+        previous_ean_identity_verified,
+        previous_ean_identity_verified_at,
+        previous_ean_identity_verification_source,
+        previous_ean_identity_verification_evidence,
+        previous_name,
+        previous_brand,
+        previous_identity_status,
+        previous_identity_confidence,
+        current_ean,
+        current_name,
+        current_brand,
+        change_reason,
+        changed_fields,
+        changed_by_role
+      ) VALUES (
+        OLD.id,
+        OLD.global_product_id,
+        OLD.ean,
+        COALESCE(OLD.ean_verified, false),
+        COALESCE(OLD.ean_identity_verified, false),
+        OLD.ean_identity_verified_at,
+        OLD.ean_identity_verification_source,
+        COALESCE(OLD.ean_identity_verification_evidence, '{}'::jsonb),
+        OLD.name,
+        OLD.brand,
+        OLD.identity_status,
+        OLD.identity_confidence,
+        NEW.ean,
+        NEW.name,
+        NEW.brand,
+        CASE
+          WHEN v_identity_attributes_changed THEN 'identity_attributes_changed'
+          ELSE 'identity_verification_revoked'
+        END,
+        ARRAY_REMOVE(ARRAY[
+          CASE WHEN NEW.ean IS DISTINCT FROM OLD.ean THEN 'ean'::text END,
+          CASE WHEN NEW.name IS DISTINCT FROM OLD.name THEN 'name'::text END,
+          CASE WHEN NEW.brand IS DISTINCT FROM OLD.brand THEN 'brand'::text END,
+          CASE WHEN v_identity_proof_revoked THEN 'ean_identity_verified'::text END
+        ], NULL),
+        session_user::text
+      );
+    END IF;
+
+    IF v_identity_attributes_changed OR v_identity_proof_revoked THEN
+      -- A change in identity data or an explicit proof revocation invalidates
+      -- the current association. The old one remains in the history table.
+      NEW.ean_identity_verified := false;
+      NEW.ean_identity_verified_at := NULL;
+      NEW.ean_identity_verification_source := NULL;
+      NEW.ean_identity_verification_evidence := '{}'::jsonb;
+      NEW.global_product_id := NULL;
+    END IF;
   END IF;
 
   -- This field remains solely about check-digit validity.
@@ -144,6 +247,20 @@ BEGIN
     RETURN NEW;
   END IF;
 
+  -- Routine enrichment updates often list the identity columns in SET even
+  -- when the values are unchanged. Preserve existing legacy associations in
+  -- that case, while keeping their ean_identity_verified flag false.
+  IF TG_OP = 'UPDATE'
+     AND NOT v_identity_attributes_changed
+     AND NOT v_identity_proof_revoked
+     AND OLD.global_product_id IS NOT NULL THEN
+    NEW.global_product_id := OLD.global_product_id;
+    NEW.identity_candidate_id := OLD.identity_candidate_id;
+    NEW.identity_status := OLD.identity_status;
+    NEW.identity_confidence := OLD.identity_confidence;
+    RETURN NEW;
+  END IF;
+
   -- Unverified GTINs are not merged globally. Keep only a provisional
   -- exact normalized brand+name candidate, as in the previous identity logic.
   v_brand_norm := public.normalize_product_identity(NEW.brand);
@@ -179,7 +296,6 @@ BEGIN
   RETURN NEW;
 END;
 $function$;
-
 DROP TRIGGER IF EXISTS product_extractions_global_identity_trigger
   ON public.product_extractions;
 
@@ -189,6 +305,9 @@ BEFORE INSERT OR UPDATE OF
 ON public.product_extractions
 FOR EACH ROW
 EXECUTE FUNCTION public.sync_product_global_identity();
+
+REVOKE ALL ON FUNCTION public.sync_product_global_identity() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.sync_product_global_identity() TO service_role;
 
 CREATE OR REPLACE FUNCTION public.verify_product_gtin_identity(
   p_url text,
@@ -371,19 +490,6 @@ GRANT SELECT ON TABLE
   public.product_extractions_enriched_trusted,
   public.global_product_offers_trusted,
   public.product_extractions_enriched_legacy,
-  public.global_product_offers_legacy
-TO service_role;
-
-REVOKE ALL ON TABLE
-  public.global_product_attribute_consensus_trusted,
-  public.product_extractions_enriched_trusted,
-  public.global_product_offers_trusted,
-  public.global_product_offers_legacy
-FROM PUBLIC, anon, authenticated;
-GRANT SELECT ON TABLE
-  public.global_product_attribute_consensus_trusted,
-  public.product_extractions_enriched_trusted,
-  public.global_product_offers_trusted,
   public.global_product_offers_legacy
 TO service_role;
 

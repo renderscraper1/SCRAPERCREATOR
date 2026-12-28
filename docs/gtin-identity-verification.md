@@ -17,7 +17,7 @@ The accepted proof sources are:
 
 The verification RPC is executable only by `service_role`. Its evidence is stored as compact JSON metadata; raw HTML and secrets must not be stored there.
 
-A GTIN, product name or brand change automatically revokes previous product-to-GTIN proof. It must be independently checked again.
+A GTIN, product name or brand change automatically revokes previous product-to-GTIN proof. It must be independently checked again. Before the current link is cleared, the previous global product ID and the prior EAN/name/brand/proof metadata are appended to `product_global_identity_history`. That history row is audit evidence only; it is not a current offer or a trusted identity.
 
 ## Staged legacy-data rollout
 
@@ -35,7 +35,7 @@ Separate proof-filtered views are created for new consumers:
 - `product_extractions_enriched_trusted`
 - `global_product_offers_trusted`
 
-Only `ean_identity_verified = true` rows contribute to trusted consensus or appear in trusted offers. A checksum-only legacy row remains available for audit and compatibility, but it cannot influence trusted cross-store inference.
+Only `ean_identity_verified = true` rows contribute to trusted consensus or appear in trusted offers. A checksum-only legacy row remains available for audit and compatibility, but it cannot influence trusted cross-store inference. An unchanged enrichment update preserves its existing compatibility link and offer, while the sidecar continues to label it as unverified. When EAN/name/brand changes or proof is explicitly revoked, the old link is archived and removed from the current row so it cannot be mistaken for the current product identity.
 
 This is deliberately a two-stage rollout. A later cutover may switch canonical consumers to the trusted views only after identity-proof coverage, catalog parity and application compatibility have been measured. The migration does not bulk-mark historical records as verified.
 

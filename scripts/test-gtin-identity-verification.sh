@@ -5,11 +5,22 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MIGRATION_FILE="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_gtin_identity_proof_gate.sql' -print -quit)"
+TEMPLATE_FILE="$ROOT_DIR/supabase/migration-templates/gtin_identity_proof_gate.sql"
 
 if [[ -z "$MIGRATION_FILE" ]]; then
   echo "FAIL: GTIN identity proof gate migration was not found" >&2
   exit 1
 fi
+if [[ ! -f "$TEMPLATE_FILE" ]]; then
+  echo "FAIL: GTIN identity proof gate template was not found" >&2
+  exit 1
+fi
+if ! cmp -s "$MIGRATION_FILE" "$TEMPLATE_FILE"; then
+  echo "FAIL: GTIN identity migration and template differ; refusing to apply either file." >&2
+  diff -u "$TEMPLATE_FILE" "$MIGRATION_FILE" || true
+  exit 1
+fi
+echo "PASS: GTIN migration and template are byte-for-byte identical"
 
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
 DO $roles$
