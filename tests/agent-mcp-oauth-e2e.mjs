@@ -258,6 +258,8 @@ async function main() {
     assert.ok(generation>0);
     const denied=await mb.call("agent_claim_task",{task_id:"MCP-OAUTH-E2E-LEASE",request_id:randomUUID()});
     assert.equal(denied?.isError,true,"B must not take A's active task lease");
+    assert.equal(toolJson(denied,"lease conflict B").error,"task_lease_conflict",
+      "B must be rejected by active-lease ownership, not by missing capability");
 
     const writeRequest=randomUUID();
     const appended=toolJson(await ma.call("agent_append_event",{
@@ -277,8 +279,12 @@ async function main() {
       body:new URLSearchParams({grant_type:"refresh_token",client_id:ca.client_id,refresh_token:ra.refresh_token}),
     });
     assert.ok(!afterRevoke.ok,"Revoked OAuth grant must invalidate refresh token");
+    const survivingRefresh = await refresh(cb,rb);
+    assert.ok(survivingRefresh.access_token,"Revoking A's OAuth grant must not invalidate B's independent grant");
     revokeConnection(whoA.connection.connection_id);
-    assert.equal((await ma.call("agent_whoami"))?.isError,true,"A's revoked connection must be rejected");
+    const revokedWhoA = await ma.call("agent_whoami");
+    assert.equal(revokedWhoA?.isError,true,"A's revoked connection must be rejected");
+    assert.equal(toolJson(revokedWhoA,"revoked whoami A").error,"agent_authentication_required");
     const survivor=toolJson(await mb.call("agent_whoami"),"whoami B after A revoke");
     assert.equal(survivor.principal.agent_key,"mcp-oauth-e2e-b");
 
