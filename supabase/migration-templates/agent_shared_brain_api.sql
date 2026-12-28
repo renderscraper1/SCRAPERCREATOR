@@ -28,6 +28,13 @@ BEGIN
 END;
 $role$;
 
+-- Supabase's managed Postgres creates an ADMIN membership from postgres to
+-- each custom role with INHERIT=false and SET=false. Enable only SET ROLE so
+-- postgres can transfer function ownership; do not let it inherit gateway
+-- permissions. Keep agent_gateway_owner NOLOGIN and NOBYPASSRLS.
+GRANT agent_gateway_owner TO postgres WITH INHERIT FALSE;
+GRANT agent_gateway_owner TO postgres WITH SET TRUE;
+
 GRANT USAGE ON SCHEMA private, auth, public, extensions TO agent_gateway_owner;
 -- PostgreSQL requires CREATE on a function's schema when transferring ownership.
 -- This is temporary and revoked immediately after the ownership transfer below.
