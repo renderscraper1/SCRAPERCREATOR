@@ -49,12 +49,20 @@ Before a real MCP client can complete authorization, the coordinator needs all o
 1. Supabase Auth OAuth 2.1 server enabled.
 2. Dynamic OAuth client registration enabled, with a process to review/revoke client grants.
 3. An Auth JWT signing key using ES256 or RS256 for the Supabase middleware token verification path.
-4. A hosted sign-in and OAuth consent frontend. Supabase Auth redirects to this frontend; the consent route receives `authorization_id`, calls `auth.oauth.getAuthorizationDetails`, and requires an explicit approve/deny decision.
-5. Auth `site_url` set to that frontend's public origin, and `authorization_url_path = "/oauth/consent"`.
+4. A hosted sign-in and OAuth consent frontend. The repository now includes a small React/Vite application at `apps/agent-console`: login-only (no self-service signup) and an explicit consent route at `/oauth/consent`. It uses the Supabase JS SDK's `getAuthorizationDetails`, `approveAuthorization` and `denyAuthorization` methods.
+5. Auth `site_url` set to the frontend's public origin, and `authorization_url_path = "/oauth/consent"`. The host must rewrite `/login` and `/oauth/consent` to the SPA entry point.
 
-The repository currently contains no user-facing Auth frontend. This PR therefore leaves `[auth.oauth_server].enabled = false` and does not configure a production `site_url`. Do not enable the OAuth server or deploy this Edge Function until the login/consent frontend exists and the coordinator's asymmetric JWT signing setup is verified.
+The consent frontend now exists in source, but it is not yet hosted or configured. This PR therefore leaves `[auth.oauth_server].enabled = false` and does not configure a production `site_url`. Do not enable the OAuth server or deploy either component until the frontend is hosted over HTTPS and the coordinator's asymmetric JWT signing setup is verified.
 
-The intended consent UX should use Supabase's official OAuth Consent block for the selected framework rather than a hand-written OAuth protocol implementation. For a React SPA, the official block is installed with `npx shadcn@latest add @supabase/oauth-consent-react`; it is designed for an app that already has login and consumes Supabase's `authorization_id`, approve and deny flow.
+The consent flow follows the official Supabase OAuth Consent block's SDK sequence: load authorization details for the supplied `authorization_id`, show client/redirect/account/scope details, and require an explicit approve/deny decision. The current UI is a minimal custom React implementation; it does not implement OAuth protocol endpoints itself.
+
+## Agent console
+
+The static app lives in `apps/agent-console`. Copy `.env.example` to `.env.local` and set only:
+- `VITE_SUPABASE_URL`
+- `VITE_SUPABASE_PUBLISHABLE_KEY`
+
+Never put a secret/service-role key in Vite variables; every `VITE_*` variable is shipped to the browser. Build with `npm install && npm run build` from `apps/agent-console`. The static host must rewrite `/login` and `/oauth/consent` to `/index.html`. There is no self-service signup; each Auth user is provisioned by an operator and bound to an approved principal/connection separately.
 
 ## Local validation sequence
 
@@ -75,4 +83,4 @@ Custom MCP server connections in ChatGPT currently require an eligible ChatGPT B
 
 ## Scope
 
-This implementation branch adds the MCP Edge Function, a local function setting, a static contract test, and this operational guide. It does not enable OAuth in any live Supabase project, provision users/clients/connections, configure keys, deploy, or alter production data.
+This implementation branch adds the MCP Edge Function, the login/consent SPA, a local function setting, a static contract test, CI type-check/build coverage, and this operational guide. It does not enable OAuth in any live Supabase project, provision users/clients/connections, configure keys, deploy, or alter production data.
