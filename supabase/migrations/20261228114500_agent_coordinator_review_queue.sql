@@ -682,25 +682,26 @@ COMMENT ON FUNCTION public.agent_read_report_batch(text, uuid) IS
 COMMENT ON FUNCTION public.agent_review_submitted_task(text, uuid, text, text, uuid) IS
   'Coordinator-only idempotent review action. Accepts a validated submitted batch or returns it for revision to its verified active submitter.';
 
-RESET ROLE;
-REVOKE CREATE ON SCHEMA private, public FROM agent_gateway_owner;
-
+-- The functions were created as agent_gateway_owner. Revoke PUBLIC while
+-- acting as their owner, then grant only the intended client roles explicitly.
+SET ROLE agent_gateway_owner;
 REVOKE ALL ON FUNCTION private.agent_reconstruct_report_batch(text, uuid)
   FROM PUBLIC, anon, authenticated, service_role;
-GRANT EXECUTE ON FUNCTION private.agent_reconstruct_report_batch(text, uuid)
-  TO agent_gateway_owner;
-
 REVOKE ALL ON FUNCTION public.agent_list_submitted_tasks(integer)
   FROM PUBLIC, anon, authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.agent_list_submitted_tasks(integer)
-  TO authenticated, service_role;
-
 REVOKE ALL ON FUNCTION public.agent_read_report_batch(text, uuid)
   FROM PUBLIC, anon, authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.agent_read_report_batch(text, uuid)
-  TO authenticated, service_role;
-
 REVOKE ALL ON FUNCTION public.agent_review_submitted_task(text, uuid, text, text, uuid)
   FROM PUBLIC, anon, authenticated, service_role;
+
+GRANT EXECUTE ON FUNCTION private.agent_reconstruct_report_batch(text, uuid)
+  TO agent_gateway_owner;
+GRANT EXECUTE ON FUNCTION public.agent_list_submitted_tasks(integer)
+  TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.agent_read_report_batch(text, uuid)
+  TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.agent_review_submitted_task(text, uuid, text, text, uuid)
   TO authenticated, service_role;
+RESET ROLE;
+
+REVOKE CREATE ON SCHEMA private, public FROM agent_gateway_owner;
