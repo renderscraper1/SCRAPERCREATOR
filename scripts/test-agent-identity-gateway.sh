@@ -7,6 +7,7 @@ BASE_MIGRATION_FILE="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f 
 STARTUP_MIGRATION_FILE="$ROOT_DIR/supabase/migrations/20261228050000_superbrain_thin_bootstrap.sql"
 IDENTITY_MIGRATION_FILE="$ROOT_DIR/supabase/migration-templates/agent_identity_gateway.sql"
 API_MIGRATION_FILE="$ROOT_DIR/supabase/migration-templates/agent_shared_brain_api.sql"
+ASSIGNMENT_MIGRATION_FILE="$ROOT_DIR/supabase/migrations/20261228091000_agent_task_assignment_isolation.sql"
 AUTHORITY_MIGRATION_FILE="$ROOT_DIR/supabase/migrations/20261228102222_agent_task_acceptance_authority.sql"
 LIFECYCLE_MIGRATION_FILE="$ROOT_DIR/supabase/migrations/20261228102532_agent_task_submission_lifecycle.sql"
 REVIEW_MIGRATION_FILE="$ROOT_DIR/supabase/migrations/20261228114500_agent_coordinator_review_queue.sql"
@@ -16,12 +17,12 @@ API_TEST_FILE="$ROOT_DIR/tests/database/agent-shared-brain-api.sql"
 TEST_DATABASE="scrapercreator_agent_identity_test"
 TEST_DATABASE_URL="${DATABASE_URL%/*}/$TEST_DATABASE"
 
-if [[ -z "$BASE_MIGRATION_FILE" || ! -f "$STARTUP_MIGRATION_FILE" || -z "$IDENTITY_MIGRATION_FILE" || -z "$API_MIGRATION_FILE" || ! -f "$AUTHORITY_MIGRATION_FILE" || ! -f "$LIFECYCLE_MIGRATION_FILE" || ! -f "$REVIEW_MIGRATION_FILE" || ! -f "$REVIEW_TEST_FILE" || ! -f "$REGISTRY_TEST_FILE" || ! -f "$API_TEST_FILE" ]]; then
+if [[ -z "$BASE_MIGRATION_FILE" || ! -f "$STARTUP_MIGRATION_FILE" || -z "$IDENTITY_MIGRATION_FILE" || -z "$API_MIGRATION_FILE" || ! -f "$ASSIGNMENT_MIGRATION_FILE" || ! -f "$AUTHORITY_MIGRATION_FILE" || ! -f "$LIFECYCLE_MIGRATION_FILE" || ! -f "$REVIEW_MIGRATION_FILE" || ! -f "$REVIEW_TEST_FILE" || ! -f "$REGISTRY_TEST_FILE" || ! -f "$API_TEST_FILE" ]]; then
   echo "FAIL: continuity, startup, identity and API migrations plus registry and shared-brain API SQL regressions are required" >&2
   exit 1
 fi
 
-for migration in "$BASE_MIGRATION_FILE" "$STARTUP_MIGRATION_FILE" "$IDENTITY_MIGRATION_FILE" "$API_MIGRATION_FILE"; do
+for migration in "$BASE_MIGRATION_FILE" "$STARTUP_MIGRATION_FILE" "$IDENTITY_MIGRATION_FILE" "$API_MIGRATION_FILE" "$ASSIGNMENT_MIGRATION_FILE"; do
   migration_bytes="$(wc -c < "$migration")"
   if (( migration_bytes > 900000 )); then
     echo "FAIL: migration $migration is ${migration_bytes} bytes; keep each migration below 900 KB" >&2
@@ -72,6 +73,7 @@ psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$BASE_MIGRATION_FILE"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$STARTUP_MIGRATION_FILE"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$IDENTITY_MIGRATION_FILE"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$API_MIGRATION_FILE"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ASSIGNMENT_MIGRATION_FILE"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$AUTHORITY_MIGRATION_FILE"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$LIFECYCLE_MIGRATION_FILE"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$REVIEW_MIGRATION_FILE"
