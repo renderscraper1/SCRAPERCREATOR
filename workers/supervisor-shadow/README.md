@@ -5,7 +5,7 @@ This Worker evaluates at most one manifest-backed, submitted Bridge report per h
 ## Safety model
 
 - The Worker is an independent machine principal: `scrapercreator_supervisor_service`, transport `api_agent`.
-- It authenticates to the Bridge RPC with an HMAC-SHA-256 secret stored in Cloudflare Worker Secrets and Supabase Vault.
+- It authenticates to the Bridge RPC with an HMAC-SHA-256 key generated and retained inside a private, SQLite-backed Durable Object. Durable Object storage is encrypted at rest by Cloudflare (AES-256); the Bridge stores the same key in Supabase Vault after one-time SHA-256 proof-of-possession.
 - It does not use Supabase `service_role`, a human JWT, or REY's human principal.
 - The RPC allowlist has only three operations: list manifest-backed submitted reports, read/reconstruct a report with SHA-256 verification, and append an immutable shadow recommendation.
 - It cannot accept or return a task, modify task status, reassign work, update dependencies, run arbitrary SQL, or deploy to production.
@@ -18,15 +18,14 @@ The schedule is one run per hour, with a maximum of one report per cycle. The Wo
 
 ## Required bindings
 
-Non-secret configuration:
 - `AI`
+- `SUPERVISOR_KEY_STORE` — private SQLite-backed Durable Object namespace.
 - `SUPABASE_URL`
 - `SUPABASE_PUBLISHABLE_KEY`
 
-Secret binding:
-- `SUPERVISOR_HMAC_SECRET` (same random secret stored in Supabase Vault)
+The HMAC key is generated inside the Durable Object and stored in its private encrypted storage. The Worker reads it only through the internal namespace binding. The bootstrap endpoint exposes only the SHA-256 fingerprint, never the key. The Bridge accepts the key once only when it matches a commitment pre-registered for this machine principal, then stores it in Supabase Vault.
 
-Never place the HMAC secret or any Supabase secret/service_role key in this repository.
+Never put the HMAC key or any Supabase service_role key in GitHub, plain-text Worker variables, or logs.
 
 ## Disable / revoke
 
