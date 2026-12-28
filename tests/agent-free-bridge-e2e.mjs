@@ -305,9 +305,9 @@ async function main() {
     assert.equal(savedPartsBeforeReload,"1","exactly one part must be durable before the concurrent retry test");
 
     await aPage.unroute("**/rest/v1/rpc/agent_append_report_batch_part");
-    const secondTab = await aSession.context.newPage();
-    await secondTab.goto(`${APP_URL}/bridge`,{waitUntil:"domcontentloaded"});
-    await secondTab.getByRole("heading",{name:"Tarea A dedicada"}).waitFor({timeout:20000});
+    const manifestRetryTab = await aSession.context.newPage();
+    await manifestRetryTab.goto(`${APP_URL}/bridge`,{waitUntil:"domcontentloaded"});
+    await manifestRetryTab.getByRole("heading",{name:"Tarea A dedicada"}).waitFor({timeout:20000});
 
     const manifestBatchId = scalar(`
       SELECT batch_id::text FROM private.agent_report_batches
@@ -335,7 +335,7 @@ async function main() {
         functionName:"agent_append_report_batch_part",
         args:concurrentAppendArgs(randomUUID()),
       }),
-      browserRpc(secondTab,{
+      browserRpc(manifestRetryTab,{
         apiUrl:API_URL,publishableKey:PUBLISHABLE_KEY,accessToken:aSession.accessToken,
         functionName:"agent_append_report_batch_part",
         args:concurrentAppendArgs(randomUUID()),
@@ -349,7 +349,7 @@ async function main() {
       [false,true],
       "one tab appends the part and the other observes the idempotent existing part"
     );
-    await secondTab.close();
+    await manifestRetryTab.close();
 
     savedPartsBeforeReload = scalar(`
       SELECT count(*)::text
