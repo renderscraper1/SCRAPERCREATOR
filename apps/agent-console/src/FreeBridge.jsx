@@ -29,7 +29,7 @@ function buildAgentPrompt(actor, task, packet) {
     "PAQUETE DE INICIO COMPARTIDO (fuente de verdad para esta tarea):",
     JSON.stringify(packet, null, 2),
     "",
-    "Al finalizar, entregá el informe para que el operador lo registre desde la consola compartida.",
+    "7. Cuando termines, pegá el informe completo en el campo “Informe devuelto por ChatGPT” de esta consola SCRAPERCREATOR; el operador lo guardará para registrar el resultado en la memoria compartida.",
   ].join("\n");
 }
 
