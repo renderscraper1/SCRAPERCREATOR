@@ -4,7 +4,7 @@
 -- The later write-gateway migration will add the narrowly-scoped authenticated API.
 
 CREATE SCHEMA IF NOT EXISTS private;
-REVOKE ALL ON SCHEMA private FROM PUBLIC, anon, authenticated;
+-- Preserve existing schema-level privileges for unrelated private modules.
 GRANT USAGE ON SCHEMA private TO service_role;
 
 CREATE TABLE IF NOT EXISTS private.agent_roles (
