@@ -66,6 +66,35 @@ FROM (VALUES
 JOIN private.agent_principals p ON p.agent_key='review-qa-worker'
 JOIN private.agent_connections c ON c.principal_id=p.principal_id AND c.auth_user_id='60000000-0000-4000-8000-000000000002';
 
+DO $
+BEGIN
+  IF has_function_privilege('anon', 'private.agent_reconstruct_report_batch(text, uuid)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.agent_list_submitted_tasks(integer)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.agent_read_report_batch(text, uuid)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.agent_review_submitted_task(text, uuid, text, text, uuid)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'anonymous role must not have EXECUTE on any coordinator review function';
+  END IF;
+  IF NOT has_function_privilege('authenticated', 'public.agent_list_submitted_tasks(integer)', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'public.agent_read_report_batch(text, uuid)', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'public.agent_review_submitted_task(text, uuid, text, text, uuid)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'authenticated role must have EXECUTE on the public coordinator review RPCs';
+  END IF;
+END;
+$;
+
+SET LOCAL ROLE anon;
+DO $
+BEGIN
+  BEGIN
+    PERFORM public.agent_list_submitted_tasks(50);
+    RAISE EXCEPTION 'anonymous caller executed the coordinator review queue';
+  EXCEPTION WHEN insufficient_privilege THEN
+    NULL;
+  END;
+END;
+$;
+RESET ROLE;
+
 SET LOCAL ROLE authenticated;
 SELECT set_config('request.jwt.claim.sub','60000000-0000-4000-8000-000000000001',true);
 
