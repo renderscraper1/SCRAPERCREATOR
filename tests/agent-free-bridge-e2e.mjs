@@ -366,7 +366,54 @@ async function main() {
       .waitFor({timeout:15000});
     await aPage.locator("#report-body").fill(reportBody);
     await aPage.getByRole("button",{name:"Guardar informe"}).click();
-    await aPage.getByRole("status").filter({hasText:"Informe completo registrado y enviado a revisión de REY"}).waitFor({timeout:30000});
+    const completionState = await aPage.waitForFunction(() => {
+      const successText = "Informe completo registrado y enviado a revisión de REY";
+      const statusText = Array.from(document.querySelectorAll('[role="status"]'))
+        .map(node => node.textContent || "")
+        .join("\\n");
+      if (statusText.includes(successText)) return {kind:"success"};
+      const errorText = document.querySelector(".bridge-error")?.textContent?.trim();
+      if (errorText) return {kind:"error",message:errorText};
+      return false;
+    }, null, {timeout:30000}).then(handle => handle.jsonValue()).catch(async error => ({
+      kind:"timeout",
+      message:error.message,
+    }));
+    if (completionState.kind !== "success") {
+      const diagnostics = scalar(`
+        SELECT jsonb_build_object(
+          'task_status',(
+            SELECT status FROM private.agent_continuity_tasks
+            WHERE project_key='scrapercreator' AND task_id='FREE-BRIDGE-E2E-A'
+          ),
+          'manifests',COALESCE((
+            SELECT jsonb_agg(jsonb_build_object(
+              'batch_id',batch_id,'status',status,'part_count',part_count,
+              'expected_parts',expected_parts,'target_status',target_status,
+              'total_sha256',total_sha256,'lease_generation',lease_generation,
+              'principal_id',principal_id,'connection_id',connection_id
+            ) ORDER BY created_at DESC)
+            FROM private.agent_report_batches
+            WHERE project_key='scrapercreator' AND task_id='FREE-BRIDGE-E2E-A'
+          ),'[]'::jsonb),
+          'recent_actions',COALESCE((
+            SELECT jsonb_agg(jsonb_build_object(
+              'action',action,'outcome',outcome,'details',details
+            ) ORDER BY created_at DESC)
+            FROM (
+              SELECT action,outcome,details,created_at
+              FROM private.agent_activity_log
+              WHERE project_key='scrapercreator' AND task_id='FREE-BRIDGE-E2E-A'
+              ORDER BY created_at DESC LIMIT 12
+            ) recent
+          ),'[]'::jsonb)
+        )::text;
+      `);
+      throw new Error(
+        `Durable report resume did not submit successfully: ${completionState.message ?? completionState.kind}; `
+        + `database diagnostics=${diagnostics}`
+      );
+    }
 
     const auditCount = scalar(`
       SELECT count(*)::text
