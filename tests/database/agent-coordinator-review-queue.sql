@@ -66,7 +66,7 @@ FROM (VALUES
 JOIN private.agent_principals p ON p.agent_key='review-qa-worker'
 JOIN private.agent_connections c ON c.principal_id=p.principal_id AND c.auth_user_id='60000000-0000-4000-8000-000000000002';
 
-DO $
+DO $review_acl$
 BEGIN
   IF has_function_privilege('anon', 'private.agent_reconstruct_report_batch(text, uuid)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.agent_list_submitted_tasks(integer)', 'EXECUTE')
@@ -80,10 +80,10 @@ BEGIN
     RAISE EXCEPTION 'authenticated role must have EXECUTE on the public coordinator review RPCs';
   END IF;
 END;
-$;
+$review_acl$;
 
 SET LOCAL ROLE anon;
-DO $
+DO $review_acl$
 BEGIN
   BEGIN
     PERFORM public.agent_list_submitted_tasks(50);
@@ -92,7 +92,7 @@ BEGIN
     NULL;
   END;
 END;
-$;
+$review_acl$;
 RESET ROLE;
 
 SET LOCAL ROLE authenticated;
