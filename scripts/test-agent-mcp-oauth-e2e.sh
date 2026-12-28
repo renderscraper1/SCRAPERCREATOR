@@ -127,14 +127,14 @@ wait_for_http "http://127.0.0.1:3000/login" "200" "Agent sign-in and consent con
 for _ in $(seq 1 90); do
   mcp_status="$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
     -H "apikey: $PUBLISHABLE_KEY" -H "Content-Type: application/json" \
-    --data '{}' "$MCP_URL" || true)"
+    --data '{}' "$MCP_URL" 2>/dev/null || true)"
   if [[ "$mcp_status" == "401" ]]; then
     echo "Ready: MCP endpoint and protected-resource challenge"
     break
   fi
   sleep 2
 done
-if [[ "\${mcp_status:-}" != "401" ]]; then
+if [[ "${mcp_status:-}" != "401" ]]; then
   echo "MCP endpoint did not return its expected unauthenticated 401 challenge." >&2
   exit 1
 fi
