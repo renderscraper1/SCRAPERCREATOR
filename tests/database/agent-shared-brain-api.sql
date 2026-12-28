@@ -9,14 +9,16 @@ VALUES
   ('10000000-0000-4000-8000-000000000001'),
   ('10000000-0000-4000-8000-000000000002'),
   ('10000000-0000-4000-8000-000000000003'),
-  ('10000000-0000-4000-8000-000000000004');
+  ('10000000-0000-4000-8000-000000000004'),
+  ('10000000-0000-4000-8000-000000000005');
 
 INSERT INTO private.agent_principals (agent_key, display_name, role_key)
 VALUES
   ('rey-api-test', 'REY API Test', 'coordinator'),
   ('atlas-api-test', 'ATLAS API Test', 'data_architect'),
   ('observer-api-test', 'Observer API Test', 'observer'),
-  ('revoked-api-test', 'Revoked API Test', 'coordinator');
+  ('revoked-api-test', 'Revoked API Test', 'coordinator'),
+  ('worker-api-test', 'Worker API Test', 'worker');
 
 INSERT INTO private.agent_connections (
   principal_id, auth_user_id, transport_kind, claimed_account_label
@@ -27,7 +29,8 @@ FROM (
     ('rey-api-test', '10000000-0000-4000-8000-000000000001'::uuid, 'chatgpt_mcp', 'REY claimed account'),
     ('atlas-api-test', '10000000-0000-4000-8000-000000000002'::uuid, 'api_agent', 'ATLAS API runtime'),
     ('observer-api-test', '10000000-0000-4000-8000-000000000003'::uuid, 'chatgpt_mcp', 'Observer account'),
-    ('revoked-api-test', '10000000-0000-4000-8000-000000000004'::uuid, 'browser_automation', 'Revoked runtime')
+    ('revoked-api-test', '10000000-0000-4000-8000-000000000004'::uuid, 'browser_automation', 'Revoked runtime'),
+    ('worker-api-test', '10000000-0000-4000-8000-000000000005'::uuid, 'human_operator', 'Worker account')
 ) AS x(agent_key, user_id, transport_kind, claimed_label)
 JOIN private.agent_principals AS p ON p.agent_key = x.agent_key;
 
@@ -58,6 +61,13 @@ VALUES
     'A released lease is claimable with a greater generation.',
     'Claim and release from separate agent identities.',
     ARRAY[]::text[], jsonb_build_object('test', 'api-lease-2')
+  ),
+  (
+    'scrapercreator', 'SC-API-WORKER-CANNOT-ACCEPT', 'Worker must not self-accept',
+    'queued', 3, 'Verify workers can submit evidence but cannot accept tasks.',
+    'Only coordinator acceptance may set completed.',
+    'Claim, append evidence, then attempt a forbidden completion.',
+    ARRAY[]::text[], jsonb_build_object('test', 'worker-acceptance-boundary')
   );
 
 RESET ROLE;
@@ -75,6 +85,8 @@ DECLARE
   v_event jsonb;
   v_checkpoint jsonb;
   v_status jsonb;
+  v_worker_claim jsonb;
+  v_worker_task jsonb;
   v_reclaim jsonb;
   v_release jsonb;
   v_event_id uuid;
@@ -200,6 +212,9 @@ BEGIN
      OR v_whoami->'connection'->>'transport_kind' IS DISTINCT FROM 'chatgpt_mcp'
      OR v_whoami->'connection'->>'claimed_account_label' IS DISTINCT FROM 'REY claimed account' THEN
     RAISE EXCEPTION 'agent_whoami returned a wrong or unbound identity';
+  END IF;
+  IF NOT (v_whoami->'capabilities' ? 'task.status.accept') THEN
+    RAISE EXCEPTION 'coordinator must receive the task.status.accept capability';
   END IF;
 
   v_packet := public.agent_startup_packet('SC-API-LEASE-TEST-1');
@@ -368,6 +383,47 @@ BEGIN
   EXCEPTION WHEN SQLSTATE '55000' THEN
     NULL;
   END;
+
+  -- Worker can update execution state and read shared project memory, but cannot accept its own task.
+  PERFORM set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000005', true);
+  v_whoami := public.agent_whoami();
+  IF v_whoami->'principal'->>'agent_key' IS DISTINCT FROM 'worker-api-test'
+     OR NOT (v_whoami->'capabilities' ? 'task.status.update')
+     OR (v_whoami->'capabilities' ? 'task.status.accept') THEN
+    RAISE EXCEPTION 'worker capability set must allow operational updates but deny acceptance';
+  END IF;
+
+  v_worker_claim := public.agent_claim_task(
+    'SC-API-WORKER-CANNOT-ACCEPT',
+    '20000000-0000-4000-8000-000000000012'
+  );
+  IF v_worker_claim->>'claimed' IS DISTINCT FROM 'true' THEN
+    RAISE EXCEPTION 'worker must be able to claim its own operational task';
+  END IF;
+
+  BEGIN
+    PERFORM public.agent_update_task_status(
+      'SC-API-WORKER-CANNOT-ACCEPT',
+      'completed',
+      NULL,
+      (v_worker_claim->>'lease_generation')::bigint,
+      '20000000-0000-4000-8000-000000000013'
+    );
+    RAISE EXCEPTION 'worker must not complete/accept its own task';
+  EXCEPTION WHEN SQLSTATE '42501' THEN
+    NULL;
+  END;
+
+  v_worker_task := public.agent_read_task('SC-API-WORKER-CANNOT-ACCEPT');
+  IF v_worker_task->>'status' IS DISTINCT FROM 'in_progress' THEN
+    RAISE EXCEPTION 'denied worker acceptance must leave the task in progress';
+  END IF;
+
+  -- memory.read is deliberately project-wide: workers collaborate through shared memory.
+  v_event := public.agent_read_event(v_event_id);
+  IF v_event->>'event_id' IS DISTINCT FROM v_event_id::text THEN
+    RAISE EXCEPTION 'worker with memory.read must be able to read shared project events';
+  END IF;
 
   -- Observer can read but must not write.
   PERFORM set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000003', true);
