@@ -1,0 +1,204 @@
+import assert from "node:assert/strict";
+import { randomUUID, randomBytes } from "node:crypto";
+import { createRequire } from "node:module";
+import { execFileSync } from "node:child_process";
+import { resolve } from "node:path";
+
+const { API_URL, DB_URL, PUBLISHABLE_KEY, SERVICE_ROLE_KEY, APP_URL } = process.env;
+for (const [name, value] of Object.entries({ API_URL, DB_URL, PUBLISHABLE_KEY, SERVICE_ROLE_KEY, APP_URL })) {
+  assert.ok(value, `${name} is required`);
+}
+const root = resolve(new URL("..", import.meta.url).pathname);
+const { chromium } = createRequire(resolve(root, "package.json"))("@playwright/test");
+
+async function readJson(response, label) {
+  const text = await response.text();
+  let value;
+  try { value = text ? JSON.parse(text) : {}; }
+  catch { throw new Error(`${label}: invalid JSON HTTP ${response.status}: ${text.slice(0, 1000)}`); }
+  if (!response.ok) throw new Error(`${label}: HTTP ${response.status}: ${JSON.stringify(value).slice(0, 1200)}`);
+  return value;
+}
+
+async function createUser(label) {
+  const email = `free-bridge-${label}-${randomUUID()}@scrapercreator.invalid`;
+  const password = `${randomBytes(24).toString("base64url")}Aa1!`;
+  const user = await readJson(await fetch(`${API_URL}/auth/v1/admin/users`, {
+    method: "POST",
+    headers: {
+      apikey: SERVICE_ROLE_KEY,
+      Authorization: `Bearer ${SERVICE_ROLE_KEY}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      email,
+      password,
+      email_confirm: true,
+      user_metadata: { disposable_free_bridge_fixture: true },
+    }),
+  }), `create user ${label}`);
+  assert.match(user.id, /^[0-9a-f-]{36}$/iu);
+  return { id: user.id, email, password };
+}
+
+function seed(a, b) {
+  const sql = `
+    INSERT INTO private.agent_continuity_state(project_key)
+    VALUES ('scrapercreator') ON CONFLICT DO NOTHING;
+
+    INSERT INTO private.agent_continuity_tasks
+      (project_key,task_id,title,status,priority,objective,acceptance_gate,next_action,dependencies,source_refs)
+    VALUES
+      ('scrapercreator','FREE-BRIDGE-E2E-A','Tarea A dedicada','queued',1,
+       'Validar identidad y flujo de handoff de la primera cuenta gratuita.',
+       'A copia un prompt con su identidad y guarda un informe atribuido.',
+       'Copiar el prompt, probarlo en ChatGPT Free y devolver el resultado.',
+       ARRAY[]::text[],jsonb_build_object('fixture','free-bridge-e2e')),
+      ('scrapercreator','FREE-BRIDGE-E2E-B','Tarea B dedicada','queued',1,
+       'Validar que la segunda identidad conserva su propio contexto y lease.',
+       'B reclama una tarea distinta sin acceder al lease de A.',
+       'Realizar el handoff independiente de B.',
+       ARRAY[]::text[],jsonb_build_object('fixture','free-bridge-e2e'));
+
+    INSERT INTO private.agent_principals(agent_key,display_name,role_key) VALUES
+      ('free-bridge-a','Free Bridge A','coordinator'),
+      ('free-bridge-b','Free Bridge B','data_architect');
+
+    INSERT INTO private.agent_connections(principal_id,auth_user_id,transport_kind,claimed_account_label)
+    SELECT p.principal_id,v.user_id,'human_operator',v.account_label
+    FROM (VALUES
+      ('free-bridge-a','${a.id}'::uuid,'Free ChatGPT operator A'),
+      ('free-bridge-b','${b.id}'::uuid,'Free ChatGPT operator B')
+    ) AS v(agent_key,user_id,account_label)
+    JOIN private.agent_principals p ON p.agent_key=v.agent_key;
+  `;
+  execFileSync("psql", [DB_URL,"-X","-v","ON_ERROR_STOP=1","-c",sql], { stdio:"pipe" });
+}
+
+async function signIn(browser, user, expectedIdentity) {
+  const context = await browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
+  const page = await context.newPage();
+  await page.goto(`${APP_URL}/login?next=%2Fbridge`, { waitUntil: "domcontentloaded" });
+  await page.getByLabel("Correo electrónico").fill(user.email);
+  await page.getByLabel("Contraseña").fill(user.password);
+  await page.getByRole("button", { name: "Ingresar" }).click();
+  await page.getByRole("heading", { name: "Tareas disponibles" }).waitFor({ timeout: 20000 });
+  await page.getByText(expectedIdentity, { exact: true }).waitFor({ timeout: 10000 });
+
+  const accessToken = await page.evaluate(() => {
+    const key = Object.keys(localStorage).find((name) => name.includes("auth-token"));
+    if (!key) throw new Error("Supabase Auth session was not persisted in localStorage");
+    const session = JSON.parse(localStorage.getItem(key) || "{}");
+    if (!session.access_token) throw new Error("Supabase Auth access token is missing");
+    return session.access_token;
+  });
+  return { context, page, accessToken };
+}
+
+function scalar(sql) {
+  return execFileSync("psql", [DB_URL,"-X","-A","-t","-v","ON_ERROR_STOP=1","-c",sql], {
+    encoding: "utf8",
+    stdio: ["ignore","pipe","pipe"],
+  }).trim();
+}
+
+async function main() {
+  const browser = await chromium.launch({ headless: true });
+  let aSession, bSession;
+  try {
+    const [a,b] = await Promise.all([createUser("a"), createUser("b")]);
+    seed(a,b);
+    aSession = await signIn(browser,a,"Free Bridge A");
+    const aPage = aSession.page;
+    assert.equal(await aPage.locator(".task-row").filter({ hasText: "FREE-BRIDGE-E2E-A" }).count(),1);
+    await aPage.locator(".task-row").filter({ hasText: "FREE-BRIDGE-E2E-A" })
+      .getByRole("button",{name:"Tomar tarea"}).click();
+    await aPage.getByRole("heading",{name:"Tarea A dedicada"}).waitFor({timeout:15000});
+    await aPage.getByRole("button",{name:"Copiar prompt"}).click();
+    const prompt = await aPage.evaluate(() => navigator.clipboard.readText());
+    assert.ok(prompt.includes("free-bridge-a"),"A's prompt must contain A's authenticated identity");
+    assert.ok(prompt.includes("FREE-BRIDGE-E2E-A"),"A's prompt must contain A's task-specific packet");
+    assert.ok(prompt.includes("No intentes simular escrituras"),"The prompt must prohibit pretending to write into shared memory");
+    assert.ok(prompt.includes("ChatGPT Free"),"The prompt must explicitly direct the operator to the Free chat");
+    assert.ok(prompt.includes("peg"),"The prompt must explain the manual report handoff");
+
+    bSession = await signIn(browser,b,"Free Bridge B");
+    const bPage = bSession.page;
+    assert.equal(await bPage.locator(".task-row").filter({hasText:"FREE-BRIDGE-E2E-A"}).count(),0,
+      "B's available queue must not list A's active lease");
+    assert.equal(await bPage.locator(".task-row").filter({hasText:"FREE-BRIDGE-E2E-B"}).count(),1);
+
+    const conflictResponse = await fetch(`${API_URL}/rest/v1/rpc/agent_claim_task`, {
+      method: "POST",
+      headers: {
+        apikey: PUBLISHABLE_KEY,
+        Authorization: `Bearer ${bSession.accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({p_task_id:"FREE-BRIDGE-E2E-A",p_request_id:randomUUID()}),
+    });
+    const conflict = await conflictResponse.json();
+    assert.equal(conflictResponse.status,400,"B must not claim A's active lease");
+    assert.equal(conflict.code,"55P03","The conflict must come from the lease owner guard");
+
+    await bPage.locator(".task-row").filter({hasText:"FREE-BRIDGE-E2E-B"})
+      .getByRole("button",{name:"Tomar tarea"}).click();
+    await bPage.getByRole("heading",{name:"Tarea B dedicada"}).waitFor({timeout:15000});
+    assert.ok((await bPage.locator(".identity-card").innerText()).includes("free-bridge-b"));
+
+    await aPage.locator("#report-summary").fill("Informe A guardado bajo la identidad autenticada.");
+    await aPage.locator("#report-body").fill("ChatGPT Free devolvió un resultado de prueba. La transferencia manual quedó registrada en SCRAPERCREATOR.");
+    await aPage.locator("#report-next").fill("REY puede revisar el evento de prueba.");
+    await aPage.getByRole("button",{name:"Guardar informe"}).click();
+    await aPage.getByRole("status").filter({hasText:"Informe registrado en la memoria compartida"}).waitFor({timeout:15000});
+
+    const auditCount = scalar(`
+      SELECT count(*)::text
+      FROM private.agent_activity_log l
+      JOIN private.agent_principals p ON p.principal_id=l.principal_id
+      WHERE p.agent_key='free-bridge-a'
+        AND l.action='agent_append_event'
+        AND l.task_id='FREE-BRIDGE-E2E-A'
+        AND l.transport_kind='human_operator'
+        AND l.outcome='success';
+    `);
+    assert.equal(auditCount,"1","The report must be attributed to A's separate human-operator connection");
+
+    const reportCount = scalar(`
+      SELECT count(*)::text
+      FROM private.agent_continuity_events
+      WHERE project_key='scrapercreator'
+        AND task_id='FREE-BRIDGE-E2E-A'
+        AND event_type='progress'
+        AND details->>'report' LIKE 'ChatGPT Free devolvió un resultado%';
+    `);
+    assert.equal(reportCount,"1","The manual ChatGPT response must be persisted in shared memory");
+
+    const checkpointCount = scalar(`
+      SELECT count(*)::text
+      FROM private.agent_continuity_checkpoints
+      WHERE project_key='scrapercreator'
+        AND active_task_id='FREE-BRIDGE-E2E-A'
+        AND status='in_progress';
+    `);
+    assert.equal(checkpointCount,"1","A's report submission should save a shared checkpoint");
+
+    console.log(JSON.stringify({
+      result:"passed",
+      auth_identities:2,
+      manual_free_prompt_handoff:"passed",
+      identity_isolation:"passed",
+      separate_task_leases:"passed",
+      active_lease_exclusion:"passed",
+      attributed_report_write:"passed",
+      checkpoint_write:"passed",
+      native_chatgpt_mcp_required:false,
+      openai_api_required:false,
+    },null,2));
+  } finally {
+    if (aSession?.context) await aSession.context.close();
+    if (bSession?.context) await bSession.context.close();
+    await browser.close();
+  }
+}
+main().catch(error=>{console.error(error instanceof Error?error.stack:String(error));process.exitCode=1;});

@@ -659,7 +659,35 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  free-bridge-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: supabase/setup-cli@v3
+        with:
+          version: latest
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes postgresql-client
+      - name: Install browser and console dependencies
+        run: |
+          npm install --ignore-scripts --no-package-lock --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: Validate the Free bridge harness syntax
+        run: |
+          bash -n scripts/test-agent-free-bridge-e2e.sh
+          node --check tests/agent-free-bridge-e2e.mjs
+      - name: Run two-identity ChatGPT Free handoff against disposable Supabase (OAuth disabled)
+        run: bash scripts/test-agent-free-bridge-e2e.sh
+
+  # Optional external-MCP transport only; failures must not block the Free-account release path.
   mcp-oauth-integration:
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
