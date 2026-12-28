@@ -66,6 +66,7 @@ psql "$DB_URL" -X -v ON_ERROR_STOP=1 -1 -f "$ROOT_DIR/supabase/migrations/202612
 psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261228102222_agent_task_acceptance_authority.sql"
 psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261228102532_agent_task_submission_lifecycle.sql"
 psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261228114448_agent_coordinator_review_queue.sql"
+psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261228191716_agent_report_batch_manifest.sql"
 
 npm --prefix "$ROOT_DIR/apps/agent-console" install --ignore-scripts --no-package-lock --no-audit --no-fund
 VITE_SUPABASE_URL="$API_URL" \
