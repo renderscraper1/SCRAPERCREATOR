@@ -511,13 +511,18 @@ BEGIN
     RAISE EXCEPTION 'active report manifest readback is not complete and bound to this lease: %', v_worker_manifest_final;
   END IF;
 
-  v_worker_status := public.agent_update_task_status(
-    'SC-API-WORKER-CANNOT-ACCEPT',
-    'submitted',
-    NULL,
-    (v_worker_claim->>'lease_generation')::bigint,
-    '20000000-0000-4000-8000-00000000001b'
-  );
+  BEGIN
+    v_worker_status := public.agent_update_task_status(
+      'SC-API-WORKER-CANNOT-ACCEPT',
+      'submitted',
+      NULL,
+      (v_worker_claim->>'lease_generation')::bigint,
+      '20000000-0000-4000-8000-00000000001b'
+    );
+  EXCEPTION WHEN OTHERS THEN
+    RAISE EXCEPTION 'worker submitted transition failed (SQLSTATE %): %; manifest readback=%',
+      SQLSTATE, SQLERRM, v_worker_manifest_final;
+  END;
 
   IF v_worker_status->>'status' IS DISTINCT FROM 'submitted' THEN
     RAISE EXCEPTION 'worker could not submit its task for coordinator review';
