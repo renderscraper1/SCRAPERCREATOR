@@ -104,11 +104,9 @@ GRANT SELECT, INSERT, UPDATE ON TABLE private.agent_report_batch_parts TO agent_
 GRANT USAGE ON SCHEMA private, public, extensions TO agent_gateway_owner;
 GRANT CREATE ON SCHEMA private, public TO agent_gateway_owner;
 GRANT EXECUTE ON FUNCTION extensions.digest(bytea, text) TO agent_gateway_owner;
+-- Existing gateway-owned helper functions already grant EXECUTE to their owner.
+-- Only the postgres-owned continuity event helper needs an explicit gateway grant.
 GRANT EXECUTE ON FUNCTION private.record_agent_continuity_event(text,text,text,jsonb,text,text,jsonb,text[]) TO agent_gateway_owner;
-GRANT EXECUTE ON FUNCTION private.agent_require_capability(text) TO agent_gateway_owner;
-GRANT EXECUTE ON FUNCTION private.agent_assert_task_lease(text,bigint,uuid) TO agent_gateway_owner;
-GRANT EXECUTE ON FUNCTION private.agent_begin_write_request(uuid,uuid,text,jsonb) TO agent_gateway_owner;
-GRANT EXECUTE ON FUNCTION private.agent_complete_write_request(uuid,uuid,jsonb) TO agent_gateway_owner;
 
 SET ROLE agent_gateway_owner;
 
