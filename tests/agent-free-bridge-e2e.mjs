@@ -256,7 +256,7 @@ async function main() {
       FROM private.agent_continuity_events
       WHERE project_key='scrapercreator'
         AND task_id='FREE-BRIDGE-E2E-A'
-        AND event_type='progress'
+        AND event_type IN ('progress','test_result')
         AND details->>'report' LIKE 'ChatGPT Free devolvió un resultado%';
     `);
     assert.equal(reportCount,"1","The manual ChatGPT response must be persisted in shared memory");
@@ -266,12 +266,16 @@ async function main() {
       FROM private.agent_continuity_checkpoints
       WHERE project_key='scrapercreator'
         AND active_task_id='FREE-BRIDGE-E2E-A'
-        AND status='in_progress';
+        AND status='handoff';
     `);
     assert.equal(checkpointCount,"1","A's report submission should save a shared checkpoint");
 
-    await aPage.getByRole("button",{name:"Liberar tarea"}).click();
-    await aPage.getByRole("status").filter({hasText:"Reserva liberada"}).waitFor({timeout:15000});
+    const submittedTask = scalar(`
+      SELECT status FROM private.agent_continuity_tasks
+      WHERE project_key='scrapercreator' AND task_id='FREE-BRIDGE-E2E-A';
+    `);
+    assert.equal(submittedTask,"submitted","report submission must enter review state rather than self-accept");
+
     const secondTab = await aSession.context.newPage();
     await secondTab.goto(`${APP_URL}/bridge`,{waitUntil:"domcontentloaded"});
     await secondTab.getByText("free-bridge-a",{exact:true}).waitFor({timeout:15000});
