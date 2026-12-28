@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { supabase, supabaseConfigReady } from "./supabase.js";
 import FreeBridgePage from "./FreeBridge.jsx";
+import CoordinatorReviewPage from "./CoordinatorReview.jsx";
 
 function safeNextPath(value, fallback = "/") {
   if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//")) {
@@ -388,6 +389,9 @@ function IdentityPage() {
               se utilizó en la conversación manual.
             </p>
             <a className="text-link" href="/bridge">Continuar a la consola de tareas</a>
+            {capabilities.includes("task.review.read") && (
+              <a className="text-link" href="/review">Abrir cola de revisión</a>
+            )}
           </>
         )}
 
@@ -412,6 +416,7 @@ export default function App() {
   if (path === "/login") return <LoginPage />;
   if (path === "/identity" || path === "/verify") return <IdentityPage />;
   if (path === "/bridge" || path === "/workspace") return <FreeBridgePage />;
+  if (path === "/review") return <CoordinatorReviewPage />;
   if (path === "/oauth/consent") return <ConsentPage />;
 
   return (
