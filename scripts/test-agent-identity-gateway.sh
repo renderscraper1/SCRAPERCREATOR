@@ -7,12 +7,13 @@ BASE_MIGRATION_FILE="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f 
 STARTUP_MIGRATION_FILE="$ROOT_DIR/supabase/migrations/20261228050000_superbrain_thin_bootstrap.sql"
 IDENTITY_MIGRATION_FILE="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_agent_identity_gateway.sql' -print -quit)"
 API_MIGRATION_FILE="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_agent_shared_brain_api.sql' -print -quit)"
-TEST_FILE="$ROOT_DIR/tests/database/agent-shared-brain-api.sql"
+REGISTRY_TEST_FILE="$ROOT_DIR/tests/database/agent-identity-gateway.sql"
+API_TEST_FILE="$ROOT_DIR/tests/database/agent-shared-brain-api.sql"
 TEST_DATABASE="scrapercreator_agent_identity_test"
 TEST_DATABASE_URL="${DATABASE_URL%/*}/$TEST_DATABASE"
 
-if [[ -z "$BASE_MIGRATION_FILE" || ! -f "$STARTUP_MIGRATION_FILE" || -z "$IDENTITY_MIGRATION_FILE" || -z "$API_MIGRATION_FILE" || ! -f "$TEST_FILE" ]]; then
-  echo "FAIL: continuity, startup, identity and authenticated API migrations plus shared-brain API regression SQL are required" >&2
+if [[ -z "$BASE_MIGRATION_FILE" || ! -f "$STARTUP_MIGRATION_FILE" || -z "$IDENTITY_MIGRATION_FILE" || -z "$API_MIGRATION_FILE" || ! -f "$REGISTRY_TEST_FILE" || ! -f "$API_TEST_FILE" ]]; then
+  echo "FAIL: continuity, startup, identity and API migrations plus registry and shared-brain API SQL regressions are required" >&2
   exit 1
 fi
 
@@ -67,6 +68,7 @@ psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$BASE_MIGRATION_FILE"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$STARTUP_MIGRATION_FILE"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$IDENTITY_MIGRATION_FILE"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$API_MIGRATION_FILE"
-psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$TEST_FILE"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$REGISTRY_TEST_FILE"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$API_TEST_FILE"
 
 echo "PASS: authenticated shared-brain API, identity binding, capability enforcement, lease fencing, idempotency, attributed writes and closed-by-default ACL"
