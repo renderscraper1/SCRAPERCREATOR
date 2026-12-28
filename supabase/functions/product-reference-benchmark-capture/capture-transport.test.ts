@@ -1,6 +1,8 @@
 import {
   CaptureError,
   fetchReferencePage,
+  makeResultMetadata,
+  type CaptureOutcome,
   type CaptureFetchDependencies,
   type CaptureJob,
 } from "./index.ts";
@@ -304,4 +306,58 @@ Deno.test("fetch timeout is retryable and resumes the same URL", async () => {
   );
   assert(error.resumeUrl === "https://shop.example.com/products/one",
     "A timeout retry must restart at the same page URL");
+});
+
+
+Deno.test("holdout capture metadata is always evaluation-only even without content restrictions", () => {
+  const outcome: Omit<CaptureOutcome, "metadata"> = {
+    status: "captured",
+    robotsStatus: "allowed",
+    finalUrl: "https://shop.example.com/products/one",
+    httpStatus: 200,
+    pageSha256: "a".repeat(64),
+    errorCode: null,
+    retryAfterSeconds: 0,
+    resumeUrl: null,
+  };
+  const holdoutJob = makeJob("https://shop.example.com/products/one", {
+    product_page_url_review: { evaluation_only: false },
+  });
+  const holdoutMetadata = makeResultMetadata(holdoutJob, outcome, [], Date.now());
+  assert(holdoutMetadata.evaluation_only === true,
+    "Every holdout capture must be marked evaluation-only regardless of robots content signals");
+  assert(holdoutMetadata.training_ingestion === "prohibited",
+    "Benchmark captures must never enter training ingestion");
+  assert(holdoutMetadata.product_extractions_written === false,
+    "Reference capture must not write product extractions");
+});
+
+Deno.test("train captures preserve content-based evaluation restrictions without inheriting holdout status", () => {
+  const outcome: Omit<CaptureOutcome, "metadata"> = {
+    status: "captured",
+    robotsStatus: "allowed",
+    finalUrl: "https://shop.example.com/products/one",
+    httpStatus: 200,
+    pageSha256: "b".repeat(64),
+    errorCode: null,
+    retryAfterSeconds: 0,
+    resumeUrl: null,
+  };
+  const unrestrictedTrainJob: CaptureJob = {
+    ...makeJob("https://shop.example.com/products/one", {
+      product_page_url_review: { evaluation_only: false },
+    }),
+    partition_name: "train",
+  };
+  const unrestricted = makeResultMetadata(unrestrictedTrainJob, outcome, [], Date.now());
+  assert(unrestricted.evaluation_only === false,
+    "Train partition must not be made evaluation-only solely because it uses the same capture worker");
+
+  const restrictedTrainJob: CaptureJob = {
+    ...unrestrictedTrainJob,
+    page_capture_metadata: { robots_audit: { content_signals: ["ai-train=no"] } },
+  };
+  const restricted = makeResultMetadata(restrictedTrainJob, outcome, [], Date.now());
+  assert(restricted.evaluation_only === true && restricted.ai_train_no === true,
+    "AI-train=no must remain evaluation-only in train partitions");
 });

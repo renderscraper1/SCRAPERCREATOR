@@ -179,7 +179,7 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
     .join("");
 }
 
-function makeResultMetadata(
+export function makeResultMetadata(
   job: CaptureJob,
   outcome: Omit<CaptureOutcome, "metadata">,
   policyObservations: Dict[],
@@ -199,7 +199,8 @@ function makeResultMetadata(
   const routeReview = job.page_capture_metadata?.product_page_url_review || {};
   const aiTrainNo = restrictions.aiTrainNo || previousCapture.ai_train_no === true;
   const aiInputNo = restrictions.aiInputNo || previousCapture.ai_input_no === true;
-  const evaluationOnly = restrictions.evaluationOnly ||
+  const evaluationOnly = job.partition_name === "holdout" ||
+    restrictions.evaluationOnly ||
     routeReview.evaluation_only === true ||
     previousCapture.evaluation_only === true ||
     aiTrainNo || aiInputNo;
