@@ -122,8 +122,7 @@ BEGIN
 
   RETURN jsonb_build_object('ok', true, 'registered', true);
 END;
-$function$
-
+$function$;
 
 REVOKE ALL ON FUNCTION public.agent_supervisor_register_hmac_secret(text)
   FROM PUBLIC, anon, authenticated, service_role;
