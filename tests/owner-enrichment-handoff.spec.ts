@@ -93,6 +93,27 @@ test("coordinator handoff authenticates domain ownership and publishes a digest-
   expect(centralMigration).toContain("status='result_queued'");
 });
 
+test("direct extraction requires explicit live Content-Signal permission before Gemini", async () => {
+  const source = await readFile(
+    resolve(process.cwd(), "supabase/functions/universal-product-extractor/index.ts"),
+    "utf8",
+  );
+  const start = source.indexOf("async function extractOne(");
+  const end = source.indexOf("async function enqueueProductEnrichment(", start);
+  expect(start).toBeGreaterThanOrEqual(0);
+  expect(end).toBeGreaterThan(start);
+  const extractOne = source.slice(start, end);
+
+  expect(extractOne).toContain(
+    "const aiInputAllowed = fetched.policy.allowed && hasExplicitAiInputPermission(contentSignals)",
+  );
+  expect(extractOne).toContain(
+    'const aiTrainAllowed = contentSignals.some((signal) => signal === "ai-train=yes")',
+  );
+  expect(extractOne).toContain("const ai = useAi && needsAi && aiInputAllowed");
+  expect(extractOne).not.toContain('!contentSignals.some((signal) => signal === "ai-input=no")');
+});
+
 test("coordinator enrichment never invokes Gemini for legacy excerpts without AI-input permission", async () => {
   const source = await readFile(
     resolve(process.cwd(), "supabase/functions/universal-product-extractor/index.ts"),
@@ -106,11 +127,14 @@ test("coordinator enrichment never invokes Gemini for legacy excerpts without AI
   expect(processQueue).toContain("robots_content_signal_ai_input_denied");
   expect(processQueue).toContain("page_excerpt:!aiInputAllowed&&effectiveMissing.length?String(job.page_excerpt||\"\"):\"\"");
 
-  expect(processQueue).toContain("let aiInputAllowed = job.ai_input_allowed === true");
+  expect(processQueue).toContain("let aiInputAllowed = false");
   expect(processQueue).toContain("await robotsPolicyForUrl(enrichmentUrl, ROBOTS_USER_AGENT)");
   expect(processQueue).toContain("hasExplicitAiInputPermission(livePolicy.contentSignals)");
+  expect(processQueue).toContain("if (job.ai_input_allowed !== aiInputAllowed)");
+  expect(processQueue).toContain("ai_input_allowed:aiInputAllowed");
   expect(processQueue).toContain("enrichment_ai_policy_persist_failed");
-  expect(processQueue).not.toContain("job.ai_input_allowed !== false");
+  expect(processQueue).not.toContain("let aiInputAllowed = job.ai_input_allowed === true");
+  expect(processQueue).not.toContain("if (aiInputAllowed) {");
   const materializerMigration = await readFile(
     resolve(process.cwd(), "supabase/migration-templates/distributed_enrichment_ai_policy.sql"),
     "utf8",
