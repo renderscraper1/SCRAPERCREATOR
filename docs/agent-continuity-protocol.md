@@ -142,6 +142,12 @@ Save a checkpoint at task transitions, after substantive implementation/verifica
 
 The database guarantees structured storage and provides a one-call task-scoped handoff packet. It cannot independently observe a ChatGPT conversation or force a model to call it after every message. Therefore each agent must execute the read handshake at session start and the write rules during work. Repository-level `AGENTS.md` repeats the requirement for code-agent sessions. Any future supported automation should call the same entry point rather than create a second memory system.
 
+## Isolated regression runner
+
+The implementation's database contract is exercised by `scripts/test-agent-startup-packet.sh`. It creates a dedicated disposable PostgreSQL database, applies the continuity baseline and startup-packet migration, runs `tests/database/agent-startup-packet.sql` as `service_role`, and drops the scratch database on exit. The SQL fixture itself rolls back its writes.
+
+The runner requires `DATABASE_URL` to identify a disposable PostgreSQL test service with permission to create and drop databases. Never point it at a linked Supabase project or any production database. The pull-request workflow runs it on its isolated PostgreSQL 17 service.
+
 ## Continuity acceptance criteria
 
 - One read-only call returns the exact assigned task, relevant checkpoint, task-filtered high/critical event summaries, health state and essential project guardrails.
