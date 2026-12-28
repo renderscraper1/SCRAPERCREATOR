@@ -41,14 +41,15 @@ async function createUser(label) {
   return { id: user.id, email, password };
 }
 
-function seed(a, b) {
+function seed(a, b, reviewer) {
   const sql = `
     INSERT INTO private.agent_continuity_state(project_key)
     VALUES ('scrapercreator') ON CONFLICT DO NOTHING;
 
     INSERT INTO private.agent_principals(agent_key,display_name,role_key) VALUES
-      ('free-bridge-a','Free Bridge A','coordinator'),
-      ('free-bridge-b','Free Bridge B','data_architect');
+      ('free-bridge-a','Free Bridge A','worker'),
+      ('free-bridge-b','Free Bridge B','data_architect'),
+      ('free-bridge-reviewer','Free Bridge Reviewer','coordinator');
 
     INSERT INTO private.agent_continuity_tasks
       (project_key,task_id,title,status,priority,objective,acceptance_gate,next_action,dependencies,source_refs,assigned_agent_key)
@@ -73,7 +74,8 @@ function seed(a, b) {
     SELECT p.principal_id,v.user_id,'human_operator',v.account_label
     FROM (VALUES
       ('free-bridge-a','${a.id}'::uuid,'Free ChatGPT operator A'),
-      ('free-bridge-b','${b.id}'::uuid,'Free ChatGPT operator B')
+      ('free-bridge-b','${b.id}'::uuid,'Free ChatGPT operator B'),
+      ('free-bridge-reviewer','${reviewer.id}'::uuid,'Free ChatGPT review coordinator')
     ) AS v(agent_key,user_id,account_label)
     JOIN private.agent_principals p ON p.agent_key=v.agent_key;
   `;
@@ -140,6 +142,22 @@ async function signIn(browser, user, expectedIdentity) {
   return { context, page, accessToken };
 }
 
+
+async function signInReview(browser, user, expectedIdentity) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  page.on("pageerror", (error) => {
+    throw new Error(`Coordinator review page error: ${error.message}`);
+  });
+  await page.goto(`${APP_URL}/login?next=%2Freview`, { waitUntil: "domcontentloaded" });
+  await page.getByLabel("Correo electrónico").fill(user.email);
+  await page.getByLabel("Contraseña").fill(user.password);
+  await page.getByRole("button", { name: "Ingresar" }).click();
+  await page.getByRole("heading", { name: "Cola de revisión" }).waitFor({ timeout: 20000 });
+  await page.getByText(expectedIdentity, { exact: true }).waitFor({ timeout: 10000 });
+  return { context, page };
+}
+
 async function browserRpc(page, { apiUrl, publishableKey, accessToken, functionName, args }) {
   return page.evaluate(async ({ apiUrl, publishableKey, accessToken, functionName, args }) => {
     const response = await fetch(`${apiUrl}/rest/v1/rpc/${functionName}`, {
@@ -168,10 +186,10 @@ function scalar(sql) {
 
 async function main() {
   const browser = await chromium.launch({ headless: true });
-  let aSession, bSession;
+  let aSession, bSession, reviewerSession;
   try {
-    const [a,b] = await Promise.all([createUser("a"), createUser("b")]);
-    seed(a,b);
+    const [a,b,reviewer] = await Promise.all([createUser("a"), createUser("b"), createUser("reviewer")]);
+    seed(a,b,reviewer);
     aSession = await signIn(browser,a,"Free Bridge A");
     const aPage = aSession.page;
     assert.equal(await aPage.locator(".task-row").filter({ hasText: "FREE-BRIDGE-E2E-A" }).count(),1);
@@ -276,6 +294,43 @@ async function main() {
     `);
     assert.equal(submittedTask,"submitted","report submission must enter review state rather than self-accept");
 
+    const workerReviewQueueDenied = await browserRpc(aPage, {
+      apiUrl: API_URL, publishableKey: PUBLISHABLE_KEY, accessToken: aSession.accessToken,
+      functionName: "agent_list_submitted_tasks", args: {p_limit:50},
+    });
+    assert.equal(workerReviewQueueDenied.ok,false,"a worker must not list the coordinator review queue");
+    assert.equal(workerReviewQueueDenied.body.code,"42501","review queue access must be denied by the server");
+    await aPage.goto(`${APP_URL}/review`,{waitUntil:"domcontentloaded"});
+    await aPage.getByRole("heading",{name:"Acceso restringido"}).waitFor({timeout:15000});
+
+    reviewerSession = await signInReview(browser,reviewer,"free-bridge-reviewer");
+    const reviewerPage = reviewerSession.page;
+    await reviewerPage.locator(".review-task").filter({hasText:"FREE-BRIDGE-E2E-A"})
+      .getByRole("button",{name:"Abrir informe"}).click();
+    await reviewerPage.locator(".review-report").getByText("ChatGPT Free devolvió un resultado", {exact:false})
+      .waitFor({timeout:15000});
+    await reviewerPage.getByText("legacy_sequence_only",{exact:true}).waitFor();
+    reviewerPage.once("dialog", dialog => dialog.accept());
+    await reviewerPage.getByRole("button",{name:"Aceptar informe"}).click();
+    await reviewerPage.getByRole("status").filter({hasText:"Informe aceptado"}).waitFor({timeout:15000});
+
+    const acceptedTask = scalar(`
+      SELECT status FROM private.agent_continuity_tasks
+      WHERE project_key='scrapercreator' AND task_id='FREE-BRIDGE-E2E-A';
+    `);
+    assert.equal(acceptedTask,"completed","the coordinator review UI must accept only after reading the complete report");
+
+    const reviewAuditCount = scalar(`
+      SELECT count(*)::text
+      FROM private.agent_activity_log l
+      JOIN private.agent_principals p ON p.principal_id=l.principal_id
+      WHERE p.agent_key='free-bridge-reviewer'
+        AND l.action='agent_review_submitted_task'
+        AND l.task_id='FREE-BRIDGE-E2E-A'
+        AND l.outcome='success';
+    `);
+    assert.equal(reviewAuditCount,"1","the accept decision must be attributed to the authenticated coordinator identity");
+
     const secondTab = await aSession.context.newPage();
     await secondTab.goto(`${APP_URL}/bridge`,{waitUntil:"domcontentloaded"});
     await secondTab.locator(".identity-card").filter({hasText:"free-bridge-a"}).waitFor({state:"visible",timeout:15000});
@@ -287,7 +342,10 @@ async function main() {
 
     console.log(JSON.stringify({
       result:"passed",
-      auth_identities:2,
+      auth_identities:3,
+      coordinator_review_queue_ui:"passed",
+      worker_review_access_denial:"passed",
+      report_acceptance_audit_attribution:"passed",
       manual_free_prompt_handoff:"passed",
       identity_isolation:"passed",
       separate_task_leases:"passed",
@@ -303,6 +361,7 @@ async function main() {
   } finally {
     if (aSession?.context) await aSession.context.close();
     if (bSession?.context) await bSession.context.close();
+    if (reviewerSession?.context) await reviewerSession.context.close();
     await browser.close();
   }
 }
