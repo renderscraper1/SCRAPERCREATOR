@@ -44,6 +44,8 @@ WHERE project_key = 'scrapercreator'
 COMMENT ON COLUMN private.agent_continuity_tasks.assigned_agent_key IS
   'Optional principal-level task assignment. NULL remains claimable by any agent with task.claim; non-NULL is enforced by list and claim RPCs.';
 
+-- Temporary and transaction-scoped: restore the original public-schema ACL before commit.
+GRANT CREATE ON SCHEMA public TO agent_gateway_owner;
 SET LOCAL ROLE agent_gateway_owner;
 
 CREATE OR REPLACE FUNCTION public.agent_list_claimable_tasks(p_limit integer DEFAULT 10)
@@ -350,3 +352,4 @@ GRANT EXECUTE ON FUNCTION public.agent_read_checkpoint(bigint)
   TO authenticated, service_role;
 
 RESET ROLE;
+REVOKE CREATE ON SCHEMA public FROM agent_gateway_owner;
