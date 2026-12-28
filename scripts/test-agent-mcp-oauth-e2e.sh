@@ -15,12 +15,12 @@ cleanup() {
     (cd "$WORK_DIR" && supabase stop --no-backup) >"$WORK_DIR/stop.log" 2>&1 || true
   fi
   if (( exit_code != 0 )); then
-    echo "=== Supabase local stack log (tail) ===" >&2
-    tail -n 100 "$WORK_DIR/start.log" 2>/dev/null || true
-    echo "=== Edge Function log (tail) ===" >&2
-    tail -n 100 "$WORK_DIR/functions.log" 2>/dev/null || true
-    echo "=== Agent console log (tail) ===" >&2
-    tail -n 80 "$WORK_DIR/console.log" 2>/dev/null || true
+    echo "=== Supabase local stack log (tail; tokens redacted) ===" >&2
+    tail -n 100 "$WORK_DIR/start.log" 2>/dev/null | sed -E 's/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/[JWT REDACTED]/g; s/sb_(secret|publishable)_[A-Za-z0-9_-]+/[API KEY REDACTED]/g' >&2 || true
+    echo "=== Edge Function log (tail; tokens redacted) ===" >&2
+    tail -n 100 "$WORK_DIR/functions.log" 2>/dev/null | sed -E 's/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/[JWT REDACTED]/g; s/sb_(secret|publishable)_[A-Za-z0-9_-]+/[API KEY REDACTED]/g' >&2 || true
+    echo "=== Agent console log (tail; tokens redacted) ===" >&2
+    tail -n 80 "$WORK_DIR/console.log" 2>/dev/null | sed -E 's/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/[JWT REDACTED]/g; s/sb_(secret|publishable)_[A-Za-z0-9_-]+/[API KEY REDACTED]/g' >&2 || true
   fi
   rm -rf "$WORK_DIR"
   exit "$exit_code"
@@ -33,6 +33,7 @@ mkdir -p \
 
 cp "$ROOT_DIR/tests/fixtures/mcp-oauth-e2e/config.toml" "$WORK_DIR/supabase/config.toml"
 cp "$ROOT_DIR/deno.json" "$WORK_DIR/deno.json"
+cp "$ROOT_DIR/package.json" "$WORK_DIR/package.json"
 cp "$ROOT_DIR/supabase/functions/agent-shared-brain-mcp/index.ts" \
   "$WORK_DIR/supabase/functions/agent-shared-brain-mcp/index.ts"
 
@@ -53,11 +54,11 @@ cp "$ROOT_DIR/supabase/migration-templates/agent_shared_brain_api.sql" \
   "$WORK_DIR/supabase/migrations/20261226003000_agent_shared_brain_api.sql"
 
 echo "Starting isolated Supabase Auth/Postgres/Kong/Edge Runtime stack with OAuth and ES256 defaults..."
+STACK_STARTED=1
 (
   cd "$WORK_DIR"
   supabase start --exclude realtime,storage,imgproxy,mailpit,studio,logflare,vector,supavisor
 ) >"$WORK_DIR/start.log" 2>&1
-STACK_STARTED=1
 
 (
   cd "$WORK_DIR"
@@ -121,6 +122,21 @@ wait_for_http() {
 
 wait_for_http "$API_URL/auth/v1/.well-known/openid-configuration" "200" "Supabase OAuth discovery"
 wait_for_http "http://127.0.0.1:3000/login" "200" "Agent sign-in and consent console"
+
+for _ in $(seq 1 90); do
+  mcp_status="$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+    -H "apikey: $PUBLISHABLE_KEY" -H "Content-Type: application/json" \
+    --data '{}' "$MCP_URL" || true)"
+  if [[ "$mcp_status" == "401" ]]; then
+    echo "Ready: MCP endpoint and protected-resource challenge"
+    break
+  fi
+  sleep 2
+done
+if [[ "\${mcp_status:-}" != "401" ]]; then
+  echo "MCP endpoint did not return its expected unauthenticated 401 challenge." >&2
+  exit 1
+fi
 
 node "$ROOT_DIR/tests/agent-mcp-oauth-e2e.mjs"
 
