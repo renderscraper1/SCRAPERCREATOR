@@ -506,6 +506,23 @@ jobs:
           cmp -s "$migration_file" supabase/migration-templates/agent_identity_gateway.sql
           echo "Generated agent identity gateway migration: $migration_file"
 
+      - name: Generate authenticated shared-brain API migration with the Supabase CLI
+        if: hashFiles('supabase/migration-templates/agent_shared_brain_api.sql') != ''
+        shell: bash
+        run: |
+          migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_agent_shared_brain_api.sql' -print -quit)"
+          if [[ -z "$migration_file" ]]; then
+            supabase migration new agent_shared_brain_api
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_agent_shared_brain_api.sql' -print -quit)"
+          fi
+          if [[ -z "$migration_file" ]]; then
+            echo "Supabase CLI did not create the shared-brain API migration" >&2
+            exit 1
+          fi
+          cp supabase/migration-templates/agent_shared_brain_api.sql "$migration_file"
+          cmp -s "$migration_file" supabase/migration-templates/agent_shared_brain_api.sql
+          echo "Generated authenticated shared-brain API migration: $migration_file"
+
       - name: Install PostgreSQL client
         run: |
           sudo apt-get update
@@ -614,6 +631,12 @@ jobs:
 
       - name: Test closed-by-default agent identity gateway registry on isolated PostgreSQL
         if: hashFiles('supabase/migration-templates/agent_identity_gateway.sql') != ''
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
+        run: bash scripts/test-agent-identity-gateway.sh
+
+      - name: Test authenticated shared-brain API on isolated PostgreSQL
+        if: hashFiles('supabase/migration-templates/agent_shared_brain_api.sql') != ''
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
         run: bash scripts/test-agent-identity-gateway.sh
