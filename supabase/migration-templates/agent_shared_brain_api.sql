@@ -17,6 +17,128 @@ VALUES
   ('worker', 'task.status.update')
 ON CONFLICT (role_key, capability) DO NOTHING;
 
+-- Dedicated function owner: no login, no membership for client roles, no RLS bypass.
+DO $role$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'agent_gateway_owner') THEN
+    CREATE ROLE agent_gateway_owner NOLOGIN NOBYPASSRLS;
+  ELSE
+    ALTER ROLE agent_gateway_owner NOLOGIN NOBYPASSRLS;
+  END IF;
+END;
+$role$;
+
+GRANT USAGE ON SCHEMA private, auth, public, extensions TO agent_gateway_owner;
+GRANT EXECUTE ON FUNCTION auth.uid() TO agent_gateway_owner;
+GRANT EXECUTE ON FUNCTION extensions.digest(bytea, text) TO agent_gateway_owner;
+
+GRANT SELECT ON TABLE
+  private.agent_roles,
+  private.agent_role_capabilities,
+  private.agent_principals,
+  private.agent_connections
+TO agent_gateway_owner;
+
+GRANT SELECT, INSERT, UPDATE ON TABLE
+  private.agent_task_leases,
+  private.agent_write_requests,
+  private.agent_continuity_state,
+  private.agent_continuity_tasks
+TO agent_gateway_owner;
+
+GRANT SELECT, INSERT ON TABLE
+  private.agent_activity_log,
+  private.agent_continuity_events,
+  private.agent_continuity_checkpoints
+TO agent_gateway_owner;
+
+GRANT USAGE, SELECT ON SEQUENCE
+  private.agent_continuity_checkpoints_checkpoint_id_seq
+TO agent_gateway_owner;
+
+GRANT EXECUTE ON FUNCTION private.get_agent_startup_packet(text, text)
+TO agent_gateway_owner;
+GRANT EXECUTE ON FUNCTION private.record_agent_continuity_event(text, text, text, jsonb, text, text, jsonb, text[])
+TO agent_gateway_owner;
+GRANT EXECUTE ON FUNCTION private.save_agent_continuity_checkpoint(text, jsonb)
+TO agent_gateway_owner;
+
+-- Registry table RLS policies: the dedicated function owner gets only required operations.
+DROP POLICY IF EXISTS agent_gateway_owner_select ON private.agent_roles;
+CREATE POLICY agent_gateway_owner_select ON private.agent_roles
+  FOR SELECT TO agent_gateway_owner USING (true);
+
+DROP POLICY IF EXISTS agent_gateway_owner_select ON private.agent_role_capabilities;
+CREATE POLICY agent_gateway_owner_select ON private.agent_role_capabilities
+  FOR SELECT TO agent_gateway_owner USING (true);
+
+DROP POLICY IF EXISTS agent_gateway_owner_select ON private.agent_principals;
+CREATE POLICY agent_gateway_owner_select ON private.agent_principals
+  FOR SELECT TO agent_gateway_owner USING (true);
+
+DROP POLICY IF EXISTS agent_gateway_owner_select ON private.agent_connections;
+CREATE POLICY agent_gateway_owner_select ON private.agent_connections
+  FOR SELECT TO agent_gateway_owner USING (true);
+
+DROP POLICY IF EXISTS agent_gateway_owner_select ON private.agent_task_leases;
+CREATE POLICY agent_gateway_owner_select ON private.agent_task_leases
+  FOR SELECT TO agent_gateway_owner USING (true);
+DROP POLICY IF EXISTS agent_gateway_owner_insert ON private.agent_task_leases;
+CREATE POLICY agent_gateway_owner_insert ON private.agent_task_leases
+  FOR INSERT TO agent_gateway_owner WITH CHECK (true);
+DROP POLICY IF EXISTS agent_gateway_owner_update ON private.agent_task_leases;
+CREATE POLICY agent_gateway_owner_update ON private.agent_task_leases
+  FOR UPDATE TO agent_gateway_owner USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS agent_gateway_owner_select ON private.agent_write_requests;
+CREATE POLICY agent_gateway_owner_select ON private.agent_write_requests
+  FOR SELECT TO agent_gateway_owner USING (true);
+DROP POLICY IF EXISTS agent_gateway_owner_insert ON private.agent_write_requests;
+CREATE POLICY agent_gateway_owner_insert ON private.agent_write_requests
+  FOR INSERT TO agent_gateway_owner WITH CHECK (true);
+DROP POLICY IF EXISTS agent_gateway_owner_update ON private.agent_write_requests;
+CREATE POLICY agent_gateway_owner_update ON private.agent_write_requests
+  FOR UPDATE TO agent_gateway_owner USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS agent_gateway_owner_select ON private.agent_activity_log;
+CREATE POLICY agent_gateway_owner_select ON private.agent_activity_log
+  FOR SELECT TO agent_gateway_owner USING (true);
+DROP POLICY IF EXISTS agent_gateway_owner_insert ON private.agent_activity_log;
+CREATE POLICY agent_gateway_owner_insert ON private.agent_activity_log
+  FOR INSERT TO agent_gateway_owner WITH CHECK (true);
+
+-- Continuity tables are reachable only through the dedicated gateway function role.
+DROP POLICY IF EXISTS agent_gateway_owner_select ON private.agent_continuity_state;
+CREATE POLICY agent_gateway_owner_select ON private.agent_continuity_state
+  FOR SELECT TO agent_gateway_owner USING (true);
+DROP POLICY IF EXISTS agent_gateway_owner_insert ON private.agent_continuity_state;
+CREATE POLICY agent_gateway_owner_insert ON private.agent_continuity_state
+  FOR INSERT TO agent_gateway_owner WITH CHECK (true);
+DROP POLICY IF EXISTS agent_gateway_owner_update ON private.agent_continuity_state;
+CREATE POLICY agent_gateway_owner_update ON private.agent_continuity_state
+  FOR UPDATE TO agent_gateway_owner USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS agent_gateway_owner_select ON private.agent_continuity_tasks;
+CREATE POLICY agent_gateway_owner_select ON private.agent_continuity_tasks
+  FOR SELECT TO agent_gateway_owner USING (true);
+DROP POLICY IF EXISTS agent_gateway_owner_update ON private.agent_continuity_tasks;
+CREATE POLICY agent_gateway_owner_update ON private.agent_continuity_tasks
+  FOR UPDATE TO agent_gateway_owner USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS agent_gateway_owner_select ON private.agent_continuity_events;
+CREATE POLICY agent_gateway_owner_select ON private.agent_continuity_events
+  FOR SELECT TO agent_gateway_owner USING (true);
+DROP POLICY IF EXISTS agent_gateway_owner_insert ON private.agent_continuity_events;
+CREATE POLICY agent_gateway_owner_insert ON private.agent_continuity_events
+  FOR INSERT TO agent_gateway_owner WITH CHECK (true);
+
+DROP POLICY IF EXISTS agent_gateway_owner_select ON private.agent_continuity_checkpoints;
+CREATE POLICY agent_gateway_owner_select ON private.agent_continuity_checkpoints
+  FOR SELECT TO agent_gateway_owner USING (true);
+DROP POLICY IF EXISTS agent_gateway_owner_insert ON private.agent_continuity_checkpoints;
+CREATE POLICY agent_gateway_owner_insert ON private.agent_continuity_checkpoints
+  FOR INSERT TO agent_gateway_owner WITH CHECK (true);
+
 CREATE OR REPLACE FUNCTION private.agent_actor_context()
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -1010,6 +1132,26 @@ GRANT EXECUTE ON FUNCTION public.agent_release_task_lease(text, bigint, uuid) TO
 GRANT EXECUTE ON FUNCTION public.agent_append_event(text, text, jsonb, text, bigint, jsonb, text[], uuid) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.agent_save_checkpoint(jsonb, bigint, uuid) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.agent_update_task_status(text, text, text, bigint, uuid) TO authenticated;
+
+-- Transfer function ownership after all definitions and grants are in place.
+-- Public wrappers now execute with this non-login, NOBYPASSRLS role rather than postgres.
+ALTER FUNCTION private.agent_actor_context() OWNER TO agent_gateway_owner;
+ALTER FUNCTION private.agent_require_capability(text) OWNER TO agent_gateway_owner;
+ALTER FUNCTION private.agent_assert_task_lease(text, bigint, uuid) OWNER TO agent_gateway_owner;
+ALTER FUNCTION private.agent_begin_write_request(uuid, uuid, text, jsonb) OWNER TO agent_gateway_owner;
+ALTER FUNCTION private.agent_complete_write_request(uuid, uuid, jsonb) OWNER TO agent_gateway_owner;
+
+ALTER FUNCTION public.agent_whoami() OWNER TO agent_gateway_owner;
+ALTER FUNCTION public.agent_startup_packet(text) OWNER TO agent_gateway_owner;
+ALTER FUNCTION public.agent_read_task(text) OWNER TO agent_gateway_owner;
+ALTER FUNCTION public.agent_read_event(uuid) OWNER TO agent_gateway_owner;
+ALTER FUNCTION public.agent_list_claimable_tasks(integer) OWNER TO agent_gateway_owner;
+ALTER FUNCTION public.agent_claim_task(text, uuid) OWNER TO agent_gateway_owner;
+ALTER FUNCTION public.agent_renew_task_lease(text, bigint, uuid) OWNER TO agent_gateway_owner;
+ALTER FUNCTION public.agent_release_task_lease(text, bigint, uuid) OWNER TO agent_gateway_owner;
+ALTER FUNCTION public.agent_append_event(text, text, jsonb, text, bigint, jsonb, text[], uuid) OWNER TO agent_gateway_owner;
+ALTER FUNCTION public.agent_save_checkpoint(jsonb, bigint, uuid) OWNER TO agent_gateway_owner;
+ALTER FUNCTION public.agent_update_task_status(text, text, text, bigint, uuid) OWNER TO agent_gateway_owner;
 
 COMMENT ON FUNCTION public.agent_whoami() IS 'Returns only the logical agent principal and the authenticated connection bound to auth.uid().';
 COMMENT ON FUNCTION public.agent_startup_packet(text) IS 'Read-only task-scoped startup packet for the authenticated agent.';
