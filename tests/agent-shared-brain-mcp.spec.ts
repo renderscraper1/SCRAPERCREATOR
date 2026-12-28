@@ -160,8 +160,9 @@ test("the primary agent console route supports personal ChatGPT Free through exp
   expect(freeBridgeSource).toContain('value="submitted"');
   expect(freeBridgeSource).toContain('status: targetStatus === "submitted" ? "handoff" : targetStatus');
   expect(freeBridgeSource).not.toMatch(/SERVICE_ROLE|SECRET_KEY|service_role|OPENAI_API_KEY/i);
-  expect(coordinatorReviewSource).toContain("integrity_level");
-  expect(coordinatorReviewSource).toContain("sha256_verified");
+  expect(coordinatorReviewSource).toContain("reportBatch.integrity_level");
+  expect(coordinatorReviewSource).toContain("legacy_sequence_only");
+  expect(coordinatorReviewSource).toContain("SHA-256 calculado");
   expect(freeBridgeStyles.length).toBeGreaterThan(1000);
   expect(agentConsoleReadme).toContain("ChatGPT Free manual handoff");
   expect(agentConsoleReadme).toContain("manual copy/paste bridge");
