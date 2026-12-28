@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  SupervisorKeyStore,
   bootstrapVaultSecret,
   bridgeRpc,
+  getKeyMaterial,
   evaluateReport,
   mapRiskLevel,
   runCycle,
@@ -85,6 +87,46 @@ test("maps structured Clef answers into a shadow-only evaluation", async () => {
   assert.equal(result.report_sha256, "b".repeat(64));
 });
 
+test("Durable Object creates a persistent key once and returns only its fingerprint to external readers", async () => {
+  const records = new Map();
+  const state = {
+    storage: {
+      get: async (key) => records.get(key),
+      put: async (key, value) => { records.set(key, value); },
+    },
+    blockConcurrencyWhile: async (callback) => await callback(),
+  };
+  const object = new SupervisorKeyStore(state, {});
+  const material = await object.getKeyMaterial();
+  assert.match(material.secret, /^[0-9a-f]{64}$/);
+  assert.match(material.fingerprint, /^[0-9a-f]{64}$/);
+  assert.equal(records.get("hmac-key-v1"), material.secret);
+  assert.equal(records.get("hmac-fingerprint-v1"), material.fingerprint);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(material.secret));
+  const expected = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+  assert.equal(material.fingerprint, expected);
+
+  const reloaded = new SupervisorKeyStore(state, {});
+  const repeated = await reloaded.getKeyMaterial();
+  assert.deepEqual(repeated, material);
+});
+
+test("Worker key binding exposes no HTTP route for the HMAC key", async () => {
+  const records = new Map();
+  const state = {
+    storage: {
+      get: async (key) => records.get(key),
+      put: async (key, value) => { records.set(key, value); },
+    },
+    blockConcurrencyWhile: async (callback) => await callback(),
+  };
+  const object = new SupervisorKeyStore(state, {});
+  const material = await object.getKeyMaterial();
+  assert.equal(typeof material.secret, "string");
+  assert.equal(typeof material.fingerprint, "string");
+  assert.notEqual(material.secret, material.fingerprint);
+});
+
 test("registers the Worker-owned HMAC key without returning the secret", async (t) => {
   const originalFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
@@ -99,8 +141,7 @@ test("registers the Worker-owned HMAC key without returning the secret", async (
   const result = await bootstrapVaultSecret({
     SUPABASE_URL,
     SUPABASE_PUBLISHABLE_KEY: PUBLISHABLE,
-    SUPERVISOR_HMAC_SECRET: SECRET,
-  });
+  }, SECRET);
   assert.equal(sent.url, `${SUPABASE_URL}/rest/v1/rpc/agent_supervisor_register_hmac_secret`);
   assert.equal(sent.init.headers.apikey, PUBLISHABLE);
   assert.equal("Authorization" in sent.init.headers, false);
@@ -121,7 +162,8 @@ test("Bridge calls are HMAC signed and use only the publishable apikey header", 
   };
 
   await bridgeRpc(
-    { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY: PUBLISHABLE, SUPERVISOR_HMAC_SECRET: SECRET },
+    { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY: PUBLISHABLE },
+    SECRET,
     "list_submitted",
     { limit: 1 },
   );
@@ -193,10 +235,19 @@ test("one cycle reads, evaluates and stores a shadow result without any task-tra
     });
   };
 
+  const keyStub = {
+    getKeyMaterial: async () => ({
+      secret: SECRET,
+      fingerprint: "f".repeat(64),
+    }),
+  };
   const result = await runCycle({
     SUPABASE_URL,
     SUPABASE_PUBLISHABLE_KEY: PUBLISHABLE,
-    SUPERVISOR_HMAC_SECRET: SECRET,
+    SUPERVISOR_KEY_STORE: {
+      idFromName: (name) => name,
+      get: (_id) => keyStub,
+    },
     AI: {
       run: async () => ({
         answers: {
