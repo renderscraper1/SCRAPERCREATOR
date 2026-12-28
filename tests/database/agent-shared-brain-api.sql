@@ -80,7 +80,7 @@ DECLARE
   v_event_id uuid;
   v_generation bigint;
   v_count integer;
-  v_actor_function_def text;
+  v_actor_function_source text;
 BEGIN
   -- The SECURITY DEFINER owner is a dedicated non-login role that cannot bypass RLS.
   IF NOT EXISTS (
@@ -115,10 +115,19 @@ BEGIN
     RAISE EXCEPTION 'public RPC must be SECURITY DEFINER owned by agent_gateway_owner';
   END IF;
 
-  v_actor_function_def := pg_catalog.pg_get_functiondef('private.agent_actor_context()'::regprocedure);
-  IF v_actor_function_def NOT LIKE '%current_setting(''request.jwt.claim.sub'', true)%'
-     OR v_actor_function_def NOT LIKE '%current_setting(''request.jwt.claims'', true)%'
-     OR v_actor_function_def LIKE '%auth.uid()%' THEN
+  -- Inspect pg_catalog rather than resolving a private-schema regprocedure as authenticated.
+  SELECT p.prosrc
+  INTO v_actor_function_source
+  FROM pg_catalog.pg_proc AS p
+  JOIN pg_catalog.pg_namespace AS n ON n.oid = p.pronamespace
+  WHERE n.nspname = 'private'
+    AND p.proname = 'agent_actor_context'
+    AND p.pronargs = 0;
+
+  IF v_actor_function_source IS NULL
+     OR v_actor_function_source NOT LIKE '%current_setting(''request.jwt.claim.sub'', true)%'
+     OR v_actor_function_source NOT LIKE '%current_setting(''request.jwt.claims'', true)%'
+     OR v_actor_function_source LIKE '%auth.uid()%' THEN
     RAISE EXCEPTION 'gateway identity must support both legacy and current PostgREST JWT claim settings without auth schema access';
   END IF;
 
