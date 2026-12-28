@@ -52,9 +52,10 @@ This is a product-availability constraint, not a reason to abandon the shared ga
 3. Supabase Auth issues the authenticated session; the client approves the MCP application's consent request.
 4. Every MCP tool call reaches the Edge Function with the user's access token.
 5. The Edge Function validates that token through `withSupabase({ auth: 'user' })`.
-6. The tool invokes a narrowly scoped API operation through the caller-scoped Supabase client.
-7. RLS and the database operation check the active principal, connection, role/capability and task lease.
-8. The operation writes an append-only attribution record in the same transaction as the state change.
+6. The tool invokes a typed public RPC through the caller-scoped Supabase client, forwarding the user's access token.
+7. The public RPC runs as a dedicated `agent_gateway_owner` database role (`NOLOGIN`, `NOBYPASSRLS`), derives the actor only from `auth.uid()`, and checks the active principal, connection and role capability.
+8. The dedicated role has only the required table privileges and explicit RLS policies; it is not a table owner, superuser, or RLS-bypass role. Direct table access remains denied to `anon` and `authenticated`.
+9. The RPC verifies the current lease/fencing generation for task-scoped writes and commits an append-only attribution record in the same transaction as the state change.
 
 The current Supabase guide requires an asymmetric JWT signing key (ES256 or RS256), an enabled OAuth 2.1 server, dynamic client registration, and a hosted consent screen. These are explicit deployment prerequisites to verify before any coordinator rollout. Dynamic client registration must be monitored; operators must be able to review and revoke client grants.
 
@@ -133,8 +134,12 @@ An agent cannot approve its own privileged action. Approval records bind the exa
 
 - Enable RLS on every exposed table. Keep identity, connection, lease, idempotency and activity tables in `private`.
 - Expose only a narrow, documented API surface to authenticated MCP callers.
-- Prefer `SECURITY INVOKER` operations using the authenticated caller's RLS-scoped client.
-- If a narrowly scoped `SECURITY DEFINER` helper is unavoidable, put it behind explicit authenticated-subject and capability checks, pin `search_path`, revoke default `PUBLIC`/anon execution and grant only the required role. Never use it as a shortcut around RLS.
+- Keep all registry and continuity tables in the unexposed `private` schema, with RLS enabled and direct table grants denied to `anon` and `authenticated`.
+- Because the shared memory tables are private and their existing grants are service-role-only, expose only a small allowlist of typed public RPCs to authenticated MCP callers.
+- Those RPCs use `SECURITY DEFINER` only under a dedicated `agent_gateway_owner` role that is `NOLOGIN` and `NOBYPASSRLS`; it is neither a table owner nor a member of a privileged role.
+- Grant that role only the required table operations and explicit RLS policies. Revoke temporary schema `CREATE` privileges after transferring function ownership. Do not let this role create objects or bypass RLS at runtime.
+- Every wrapper derives the actor from `auth.uid()`, checks connection/principal/role/capability state, validates a task lease/fencing generation for task-scoped writes, and writes attribution in the same transaction.
+- Pin every function's `search_path`, revoke default `PUBLIC`/anon execution, grant execute only to `authenticated`, and prohibit arbitrary SQL, table names, function names or JSON patches. Never expose service-role or secret keys to the client.
 - Never authorize with `raw_user_meta_data` / `user_metadata`.
 - Never ship Supabase secret keys to an MCP client. Backend secrets are stored in Supabase Function secrets and never echoed into logs or responses.
 - Redact Authorization headers, OAuth codes/tokens, credentials, and secret values from logs.
@@ -190,3 +195,10 @@ This phase does not capture ChatGPT transcripts automatically, claim to identify
 - OpenAI, [Connecting custom MCP servers in ChatGPT](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) (updated 2026-12-18): availability, OAuth, refresh-token and workspace controls.
 - OpenAI, [Hosting a plugin with ChatGPT Sites](https://help.openai.com/en/articles/20001547-hosting-a-plugin-with-chatgpt-sites): Sites/plugin availability and personal-account sharing limitation.
 - Supabase, [Managed authorization in ChatGPT](https://supabase.com/blog/2026-12-17-supabase-mcp-now-supports-managed-authorization-in-chatgpt) (2026-12-17): separate beta and plan requirements.
+
+
+## Implementation note — authenticated RPC façade
+
+The first implementation slice is in the stacked shared-brain API branch. It adds typed public RPCs for identity, startup packet, task/event reads, claimable task listing, atomic task claim, lease renewal/release, event append, checkpoint save and task status updates.
+
+The façade is intentionally `SECURITY DEFINER`, but its owner is a dedicated non-login `agent_gateway_owner` role with `NOBYPASSRLS`, minimal table grants and role-specific RLS policies. This avoids granting the ChatGPT/MCP client direct access to the `private` schema while also avoiding the much broader `postgres`/service-role execution context. The migration and contract tests run only in an isolated CI database until separately reviewed and deployed.
