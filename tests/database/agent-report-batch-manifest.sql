@@ -232,7 +232,8 @@ BEGIN
   );
 
   expected_report := 'Parte uno: Ñandú 🧪Parte dos: evidencia y lectura de vueltaParte tres: cierre 🟢';
-  expected_hash := encode(extensions.digest(convert_to(expected_report,'UTF8'),'sha256'),'hex');
+  -- Independently precomputed SHA-256 of the exact UTF-8 report above.
+  expected_hash := '0b06b73651d7bff51e22f55da069a6a303166a7f53c700cfd3e22f78d7e68c84';
   finalized := public.agent_finalize_report_batch(
     'REPORT-MANIFEST-QA-SUBMIT',lease_generation,
     '71000000-0000-4000-8000-000000000001',
@@ -299,7 +300,8 @@ DECLARE
   expected_report text := 'Parte uno: Ñandú 🧪Parte dos: evidencia y lectura de vueltaParte tres: cierre 🟢';
   expected_hash text;
 BEGIN
-  expected_hash := encode(extensions.digest(convert_to(expected_report,'UTF8'),'sha256'),'hex');
+  -- Independently precomputed SHA-256 of the exact UTF-8 report above.
+  expected_hash := '0b06b73651d7bff51e22f55da069a6a303166a7f53c700cfd3e22f78d7e68c84';
   visible_batch := public.agent_read_report_batch(
     'REPORT-MANIFEST-QA-SUBMIT','71000000-0000-4000-8000-000000000001'
   );
