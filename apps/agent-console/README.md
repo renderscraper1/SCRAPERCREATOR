@@ -31,3 +31,18 @@ The static host must rewrite `/login` and `/oauth/consent` to `/index.html` (SPA
 All `VITE_*` values are public browser configuration. Only the Supabase project URL and publishable key belong here. Never add a secret key, legacy `service_role` key, admin API token or server credential.
 
 User accounts are not created by this app. Provision each Auth user through an operator-only process, then bind that Auth subject to a principal/connection in the private registry. The frontend never chooses its role/capabilities; the database resolves them from the authenticated subject.
+
+
+## Render static hosting
+
+The repository root `render.yaml` defines this app as a Render static site:
+
+- Root directory: `apps/agent-console`
+- Build: `npm install --no-audit --no-fund && npm run build`
+- Publish directory: `dist/`
+- SPA rewrite: all paths resolve to `/index.html`
+- Browser environment: only `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY`
+
+Render static sites have no compute-instance charge, but they consume the workspace's included outbound bandwidth and build-pipeline minutes. Check the workspace allowance before publishing; static hosting is not a free unlimited backend. The blueprint does not create or deploy a service until an owner connects/synchronizes it in Render.
+
+Do not publish the site or configure OAuth `site_url` until the coordinator Auth OAuth server has been prepared and a test project is ready. The app can be built and previewed without connecting to production.
