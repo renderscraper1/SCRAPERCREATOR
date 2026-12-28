@@ -40,19 +40,6 @@ cp "$ROOT_DIR/supabase/functions/agent-shared-brain-mcp/index.ts" \
 # Generate a disposable ES256 JWK in the temporary project; never commit or reuse it.
 (cd "$WORK_DIR" && supabase gen signing-key --algorithm ES256)
 
-cat > "$WORK_DIR/supabase/migrations/20261225000000_mcp_oauth_e2e_extensions.sql" <<'SQL'
-CREATE SCHEMA IF NOT EXISTS extensions;
-CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
-SQL
-cp "$ROOT_DIR/supabase/migration-templates/agent_continuity_memory.sql" \
-  "$WORK_DIR/supabase/migrations/20261226000000_agent_continuity_memory.sql"
-cp "$ROOT_DIR/supabase/migrations/20261228050000_superbrain_thin_bootstrap.sql" \
-  "$WORK_DIR/supabase/migrations/20261226001000_superbrain_thin_bootstrap.sql"
-cp "$ROOT_DIR/supabase/migration-templates/agent_identity_gateway.sql" \
-  "$WORK_DIR/supabase/migrations/20261226002000_agent_identity_gateway.sql"
-cp "$ROOT_DIR/supabase/migration-templates/agent_shared_brain_api.sql" \
-  "$WORK_DIR/supabase/migrations/20261226003000_agent_shared_brain_api.sql"
-
 echo "Starting isolated Supabase Auth/Postgres/Kong/Edge Runtime stack with OAuth and ES256 defaults..."
 STACK_STARTED=1
 (
@@ -83,6 +70,20 @@ if [[ -z "$PUBLISHABLE_KEY" ]]; then
   exit 1
 fi
 export API_URL DB_URL PUBLISHABLE_KEY SERVICE_ROLE_KEY
+
+# Apply the exact committed SQL to the temporary local database as its postgres
+# superuser. "supabase start" uses its internal migration runner role, which is
+# intentionally not granted membership in agent_gateway_owner.
+cat > "$WORK_DIR/mcp-oauth-e2e-extensions.sql" <<'SQL'
+CREATE SCHEMA IF NOT EXISTS extensions;
+CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
+SQL
+echo "Applying isolated SCRAPERCREATOR migrations as local postgres..."
+psql "$DB_URL" -X -v ON_ERROR_STOP=1 -1 -f "$WORK_DIR/mcp-oauth-e2e-extensions.sql"
+psql "$DB_URL" -X -v ON_ERROR_STOP=1 -1 -f "$ROOT_DIR/supabase/migration-templates/agent_continuity_memory.sql"
+psql "$DB_URL" -X -v ON_ERROR_STOP=1 -1 -f "$ROOT_DIR/supabase/migrations/20261228050000_superbrain_thin_bootstrap.sql"
+psql "$DB_URL" -X -v ON_ERROR_STOP=1 -1 -f "$ROOT_DIR/supabase/migration-templates/agent_identity_gateway.sql"
+psql "$DB_URL" -X -v ON_ERROR_STOP=1 -1 -f "$ROOT_DIR/supabase/migration-templates/agent_shared_brain_api.sql"
 export MCP_URL="$API_URL/functions/v1/agent-shared-brain-mcp"
 
 npm --prefix "$ROOT_DIR" install --ignore-scripts --no-package-lock --no-audit --no-fund
