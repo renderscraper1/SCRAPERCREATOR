@@ -122,7 +122,7 @@ async function signIn(browser, user, expectedIdentity) {
   await page.getByRole("button", { name: "Ingresar" }).click();
   try {
     await page.getByRole("heading", { name: "Tareas disponibles" }).waitFor({ timeout: 20000 });
-    await page.locator(".review-identity").getByText(expectedIdentity, { exact: false }).waitFor({ timeout: 10000 });
+    await page.locator(".identity-card").getByText(expectedIdentity, { exact: true }).waitFor({ timeout: 10000 });
   } catch (error) {
     const current = new URL(page.url());
     const safeUrl = `${current.origin}${current.pathname}?keys=${[...current.searchParams.keys()].join(",")}`;
@@ -154,7 +154,7 @@ async function signInReview(browser, user, expectedIdentity) {
   await page.getByLabel("Contraseña").fill(user.password);
   await page.getByRole("button", { name: "Ingresar" }).click();
   await page.getByRole("heading", { name: "Cola de revisión" }).waitFor({ timeout: 20000 });
-  await page.getByText(expectedIdentity, { exact: true }).waitFor({ timeout: 10000 });
+  await page.locator(".review-identity").getByText(expectedIdentity, { exact: false }).waitFor({ timeout: 10000 });
   return { context, page };
 }
 
