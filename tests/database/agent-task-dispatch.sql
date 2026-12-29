@@ -170,14 +170,6 @@ BEGIN
   EXCEPTION WHEN SQLSTATE '42501' THEN
     NULL;
   END;
-  IF EXISTS (
-    SELECT 1 FROM private.agent_continuity_tasks
-    WHERE project_key = 'scrapercreator'
-      AND task_id = 'DISPATCH-QA-ATOMIC-ROLLBACK'
-  ) THEN
-    RAISE EXCEPTION 'invalid batch left a partially inserted task';
-  END IF;
-
   BEGIN
     PERFORM public.agent_dispatch_tasks(
       jsonb_build_array(
@@ -232,21 +224,6 @@ BEGIN
     NULL;
   END;
 
-  IF (SELECT count(*) FROM private.agent_continuity_tasks
-      WHERE project_key='scrapercreator'
-        AND task_id IN ('DISPATCH-QA-PARENT','DISPATCH-QA-CHILD')) <> 2 THEN
-    RAISE EXCEPTION 'expected dispatch task count does not match persisted rows';
-  END IF;
-  IF (SELECT count(*) FROM private.agent_activity_log
-      WHERE action='agent_dispatch_tasks'
-        AND task_id IN ('DISPATCH-QA-PARENT','DISPATCH-QA-CHILD')) <> 2 THEN
-    RAISE EXCEPTION 'per-task attributed dispatch activity was not recorded';
-  END IF;
-  IF (SELECT count(*) FROM private.agent_continuity_events
-      WHERE event_type='task_created'
-        AND task_id IN ('DISPATCH-QA-PARENT','DISPATCH-QA-CHILD')) <> 2 THEN
-    RAISE EXCEPTION 'task_created events were not recorded';
-  END IF;
 END;
 $coordinator$;
 
@@ -333,6 +310,33 @@ END;
 $observer$;
 
 RESET ROLE;
+
+DO $persistence$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM private.agent_continuity_tasks
+    WHERE project_key = 'scrapercreator'
+      AND task_id = 'DISPATCH-QA-ATOMIC-ROLLBACK'
+  ) THEN
+    RAISE EXCEPTION 'invalid batch left a partially inserted task';
+  END IF;
+  IF (SELECT count(*) FROM private.agent_continuity_tasks
+      WHERE project_key='scrapercreator'
+        AND task_id IN ('DISPATCH-QA-PARENT','DISPATCH-QA-CHILD')) <> 2 THEN
+    RAISE EXCEPTION 'expected dispatch task count does not match persisted rows';
+  END IF;
+  IF (SELECT count(*) FROM private.agent_activity_log
+      WHERE action='agent_dispatch_tasks'
+        AND task_id IN ('DISPATCH-QA-PARENT','DISPATCH-QA-CHILD')) <> 2 THEN
+    RAISE EXCEPTION 'per-task attributed dispatch activity was not recorded';
+  END IF;
+  IF (SELECT count(*) FROM private.agent_continuity_events
+      WHERE event_type='task_created'
+        AND task_id IN ('DISPATCH-QA-PARENT','DISPATCH-QA-CHILD')) <> 2 THEN
+    RAISE EXCEPTION 'task_created events were not recorded';
+  END IF;
+END;
+$persistence$;
 
 ROLLBACK;
 SELECT 'PASS: coordinator-only atomic task dispatch, active target discovery, role guard, dependency DAG, assignment, idempotency, rollback, audit rows and worker claim visibility' AS result;
