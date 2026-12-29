@@ -20,9 +20,9 @@ test("task dispatch RPC remains coordinator-only, atomic, dependency-safe and id
   expect(dispatchFunction).toContain("v_actor->>'role_key' IS DISTINCT FROM 'coordinator'");
   expect(dispatchFunction).toContain("private.agent_begin_write_request");
   expect(dispatchFunction).toContain("private.agent_complete_write_request");
-  expect(dispatchFunction).toContain("FOR UPDATE").toBeFalsy();
+  expect(dispatchFunction).not.toContain("FOR UPDATE");
   expect(dispatchFunction).toContain("WITH RECURSIVE");
-  expect(dispatchFunction).toContain("private.agent_task_leases");
+  expect(dispatchFunction).not.toContain("private.agent_task_leases");
   expect(dispatchFunction).toContain("agent_dispatch_tasks");
   expect(migration).toContain("DELETE FROM private.agent_role_capabilities");
   expect(migration).toContain("GRANT EXECUTE ON FUNCTION public.agent_dispatch_tasks(jsonb, uuid) TO authenticated");
