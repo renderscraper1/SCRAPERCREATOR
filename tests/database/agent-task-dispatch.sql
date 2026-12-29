@@ -34,6 +34,27 @@ ON CONFLICT (project_key) DO NOTHING;
 
 RESET ROLE;
 
+DO $policy$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_policies
+    WHERE schemaname = 'private'
+      AND tablename = 'agent_continuity_tasks'
+      AND policyname = 'agent_gateway_owner_dispatch_insert'
+      AND cmd = 'INSERT'
+      AND 'agent_gateway_owner' = ANY(roles)
+      AND with_check ILIKE '%project_key = ''scrapercreator''%'
+      AND with_check ILIKE '%status = ''queued''%'
+      AND with_check ILIKE '%assigned_agent_key IS NOT NULL%'
+      AND with_check ILIKE '%source_refs ? ''dispatched_by''%'
+      AND with_check ILIKE '%source_refs ? ''dispatch_request_id''%'
+  ) THEN
+    RAISE EXCEPTION 'dispatch RLS policy must be scoped to assigned, queued, provenance-marked tasks';
+  END IF;
+END;
+$policy$;
+
 DO $acl$
 BEGIN
   IF has_function_privilege('anon', 'public.agent_list_dispatch_targets()', 'EXECUTE')
