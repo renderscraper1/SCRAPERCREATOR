@@ -52,6 +52,70 @@ test("does not send over-sized reports to Workers AI", async () => {
   assert.equal(calls, 0);
 });
 
+test("accepts the exact 24,000-character boundary for shadow evaluation", async () => {
+  let calls = 0;
+  let observedLength = 0;
+  const reportText = "x".repeat(24000);
+  const result = await evaluateReport(
+    {
+      AI: {
+        run: async (_model, input) => {
+          calls++;
+          observedLength = input.state.untrusted_report.length;
+          return {
+            answers: {
+              gate_decision: {
+                choice: "accept",
+                confidence: 0.9,
+                probabilities: { accept: 0.94, return_for_revision: 0.03, escalate: 0.03 },
+              },
+              risk_level: { score: 0 },
+              unsupported_claims: { noul: 0.02 },
+            },
+          };
+        },
+      },
+    },
+    { task_id: "T-BOUNDARY", title: "Boundary test", objective: "Check inclusive limit", acceptance_gate: "Exact limit is allowed" },
+    { integrity_level: "sha256_verified", sha256: "e".repeat(64), report: reportText },
+  );
+
+  assert.equal(reportText.length, 24000);
+  assert.equal(calls, 1);
+  assert.equal(observedLength, 24000);
+  assert.equal(result.decision, "accept");
+  assert.equal(result.shadow_only, true);
+});
+
+test("fails closed for the real ATLAS report size and never sends it to Workers AI", async () => {
+  // Same UTF-16 code-unit and UTF-8 byte lengths as the submitted ATLAS report.
+  const reportText = "a".repeat(37123) + "á".repeat(416);
+  assert.equal(reportText.length, 37539);
+  assert.equal(new TextEncoder().encode(reportText).length, 37955);
+
+  let calls = 0;
+  const result = await evaluateReport(
+    {
+      AI: {
+        run: async () => {
+          calls++;
+          throw new Error("Workers AI must not be invoked for this report");
+        },
+      },
+    },
+    { task_id: "SC-ORCH-ARCH-001" },
+    { integrity_level: "sha256_verified", sha256: "d".repeat(64), report: reportText },
+  );
+
+  assert.equal(result.decision, "escalate");
+  assert.equal(result.risk_level, "high");
+  assert.match(result.rationale, /24000-character shadow-evaluation limit/);
+  assert.match(result.rationale, /no text was sent to the model/);
+  assert.equal(result.report_sha256, "d".repeat(64));
+  assert.equal(result.shadow_only, true);
+  assert.equal(calls, 0);
+});
+
 test("maps structured Clef answers into a shadow-only evaluation", async () => {
   let modelId;
   const result = await evaluateReport(
