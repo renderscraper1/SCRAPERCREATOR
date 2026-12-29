@@ -5,6 +5,8 @@ import "./coordinator-dispatch.css";
 const hasCapability = (actor, capability) =>
   Array.isArray(actor?.capabilities) && actor.capabilities.includes(capability);
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 function newDraftTask() {
   return {
     draftKey: crypto.randomUUID(),
@@ -15,6 +17,7 @@ function newDraftTask() {
     acceptance_gate: "",
     next_action: "",
     assigned_agent_key: "",
+    execution_spec_event_id: "",
     dependenciesText: "",
   };
 }
@@ -131,14 +134,16 @@ export default function CoordinatorDispatchPage() {
       acceptance_gate: row.acceptance_gate.trim(),
       next_action: row.next_action.trim(),
       assigned_agent_key: row.assigned_agent_key,
+      source_refs: { execution_spec_event_id: row.execution_spec_event_id.trim() },
       dependencies: parseDependencies(row.dependenciesText),
     }));
 
     if (tasks.some((task) =>
       !task.task_id || !task.title || !task.assigned_agent_key ||
+      !UUID_PATTERN.test(task.source_refs.execution_spec_event_id) ||
       !Number.isInteger(task.priority) || task.priority < 1 || task.priority > 5
     )) {
-      setError("Completá el ID, título, prioridad válida y agente asignado en cada tarea.");
+      setError("Completá ID, título, prioridad, agente asignado y un UUID válido del evento de ejecución almacenado en Bridge.");
       return;
     }
 
@@ -357,6 +362,20 @@ export default function CoordinatorDispatchPage() {
                   placeholder="Qué resultado concreto debe conseguir..."
                   disabled={working}
                 />
+              </label>
+              <label className="dispatch-full">
+                ID del evento de ejecución (execution_spec_event_id)
+                <input
+                  value={row.execution_spec_event_id}
+                  onChange={(event) => updateRow(row.draftKey, "execution_spec_event_id", event.target.value)}
+                  maxLength={36}
+                  placeholder="UUID del evento completo guardado en Bridge"
+                  required
+                  disabled={working}
+                />
+                <span className="dispatch-hint">
+                  Este vínculo permite que ATLAS recupere el prompt íntegro desde el mismo Bridge al iniciar la tarea.
+                </span>
               </label>
               <label className="dispatch-full">
                 Criterio de aceptación
