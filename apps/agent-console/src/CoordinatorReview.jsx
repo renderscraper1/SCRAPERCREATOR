@@ -247,6 +247,9 @@ export default function CoordinatorReviewPage() {
           <strong>{actor.principal.display_name}</strong>
           <span>{actor.principal.agent_key} · {actor.principal.role_key}</span>
           <a className="text-link" href="/bridge">Consola de tareas</a>
+          {hasCapability(actor, "task.dispatch") && (
+            <a className="text-link" href="/dispatch">Despachar tareas</a>
+          )}
           <button className="secondary" type="button" onClick={() => void signOut()}>Salir</button>
         </div>
       </header>
