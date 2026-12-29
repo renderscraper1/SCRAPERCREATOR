@@ -45,6 +45,9 @@ test("dispatch SQL regression runner covers atomicity, role boundary, cycles and
     "unknown dependency was accepted",
     "cyclic dependencies were accepted",
     "worker dispatched a task",
+    "assigned child was claimable before its dependency completed",
+    "assigned child did not become claimable after its dependency completed",
+    "service_role', 'public.agent_dispatch_tasks",
     "worker with an accidentally granted capability",
     "ROLLBACK;",
   ]) {
