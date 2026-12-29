@@ -348,8 +348,16 @@ BEGIN
   END IF;
   IF (SELECT count(*) FROM private.agent_activity_log
       WHERE action='agent_dispatch_tasks'
-        AND task_id IN ('DISPATCH-QA-PARENT','DISPATCH-QA-CHILD')) <> 2 THEN
-    RAISE EXCEPTION 'per-task attributed dispatch activity was not recorded';
+        AND connection_id = (
+          SELECT connection_id FROM private.agent_connections
+          WHERE auth_user_id = '71000000-0000-4000-8000-000000000001'
+        )
+        AND request_id = '72000000-0000-4000-8000-000000000001'
+        AND task_id IS NULL
+        AND details->>'task_count' = '2'
+        AND details->'tasks' @> '[{"task_id":"DISPATCH-QA-PARENT"},{"task_id":"DISPATCH-QA-CHILD"}]'::jsonb
+  ) <> 1 THEN
+    RAISE EXCEPTION 'one attributed batch activity with both task IDs was not recorded';
   END IF;
   IF (SELECT count(*) FROM private.agent_continuity_events
       WHERE event_type='task_created'
