@@ -58,7 +58,9 @@ $policy$;
 DO $acl$
 BEGIN
   IF has_function_privilege('anon', 'public.agent_list_dispatch_targets()', 'EXECUTE')
-     OR has_function_privilege('anon', 'public.agent_dispatch_tasks(jsonb, uuid)', 'EXECUTE') THEN
+     OR has_function_privilege('anon', 'public.agent_dispatch_tasks(jsonb, uuid)', 'EXECUTE')
+     OR has_function_privilege('service_role', 'public.agent_list_dispatch_targets()', 'EXECUTE')
+     OR has_function_privilege('service_role', 'public.agent_dispatch_tasks(jsonb, uuid)', 'EXECUTE') THEN
     RAISE EXCEPTION 'anonymous role must not execute task-dispatch RPCs';
   END IF;
   IF has_function_privilege('authenticated', 'public.agent_list_dispatch_targets()', 'EXECUTE') IS NOT TRUE
@@ -278,6 +280,40 @@ BEGIN
   END;
 END;
 $worker_a$;
+
+-- The actual assignee of the child must not see it as claimable until its parent completes.
+SELECT set_config('request.jwt.claim.sub', '71000000-0000-4000-8000-000000000003', true);
+DO $worker_b_dependency_gate$
+DECLARE
+  claimable jsonb;
+BEGIN
+  claimable := public.agent_list_claimable_tasks(50);
+  IF claimable @> '[{"task_id":"DISPATCH-QA-CHILD"}]'::jsonb THEN
+    RAISE EXCEPTION 'assigned child was claimable before its dependency completed';
+  END IF;
+END;
+$worker_b_dependency_gate$;
+
+RESET ROLE;
+SET LOCAL ROLE service_role;
+UPDATE private.agent_continuity_tasks
+SET status = 'completed',
+    completed_at = clock_timestamp(),
+    updated_at = clock_timestamp()
+WHERE project_key = 'scrapercreator'
+  AND task_id = 'DISPATCH-QA-PARENT';
+RESET ROLE;
+SET LOCAL ROLE authenticated;
+DO $worker_b_dependency_release$
+DECLARE
+  claimable jsonb;
+BEGIN
+  claimable := public.agent_list_claimable_tasks(50);
+  IF NOT (claimable @> '[{"task_id":"DISPATCH-QA-CHILD"}]'::jsonb) THEN
+    RAISE EXCEPTION 'assigned child did not become claimable after its dependency completed';
+  END IF;
+END;
+$worker_b_dependency_release$;
 
 -- Even if a future ACL mistake grants task.dispatch to a worker role, the RPC
 -- has an independent role_key guard and must remain coordinator-only.
