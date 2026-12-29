@@ -24,6 +24,9 @@ test("task dispatch RPC remains coordinator-only, atomic, dependency-safe and id
   expect(dispatchFunction).toContain("WITH RECURSIVE");
   expect(dispatchFunction).not.toContain("private.agent_task_leases");
   expect(dispatchFunction).toContain("agent_dispatch_tasks");
+  expect(migration).toContain("CREATE POLICY agent_gateway_owner_dispatch_insert");
+  expect(migration).toContain("source_refs ? 'dispatched_by'");
+  expect(migration).toContain("source_refs ? 'dispatch_request_id'");
   expect(migration).toContain("DELETE FROM private.agent_role_capabilities");
   expect(migration).toContain("GRANT EXECUTE ON FUNCTION public.agent_dispatch_tasks(jsonb, uuid) TO authenticated");
   expect(migration).not.toMatch(/GRANT EXECUTE ON FUNCTION public\.agent_dispatch_tasks\([^;]+\) TO [^;]*service_role/i);
