@@ -73,6 +73,6 @@ psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 --single-transaction -f "$MANIFE
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 --single-transaction -f "$ROOT_DIR/supabase/migrations/20261228192558_agent_report_batch_fk_indexes.sql"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 --single-transaction -f "$ROOT_DIR/supabase/migrations/20261228194156_agent_report_batch_payload_lease_generation.sql"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 --single-transaction -f "$DISPATCH_MIGRATION_FILE"
-psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 --single-transaction -f "$TEST_FILE"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$TEST_FILE"
 
 echo "PASS: isolated PostgreSQL coordinator task-dispatch regression suite"
