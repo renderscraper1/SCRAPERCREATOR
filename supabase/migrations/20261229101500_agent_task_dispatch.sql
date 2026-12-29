@@ -403,30 +403,6 @@ BEGIN
         updated_at = clock_timestamp()
     WHERE project_key = 'scrapercreator';
 
-    INSERT INTO private.agent_activity_log (
-      principal_id, connection_id, transport_kind, action,
-      project_key, task_id, request_id, outcome, details, source_refs
-    )
-    VALUES (
-      (v_actor->>'principal_id')::uuid,
-      v_connection_id,
-      v_actor->>'transport_kind',
-      'agent_dispatch_tasks',
-      'scrapercreator',
-      v_task_id,
-      p_request_id,
-      'success',
-      jsonb_build_object(
-        'task_id', v_task_id,
-        'priority', v_task.priority,
-        'assigned_agent_key', v_task.assigned_agent_key,
-        'dependencies', to_jsonb(v_task.dependencies),
-        'event_id', v_event_id,
-        'batch_size', v_task_count
-      ),
-      v_task.source_refs
-    );
-
     v_results := v_results || jsonb_build_array(
       jsonb_build_object(
         'task_id', v_task.task_id,
@@ -439,6 +415,32 @@ BEGIN
       )
     );
   END LOOP;
+
+  -- One request_id maps to one immutable audit row per connection.
+  -- Per-task provenance remains in each task_created event and the batch payload.
+  INSERT INTO private.agent_activity_log (
+    principal_id, connection_id, transport_kind, action,
+    project_key, task_id, request_id, outcome, details, source_refs
+  )
+  VALUES (
+    (v_actor->>'principal_id')::uuid,
+    v_connection_id,
+    v_actor->>'transport_kind',
+    'agent_dispatch_tasks',
+    'scrapercreator',
+    NULL,
+    p_request_id,
+    'success',
+    jsonb_build_object(
+      'task_count', v_task_count,
+      'tasks', v_results
+    ),
+    jsonb_build_object(
+      'dispatched_by', v_actor->>'agent_key',
+      'dispatch_request_id', p_request_id,
+      'task_ids', to_jsonb(v_task_ids)
+    )
+  );
 
   v_response := jsonb_build_object(
     'dispatched', true,
