@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-: "\${DATABASE_URL:?DATABASE_URL must point to the disposable PostgreSQL CI service}"
-ROOT_DIR="$(cd "$(dirname "\${BASH_SOURCE[0]}")/.." && pwd)"
+: "${DATABASE_URL:?DATABASE_URL must point to the disposable PostgreSQL CI service}"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BASE_MIGRATION_FILE="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_agent_continuity_memory.sql' -print -quit)"
 STARTUP_MIGRATION_FILE="$ROOT_DIR/supabase/migrations/20261228050000_superbrain_thin_bootstrap.sql"
 IDENTITY_MIGRATION_FILE="$ROOT_DIR/supabase/migration-templates/agent_identity_gateway.sql"
@@ -15,7 +15,7 @@ MANIFEST_MIGRATION_FILE="$ROOT_DIR/supabase/migrations/20261228191716_agent_repo
 DISPATCH_MIGRATION_FILE="$ROOT_DIR/supabase/migrations/20261229101500_agent_task_dispatch.sql"
 TEST_FILE="$ROOT_DIR/tests/database/agent-task-dispatch.sql"
 TEST_DATABASE="scrapercreator_task_dispatch_test"
-TEST_DATABASE_URL="\${DATABASE_URL%/*}/$TEST_DATABASE"
+TEST_DATABASE_URL="${DATABASE_URL%/*}/$TEST_DATABASE"
 
 if [[ -z "$BASE_MIGRATION_FILE" || ! -f "$STARTUP_MIGRATION_FILE" || ! -f "$IDENTITY_MIGRATION_FILE" || ! -f "$API_MIGRATION_FILE" || ! -f "$ASSIGNMENT_MIGRATION_FILE" || ! -f "$AUTHORITY_MIGRATION_FILE" || ! -f "$LIFECYCLE_MIGRATION_FILE" || ! -f "$REVIEW_MIGRATION_FILE" || ! -f "$MANIFEST_MIGRATION_FILE" || ! -f "$DISPATCH_MIGRATION_FILE" || ! -f "$TEST_FILE" ]]; then
   echo "FAIL: dispatch test requires continuity, identity, lifecycle, manifest and dispatch migrations plus the SQL regression file" >&2
