@@ -23,7 +23,7 @@ test("task dispatch RPC remains coordinator-only, atomic, dependency-safe and id
   expect(dispatchFunction).not.toContain("FOR UPDATE");
   expect(dispatchFunction).toContain("WITH RECURSIVE");
   expect(dispatchFunction).not.toContain("private.agent_task_leases");
-  expect(dispatchFunction).toContain("agent_dispatch_tasks");
+  expect(dispatchFunction).toContain("One request_id maps to one immutable audit row per connection.");
   expect(migration).toContain("CREATE POLICY agent_gateway_owner_dispatch_insert");
   expect(migration).toContain("source_refs ? 'dispatched_by'");
   expect(migration).toContain("source_refs ? 'dispatch_request_id'");
