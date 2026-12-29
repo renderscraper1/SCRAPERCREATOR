@@ -51,6 +51,27 @@ function seed(a, b, reviewer) {
       ('free-bridge-b','Free Bridge B','data_architect'),
       ('free-bridge-reviewer','Free Bridge Reviewer','coordinator');
 
+    INSERT INTO private.agent_continuity_events
+      (event_id,project_key,task_id,event_type,importance,summary,details,source_refs,tags)
+    VALUES
+      ('b7a30000-0000-4000-8000-000000000001','scrapercreator',NULL,'decision','high',
+       'Especificación estructurada para FREE-BRIDGE-E2E-A',
+       jsonb_build_object(
+         'record_kind','execution_spec',
+         'spec_id','FREE-BRIDGE-E2E-A',
+         'version',1,
+         'title','Validar handoff Free Bridge con especificación estructurada',
+         'objective','Comprobar que la consola carga la especificación completa desde un evento Bridge global vinculado por UUID.',
+         'context',jsonb_build_object('fixture','free-bridge-e2e'),
+         'acceptance_gate',jsonb_build_array('El prompt contiene las instrucciones completas del evento.'),
+         'operator_agent_key','free-bridge-a',
+         'operator_instructions',jsonb_build_array(
+           'STRUCTURED_SPEC_SENTINEL: incluir las instrucciones completas de esta especificación en el prompt copiado.',
+           'No simular escrituras ni atribuir acciones que no se hayan realizado.'
+         )
+       ),
+       '{}'::jsonb,ARRAY['execution_spec','free-bridge-e2e']);
+
     INSERT INTO private.agent_continuity_tasks
       (project_key,task_id,title,status,priority,objective,acceptance_gate,next_action,dependencies,source_refs,assigned_agent_key)
     VALUES
@@ -58,7 +79,7 @@ function seed(a, b, reviewer) {
        'Validar identidad y flujo de handoff de la primera cuenta gratuita.',
        'A copia un prompt con su identidad y guarda un informe atribuido.',
        'Copiar el prompt, probarlo en ChatGPT Free y devolver el resultado.',
-       ARRAY[]::text[],jsonb_build_object('fixture','free-bridge-e2e'),'free-bridge-a'),
+       ARRAY[]::text[],jsonb_build_object('fixture','free-bridge-e2e','execution_spec_event_id','b7a30000-0000-4000-8000-000000000001'),'free-bridge-a'),
       ('scrapercreator','FREE-BRIDGE-E2E-B','Tarea B dedicada','queued',1,
        'Validar que la segunda identidad conserva su propio contexto y lease.',
        'B reclama una tarea distinta sin acceder al lease de A.',
@@ -223,6 +244,7 @@ async function main() {
     const prompt = await aPage.evaluate(() => navigator.clipboard.readText());
     assert.ok(prompt.includes("free-bridge-a"),"A's prompt must contain A's authenticated identity");
     assert.ok(prompt.includes("FREE-BRIDGE-E2E-A"),"A's prompt must contain A's task-specific packet");
+    assert.ok(prompt.includes("STRUCTURED_SPEC_SENTINEL"),"A's prompt must include the complete structured Bridge execution specification");
     assert.ok(prompt.includes("No intentes simular escrituras"),"The prompt must prohibit pretending to write into shared memory");
     assert.ok(prompt.includes("ChatGPT Free"),"The prompt must explicitly direct the operator to the Free chat");
     assert.ok(prompt.includes("peg"),"The prompt must explain the manual report handoff");

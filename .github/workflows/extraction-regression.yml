@@ -1,7 +1,7 @@
 name: Extraction regression tests
 on:
   pull_request:
-    branches: [main, feat/agent-identity-gateway-rfc-20261228]
+    branches: [main, feat/agent-identity-gateway-rfc-20261228, fix/coordinator-self-review-guard-20261228]
     paths:
       - "supabase/functions/universal-product-extractor/**"
       - "supabase/functions/ean-reference-shadow-collector/**"
@@ -90,6 +90,10 @@ jobs:
       - run: npm install --ignore-scripts --no-package-lock --no-audit --no-fund
       - run: npx playwright install --with-deps chromium
       - run: npm test
+      - name: Test coordinator-only atomic task dispatch against isolated PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/scrapercreator_test
+        run: bash scripts/test-agent-task-dispatch.sh
       - name: Build the agent login and OAuth consent console
         run: |
           npm --prefix apps/agent-console install --ignore-scripts --no-package-lock --no-audit --no-fund

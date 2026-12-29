@@ -49,17 +49,53 @@ async function readTaskSpecification(task) {
     p_event_id: eventId,
   });
   if (error) return { data: null, error };
+
+  const details = data?.details;
+  const structuredInstructions = Array.isArray(details?.operator_instructions)
+    && details.operator_instructions.length > 0
+    && details.operator_instructions.every((instruction) =>
+      typeof instruction === "string" && instruction.trim()
+    );
+  const structuredSpecMatches =
+    details?.record_kind === "execution_spec" &&
+    details?.spec_id === task?.task_id &&
+    details?.operator_agent_key === task?.assigned_agent_key &&
+    typeof details?.objective === "string" &&
+    details.objective.trim() &&
+    Array.isArray(details?.acceptance_gate) &&
+    structuredInstructions;
+
+  // Specs may be stored as global, immutable Bridge events. In that format
+  // task_id is null, so bind the event through its explicit spec_id and
+  // operator_agent_key, while the task itself carries the exact event UUID.
+  const eventMatchesTask =
+    data?.task_id === task?.task_id ||
+    (data?.task_id == null && structuredSpecMatches);
+  const storedPrompt =
+    typeof details?.full_task_prompt === "string" && details.full_task_prompt.trim()
+      ? details.full_task_prompt
+      : "";
+  const completePrompt = storedPrompt || (
+    structuredSpecMatches ? JSON.stringify(details, null, 2) : ""
+  );
+
   if (
-    data?.task_id !== task?.task_id ||
-    typeof data?.details?.full_task_prompt !== "string" ||
-    !data.details.full_task_prompt.trim()
+    data?.event_id !== eventId ||
+    !eventMatchesTask ||
+    !completePrompt.trim()
   ) {
     return {
       data: null,
       error: new Error("La especificación completa no coincide con la tarea asignada o no está disponible."),
     };
   }
-  return { data, error: null };
+
+  return {
+    data: storedPrompt
+      ? data
+      : { ...data, details: { ...details, full_task_prompt: completePrompt } },
+    error: null,
+  };
 }
 
 function buildAgentPrompt(actor, task, packet, taskSpec) {
