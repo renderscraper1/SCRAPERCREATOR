@@ -9,6 +9,24 @@ DELETE FROM private.agent_role_capabilities
 WHERE capability = 'task.dispatch'
   AND role_key <> 'coordinator';
 
+-- The gateway role is a NOLOGIN SECURITY DEFINER owner, not the table owner.
+-- Keep its INSERT allowance narrower than the existing SELECT/UPDATE policies:
+-- only new queued, assigned tasks with explicit dispatch provenance may be inserted.
+DROP POLICY IF EXISTS agent_gateway_owner_dispatch_insert
+  ON private.agent_continuity_tasks;
+CREATE POLICY agent_gateway_owner_dispatch_insert
+  ON private.agent_continuity_tasks
+  FOR INSERT
+  TO agent_gateway_owner
+  WITH CHECK (
+    project_key = 'scrapercreator'
+    AND status = 'queued'
+    AND assigned_agent_key IS NOT NULL
+    AND blocker IS NULL
+    AND source_refs ? 'dispatched_by'
+    AND source_refs ? 'dispatch_request_id'
+  );
+
 GRANT USAGE ON SCHEMA private, public TO agent_gateway_owner;
 GRANT CREATE ON SCHEMA public TO agent_gateway_owner;
 
