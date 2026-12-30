@@ -25,9 +25,7 @@ Deno.serve(async (request: Request) => {
       },
     });
 
-    return await worker.fetch(
-      new Request("http://ed25519-poc.local/run", { method: "GET" }),
-    );
+    return await worker.fetch(request);
   } catch (error) {
     console.error("Failed to start Ed25519 POC user worker:", error);
     return Response.json({
