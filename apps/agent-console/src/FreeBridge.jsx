@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "./supabase.js";
+import { readSharedContextSnapshot } from "./context-pack.js";
 import "./free-bridge.css";
 
 const requestId = () => crypto.randomUUID();
@@ -59,9 +60,7 @@ async function readTaskSpecification(task) {
     return { data: null, error: null };
   }
 
-  const { data, error } = await supabase.rpc("agent_read_event", {
-    p_event_id: eventId,
-  });
+  const { data, error } = await supabase.rpc("agent_read_event", { p_event_id: eventId });
   if (error) return { data: null, error };
 
   const details = data?.details;
@@ -119,84 +118,20 @@ async function readTaskSpecification(task) {
       };
     }
 
-    const { data: snapshotEvent, error: snapshotError } = await supabase.rpc("agent_read_event", {
-      p_event_id: snapshotEventId,
-    });
-    if (snapshotError) return { data: null, error: snapshotError };
-
-    const snapshot = snapshotEvent?.details;
-    const contentUtf8 = snapshot?.content_utf8;
-    if (
-      snapshotEvent?.event_id !== snapshotEventId ||
-      snapshotEvent?.task_id != null ||
-      snapshotEvent?.event_type !== "decision" ||
-      snapshot?.record_kind !== "shared_context_snapshot" ||
-      snapshot?.snapshot_id !== snapshotEventId ||
-      Number(snapshot?.snapshot_version) !== 1 ||
-      snapshot?.provenance_kind !== "operator_attested" ||
-      snapshot?.coordinator_project_ref !== coordinatorRef ||
-      String(snapshot?.source_checkpoint_no) !== String(checkpointNo) ||
-      snapshotEvent?.source_refs?.coordinator_project_ref !== coordinatorRef ||
-      String(snapshotEvent?.source_refs?.source_checkpoint_no) !== String(checkpointNo) ||
-      snapshot?.content_sha256 !== snapshotSha ||
-      typeof contentUtf8 !== "string" ||
-      !contentUtf8.trim() ||
-      !Array.isArray(snapshot?.sources) ||
-      snapshot.sources.length < 3
-    ) {
-      return {
-        data: null,
-        error: new Error("El snapshot no coincide con las referencias de la tarea o su procedencia no es válida."),
-      };
-    }
-
-    let snapshotContent;
     try {
-      snapshotContent = JSON.parse(contentUtf8);
-    } catch {
+      sharedContextSnapshot = await readSharedContextSnapshot(supabase, {
+        eventId: snapshotEventId,
+        expectedSha: snapshotSha,
+        coordinatorRef,
+        checkpointNo: Number(checkpointNo),
+      });
+    } catch (snapshotError) {
       return {
         data: null,
-        error: new Error("El contenido UTF-8 del snapshot no es JSON válido."),
-      };
-    }
-    if (!snapshotContent || typeof snapshotContent !== "object" || Array.isArray(snapshotContent)) {
-      return {
-        data: null,
-        error: new Error("El contenido UTF-8 del snapshot debe ser un objeto JSON."),
-      };
-    }
-
-    const actualSha = await sha256Hex(contentUtf8);
-    if (actualSha !== snapshotSha) {
-      return {
-        data: null,
-        error: new Error("Falló la verificación SHA-256 del snapshot compartido. No se copiará el prompt."),
-      };
-    }
-
-    const validRelations = new Set([
-      "project_memory",
-      "agent_continuity_events",
-      "agent_continuity_checkpoints",
-      "agent_continuity_tasks",
-    ]);
-    const sourcesValid = snapshot.sources.every((source) =>
-      source?.provider === "supabase" &&
-      source?.project_ref === coordinatorRef &&
-      source?.schema === "private" &&
-      validRelations.has(source?.relation) &&
-      typeof source?.record_key === "string" &&
-      source.record_key.trim()
-    );
-    const requiredRelations = new Set(snapshot.sources.map((source) => source?.relation));
-    if (
-      !sourcesValid ||
-      !["project_memory", "agent_continuity_events", "agent_continuity_checkpoints"]
-        .every((relation) => requiredRelations.has(relation))
-    ) {
-      return {
-        data: null,
-        error: new Error("El snapshot no contiene referencias canónicas completas al Coordinator."),
+        error: new Error(
+          "No se pudo reconstruir y verificar el contexto compartido. No se copiará el prompt. " +
+          (snapshotError?.message || ""),
+        ),
       };
     }
 
@@ -211,16 +146,6 @@ async function readTaskSpecification(task) {
         error: new Error("La especificación de ejecución no está vinculada al mismo snapshot de la tarea."),
       };
     }
-
-    sharedContextSnapshot = {
-      event_id: snapshotEventId,
-      content_sha256: actualSha,
-      source_checkpoint_no: Number(checkpointNo),
-      coordinator_project_ref: coordinatorRef,
-      provenance_kind: snapshot.provenance_kind,
-      content_utf8: contentUtf8,
-      sources: snapshot.sources,
-    };
   }
 
   return {
@@ -257,15 +182,24 @@ function buildAgentPrompt(actor, task, packet, taskSpec) {
     source_checkpoint_no: specDetails.source_checkpoint_no,
   };
   const snapshot = taskSpec?.details?.shared_context_snapshot;
+  const snapshotDocument = snapshot?.artifact
+    ? [
+      `Artefacto: ${snapshot.artifact.id} · ${snapshot.artifact.version}`,
+      `SHA-256 global del documento: ${snapshot.artifact.content_sha256}`,
+      `Bytes UTF-8 reconstruidos: ${snapshot.artifact.content_bytes}`,
+      `Partes verificadas: ${snapshot.artifact.chunk_count}`,
+    ]
+    : ["Snapshot legado de un solo evento."];
   const snapshotSection = snapshot
     ? [
       "SNAPSHOT DE CONTEXTO COMPARTIDO VERIFICADO:",
-      `Evento Bridge: ${snapshot.event_id}`,
-      `SHA-256 UTF-8: ${snapshot.content_sha256}`,
+      `Evento raíz Bridge: ${snapshot.event_id}`,
+      `SHA-256 del manifiesto: ${snapshot.content_sha256}`,
       `Checkpoint Coordinator: ${snapshot.source_checkpoint_no}`,
       `Proyecto Coordinator: ${snapshot.coordinator_project_ref}`,
       "Proveniencia: operator_attested. Bridge verificó identidad del publicador, referencias y bytes; no existe todavía atestación criptográfica servidor-a-servidor del origen Coordinator.",
-      "Contenido UTF-8 exacto:",
+      ...snapshotDocument,
+      "Contenido UTF-8 exacto reconstruido y verificado:",
       snapshot.content_utf8,
     ].join("\n")
     : "Esta tarea es histórica y no referencia un snapshot compartido versionado.";

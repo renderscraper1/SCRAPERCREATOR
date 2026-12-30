@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "./supabase.js";
+import { COORDINATOR_PROJECT_REF, readSharedContextSnapshot } from "./context-pack.js";
 import "./coordinator-dispatch.css";
 
 const hasCapability = (actor, capability) =>
@@ -134,37 +135,61 @@ export default function CoordinatorDispatchPage() {
     if (working || !actor) return;
 
     let snapshotEnvelope;
+    let snapshotPayload = null;
+    let snapshotReference = null;
     try {
       snapshotEnvelope = JSON.parse(snapshotDraft);
     } catch {
-      setError("El snapshot debe ser un JSON válido con source_checkpoint_no, sources y content.");
-      return;
-    }
-    if (
-      !snapshotEnvelope ||
-      typeof snapshotEnvelope !== "object" ||
-      Array.isArray(snapshotEnvelope) ||
-      !Number.isInteger(snapshotEnvelope.source_checkpoint_no) ||
-      snapshotEnvelope.source_checkpoint_no < 1 ||
-      !Array.isArray(snapshotEnvelope.sources) ||
-      snapshotEnvelope.sources.length < 3 ||
-      !snapshotEnvelope.content ||
-      typeof snapshotEnvelope.content !== "object" ||
-      Array.isArray(snapshotEnvelope.content)
-    ) {
-      setError("El snapshot requiere un checkpoint positivo, al menos tres referencias canónicas y content como objeto JSON.");
+      setError("Pegá una referencia publicada de /context o un snapshot JSON pequeño.");
       return;
     }
 
-    const snapshotPayload = {
-      snapshot_version: 1,
-      source_checkpoint_no: snapshotEnvelope.source_checkpoint_no,
-      sources: snapshotEnvelope.sources,
-      content_utf8: JSON.stringify(snapshotEnvelope.content),
-    };
-    if (new TextEncoder().encode(snapshotPayload.content_utf8).length > 65536) {
-      setError("El contenido del snapshot supera el límite de 65.536 bytes.");
-      return;
+    const rootEventId = snapshotEnvelope?.published_snapshot_event_id;
+    const rootSha = snapshotEnvelope?.published_snapshot_sha256;
+    if (rootEventId || rootSha) {
+      if (
+        !UUID_PATTERN.test(rootEventId ?? "") ||
+        !/^[0-9a-f]{64}$/.test(rootSha ?? "") ||
+        snapshotEnvelope.coordinator_project_ref !== COORDINATOR_PROJECT_REF ||
+        !Number.isInteger(Number(snapshotEnvelope.source_checkpoint_no)) ||
+        Number(snapshotEnvelope.source_checkpoint_no) < 1
+      ) {
+        setError("La referencia del manifiesto publicado está incompleta o no es válida.");
+        return;
+      }
+      snapshotReference = {
+        eventId: rootEventId,
+        expectedSha: rootSha,
+        coordinatorRef: snapshotEnvelope.coordinator_project_ref,
+        checkpointNo: Number(snapshotEnvelope.source_checkpoint_no),
+      };
+    } else {
+      if (
+        !snapshotEnvelope ||
+        typeof snapshotEnvelope !== "object" ||
+        Array.isArray(snapshotEnvelope) ||
+        !Number.isInteger(snapshotEnvelope.source_checkpoint_no) ||
+        snapshotEnvelope.source_checkpoint_no < 1 ||
+        !Array.isArray(snapshotEnvelope.sources) ||
+        snapshotEnvelope.sources.length < 3 ||
+        !snapshotEnvelope.content ||
+        typeof snapshotEnvelope.content !== "object" ||
+        Array.isArray(snapshotEnvelope.content)
+      ) {
+        setError("El snapshot requiere checkpoint positivo, fuentes canónicas y content como objeto JSON.");
+        return;
+      }
+
+      snapshotPayload = {
+        snapshot_version: 1,
+        source_checkpoint_no: snapshotEnvelope.source_checkpoint_no,
+        sources: snapshotEnvelope.sources,
+        content_utf8: JSON.stringify(snapshotEnvelope.content),
+      };
+      if (new TextEncoder().encode(snapshotPayload.content_utf8).length > 65536) {
+        setError("El snapshot inline supera el límite de 65.536 bytes. Publicá el documento grande desde /context.");
+        return;
+      }
     }
 
     const tasks = rows.map((row) => ({
@@ -206,7 +231,7 @@ export default function CoordinatorDispatchPage() {
       return;
     }
 
-    const payloadKey = JSON.stringify({ snapshotPayload, tasks });
+    const payloadKey = JSON.stringify({ snapshotPayload, snapshotReference, tasks });
     if (!pendingRequest.current || pendingRequest.current.payloadKey !== payloadKey) {
       pendingRequest.current = {
         payloadKey,
@@ -224,26 +249,35 @@ export default function CoordinatorDispatchPage() {
 
     try {
       if (!pendingRequest.current.snapshot) {
-        const { data: snapshot, error: snapshotError } = await supabase.rpc(
-          "agent_publish_shared_context_snapshot",
-          {
-            p_snapshot: snapshotPayload,
-            p_request_id: pendingRequest.current.snapshotRequestId,
-          },
-        );
-        if (snapshotError) {
-          setError(formatError(snapshotError));
-          setWorking(false);
-          return;
-        }
-        if (
-          !snapshot?.published ||
-          !UUID_PATTERN.test(snapshot.snapshot_event_id ?? "") ||
-          !/^[0-9a-f]{64}$/.test(snapshot.content_sha256 ?? "")
-        ) {
-          setError("Bridge no devolvió una referencia verificable para el snapshot publicado.");
-          setWorking(false);
-          return;
+        let snapshot;
+        if (snapshotReference) {
+          const verified = await readSharedContextSnapshot(supabase, snapshotReference);
+          snapshot = {
+            published: true,
+            snapshot_event_id: verified.event_id,
+            content_sha256: verified.content_sha256,
+            source_checkpoint_no: verified.source_checkpoint_no,
+            artifact_sha256: verified.artifact?.content_sha256 ?? null,
+            artifact_bytes: verified.artifact?.content_bytes ?? null,
+            chunk_count: verified.artifact?.chunk_count ?? 1,
+          };
+        } else {
+          const { data, error: snapshotError } = await supabase.rpc(
+            "agent_publish_shared_context_snapshot",
+            {
+              p_snapshot: snapshotPayload,
+              p_request_id: pendingRequest.current.snapshotRequestId,
+            },
+          );
+          if (snapshotError) throw snapshotError;
+          snapshot = data;
+          if (
+            !snapshot?.published ||
+            !UUID_PATTERN.test(snapshot.snapshot_event_id ?? "") ||
+            !/^[0-9a-f]{64}$/.test(snapshot.content_sha256 ?? "")
+          ) {
+            throw new Error("Bridge no devolvió una referencia verificable para el snapshot publicado.");
+          }
         }
         pendingRequest.current.snapshot = snapshot;
       }
@@ -263,7 +297,8 @@ export default function CoordinatorDispatchPage() {
             "Instrucciones específicas:",
             ...task.operator_instructions.map((instruction, index) => `${index + 1}. ${instruction}`),
             "",
-            `Contexto compartido: snapshot ${snapshot.snapshot_event_id}, SHA-256 ${snapshot.content_sha256}, checkpoint ${snapshot.source_checkpoint_no}.`,
+            `Contexto compartido: snapshot ${snapshot.snapshot_event_id}, SHA-256 del manifiesto ${snapshot.content_sha256}, checkpoint ${snapshot.source_checkpoint_no}.`,
+            ...(snapshot.artifact_sha256 ? [`Documento reconstruido: SHA-256 ${snapshot.artifact_sha256}, ${snapshot.artifact_bytes} bytes, ${snapshot.chunk_count} parte(s).`] : []),
             "El prompt solo debe ser ejecutado por el operador autenticado al que Bridge asignó la tarea.",
           ].join("\n");
           const specDetails = {
@@ -482,7 +517,7 @@ export default function CoordinatorDispatchPage() {
           </div>
           <div className="dispatch-grid">
           <label className="dispatch-full">
-            Snapshot JSON con source_checkpoint_no, sources y content
+            Snapshot JSON pequeño o referencia publicada desde /context
             <textarea
               value={snapshotDraft}
               onChange={(event) => updateSnapshotDraft(event.target.value)}
@@ -493,7 +528,7 @@ export default function CoordinatorDispatchPage() {
               placeholder={'{\n  "source_checkpoint_no": 177,\n  "sources": [\n    {"provider":"supabase","project_ref":"dqbutacrhqqdlvcaheuh","schema":"private","relation":"project_memory","record_key":"scrapercreator"},\n    {"provider":"supabase","project_ref":"dqbutacrhqqdlvcaheuh","schema":"private","relation":"agent_continuity_events","record_key":"EVENT_UUID","source_event_id":"EVENT_UUID"},\n    {"provider":"supabase","project_ref":"dqbutacrhqqdlvcaheuh","schema":"private","relation":"agent_continuity_checkpoints","record_key":"177"}\n  ],\n  "content": {"project_id":"SC-AI-ECOSYSTEM-001","charter":{},"methodology":{},"checkpoint":{}}\n}'}
             />
             <span className="dispatch-hint">
-              Pegá únicamente contexto canónico ya leído del Coordinator. Bridge fija el SHA-256 de los bytes y registra el publicador; la procedencia queda operator_attested, no certificada criptográficamente entre bases.
+              Para documentos grandes, publicalos primero en <a href="/context">Publicar contexto</a>. Pegá aquí el JSON de referencia que genera esa pantalla; /dispatch verifica el manifiesto y reconstruye todas las partes antes de crear las tareas. Los snapshots inline pequeños siguen admitidos.
             </span>
           </label>
           </div>

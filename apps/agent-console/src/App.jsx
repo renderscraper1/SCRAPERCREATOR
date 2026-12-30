@@ -3,6 +3,7 @@ import { supabase, supabaseConfigReady } from "./supabase.js";
 import FreeBridgePage from "./FreeBridge.jsx";
 import CoordinatorReviewPage from "./CoordinatorReview.jsx";
 import CoordinatorDispatchPage from "./CoordinatorDispatch.jsx";
+import CoordinatorContextPublisherPage from "./CoordinatorContextPublisher.jsx";
 
 function safeNextPath(value, fallback = "/") {
   if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//")) {
@@ -390,6 +391,9 @@ function IdentityPage() {
               se utilizó en la conversación manual.
             </p>
             <a className="text-link" href="/bridge">Continuar a la consola de tareas</a>
+            {capabilities.includes("memory.snapshot.publish") && (
+              <a className="text-link" href="/context">Publicar contexto compartido</a>
+            )}
             {capabilities.includes("task.review.read") && (
               <a className="text-link" href="/review">Abrir cola de revisión</a>
             )}
@@ -419,6 +423,7 @@ export default function App() {
   if (path === "/bridge" || path === "/workspace") return <FreeBridgePage />;
   if (path === "/review") return <CoordinatorReviewPage />;
   if (path === "/dispatch") return <CoordinatorDispatchPage />;
+  if (path === "/context") return <CoordinatorContextPublisherPage />;
   if (path === "/oauth/consent") return <ConsentPage />;
 
   return (
