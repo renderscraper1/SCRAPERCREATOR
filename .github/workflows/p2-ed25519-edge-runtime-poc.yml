@@ -24,19 +24,30 @@ jobs:
       - name: Checkout isolated test branch
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
 
-      - name: Pull and identify the pinned Supabase Edge Runtime image
+      - name: Pull and verify the immutable Supabase Edge Runtime image
         env:
-          EDGE_RUNTIME_IMAGE: supabase/edge-runtime:v1.85.0
+          EDGE_RUNTIME_IMAGE: supabase/edge-runtime@sha256:fa409d30bcbefc469a0eebdd6a137c4160171ff5bf09e47ce83433238634a604
+          EXPECTED_RUNTIME_DIGEST: sha256:fa409d30bcbefc469a0eebdd6a137c4160171ff5bf09e47ce83433238634a604
         run: |
           set -euo pipefail
           docker pull --platform linux/amd64 "$EDGE_RUNTIME_IMAGE"
           docker image inspect "$EDGE_RUNTIME_IMAGE" --format 'Pulled image ID: {{.Id}}'
-          docker image inspect "$EDGE_RUNTIME_IMAGE" --format 'Registry digest(s): {{json .RepoDigests}}'
+          actual_digests="$(docker image inspect "$EDGE_RUNTIME_IMAGE" --format '{{json .RepoDigests}}')"
+          printf 'Registry digest(s): %s\n' "$actual_digests"
+          node -e '
+            const digests = JSON.parse(process.argv[1] || "[]");
+            const expected = process.argv[2];
+            if (!Array.isArray(digests) || !digests.some((value) => value.endsWith("@" + expected))) {
+              throw new Error("Pulled image does not match the required immutable digest: " + expected);
+            }
+            console.log("PASS: immutable runtime image digest verified");
+          ' "$actual_digests" "$EXPECTED_RUNTIME_DIGEST"
           docker run --rm --entrypoint edge-runtime "$EDGE_RUNTIME_IMAGE" --version
 
-      - name: Execute Ed25519 POC inside an isolated user worker
+      - name: Execute exact-domain Ed25519 POC inside an isolated user worker
         env:
-          EDGE_RUNTIME_IMAGE: supabase/edge-runtime:v1.85.0
+          EDGE_RUNTIME_IMAGE: supabase/edge-runtime@sha256:fa409d30bcbefc469a0eebdd6a137c4160171ff5bf09e47ce83433238634a604
+          EXPECTED_RUNTIME_DIGEST: sha256:fa409d30bcbefc469a0eebdd6a137c4160171ff5bf09e47ce83433238634a604
         run: |
           set -euo pipefail
 
@@ -46,6 +57,15 @@ jobs:
             docker rm -f "$container_name" >/dev/null 2>&1 || true
           }
           trap cleanup EXIT
+
+          actual_digests="$(docker image inspect "$EDGE_RUNTIME_IMAGE" --format '{{json .RepoDigests}}')"
+          node -e '
+            const digests = JSON.parse(process.argv[1] || "[]");
+            const expected = process.argv[2];
+            if (!digests.some((value) => value.endsWith("@" + expected))) {
+              throw new Error("Runtime image digest changed before execution");
+            }
+          ' "$actual_digests" "$EXPECTED_RUNTIME_DIGEST"
 
           docker run --detach \
             --name "$container_name" \
@@ -87,10 +107,16 @@ jobs:
               "tampered_payload_rejected",
               "wrong_domain_rejected",
               "wrong_public_key_rejected",
-              "deterministic_signature"
+              "deterministic_signature",
+              "domain_separator_terminal_byte_is_nul",
+              "domain_separator_hex_matches_contract",
+              "literal_backslash_zero_rejected"
             ];
             if (result.status !== "PASS") {
               throw new Error("Edge Runtime POC status was not PASS");
+            }
+            if (result.runtime?.deno !== "2.1.4") {
+              throw new Error("Unexpected Deno version: " + result.runtime?.deno);
             }
             for (const key of required) {
               if (result.checks?.[key] !== true) {
@@ -100,5 +126,9 @@ jobs:
             if (result.keys_persisted !== false || result.external_network_calls !== 0) {
               throw new Error("POC must not persist keys or make external network calls");
             }
-            console.log("PASS: all " + required.length + " Ed25519 checks passed in Deno " + result.runtime.deno);
+            if (result.jcs_tested !== false || result.strict_json_parser_tested !== false ||
+                result.cross_project_transport_tested !== false) {
+              throw new Error("POC scope flags are inconsistent");
+            }
+            console.log("PASS: all " + required.length + " exact-domain Ed25519 checks passed in Deno " + result.runtime.deno);
           ' "$response"
