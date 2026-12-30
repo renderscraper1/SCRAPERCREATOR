@@ -257,7 +257,7 @@ BEGIN
   PERFORM set_config('test.context_refresh.task_updated_at',v_updated::text,true);
   PERFORM set_config('test.context_refresh.worker_agent_key',v_worker.agent_key,true);
   PERFORM set_config('test.context_refresh.original_metadata',
-    '{"review":{"decision":"previously_returned","reason":"historical record"}}',true);
+    '{"decision":"previously_returned","reason":"historical record"}',true);
 END;
 $task_fixture$;
 
