@@ -150,8 +150,8 @@ END;
 $publish_fixture$;
 
 RESET ROLE;
-SET LOCAL ROLE service_role;
 
+-- The test connection owns the disposable schema; seed immutable report evidence as that owner.
 DO $task_fixture$
 DECLARE
   v_task_id constant text := 'CONTEXT-REFRESH-QA-TASK';
