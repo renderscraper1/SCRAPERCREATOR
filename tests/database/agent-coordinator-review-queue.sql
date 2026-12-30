@@ -101,9 +101,7 @@ BEGIN
   IF has_function_privilege('service_role', 'public.agent_review_submitted_task(text, uuid, text, text, uuid)', 'EXECUTE') THEN
     RAISE EXCEPTION 'service_role must not have EXECUTE on the authenticated coordinator decision RPC';
   END IF;
-  IF has_function_privilege('service_role', 'public.agent_review_submitted_task(text, uuid, text, text, uuid)', 'EXECUTE') THEN
-    RAISE EXCEPTION 'service_role must not have EXECUTE on the authenticated coordinator decision RPC';
-  END IF;
+
 END;
 $review_acl$;
 
