@@ -13,6 +13,9 @@ LIFECYCLE_MIGRATION_FILE="$ROOT_DIR/supabase/migrations/20261228102532_agent_tas
 REVIEW_MIGRATION_FILE="$ROOT_DIR/supabase/migrations/20261228114448_agent_coordinator_review_queue.sql"
 REVIEW_ACL_MIGRATION_FILE="$(find "$ROOT_DIR/supabase/migrations" -maxdepth 1 -type f -name '*_agent_review_rpc_service_role_acl.sql' -print -quit)"
 MANIFEST_MIGRATION_FILE="$ROOT_DIR/supabase/migrations/20261228191716_agent_report_batch_manifest.sql"
+SNAPSHOT_MIGRATION_FILE="$ROOT_DIR/supabase/migrations/20261230010000_agent_context_snapshots.sql"
+ACCEPTED_EVIDENCE_MIGRATION_FILE="$ROOT_DIR/supabase/migrations/20261230015059_agent_accepted_report_evidence.sql"
+GATEWAY_SCHEMA_REVOKE_MIGRATION_FILE="$ROOT_DIR/supabase/migrations/20261230022923_agent_gateway_owner_schema_create_revoke.sql"
 REVIEW_TEST_FILE="$ROOT_DIR/tests/database/agent-coordinator-review-queue.sql"
 MANIFEST_TEST_FILE="$ROOT_DIR/tests/database/agent-report-batch-manifest.sql"
 REGISTRY_TEST_FILE="$ROOT_DIR/tests/database/agent-identity-gateway.sql"
@@ -20,7 +23,7 @@ API_TEST_FILE="$ROOT_DIR/tests/database/agent-shared-brain-api.sql"
 TEST_DATABASE="scrapercreator_agent_identity_test"
 TEST_DATABASE_URL="${DATABASE_URL%/*}/$TEST_DATABASE"
 
-if [[ -z "$BASE_MIGRATION_FILE" || ! -f "$STARTUP_MIGRATION_FILE" || -z "$IDENTITY_MIGRATION_FILE" || -z "$API_MIGRATION_FILE" || ! -f "$ASSIGNMENT_MIGRATION_FILE" || ! -f "$AUTHORITY_MIGRATION_FILE" || ! -f "$LIFECYCLE_MIGRATION_FILE" || ! -f "$REVIEW_MIGRATION_FILE" || -z "$REVIEW_ACL_MIGRATION_FILE" || ! -f "$REVIEW_ACL_MIGRATION_FILE" || ! -f "$MANIFEST_MIGRATION_FILE" || ! -f "$REVIEW_TEST_FILE" || ! -f "$MANIFEST_TEST_FILE" || ! -f "$REGISTRY_TEST_FILE" || ! -f "$API_TEST_FILE" ]]; then
+if [[ -z "$BASE_MIGRATION_FILE" || ! -f "$STARTUP_MIGRATION_FILE" || -z "$IDENTITY_MIGRATION_FILE" || -z "$API_MIGRATION_FILE" || ! -f "$ASSIGNMENT_MIGRATION_FILE" || ! -f "$AUTHORITY_MIGRATION_FILE" || ! -f "$LIFECYCLE_MIGRATION_FILE" || ! -f "$REVIEW_MIGRATION_FILE" || -z "$REVIEW_ACL_MIGRATION_FILE" || ! -f "$REVIEW_ACL_MIGRATION_FILE" || ! -f "$MANIFEST_MIGRATION_FILE" || ! -f "$SNAPSHOT_MIGRATION_FILE" || ! -f "$ACCEPTED_EVIDENCE_MIGRATION_FILE" || ! -f "$GATEWAY_SCHEMA_REVOKE_MIGRATION_FILE" || ! -f "$REVIEW_TEST_FILE" || ! -f "$MANIFEST_TEST_FILE" || ! -f "$REGISTRY_TEST_FILE" || ! -f "$API_TEST_FILE" ]]; then
   echo "FAIL: continuity, startup, identity, review ACL and API migrations plus registry, review-queue, manifest and shared-brain SQL regressions are required" >&2
   exit 1
 fi
@@ -82,6 +85,9 @@ psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$LIFECYCLE_MIGRATION_FILE"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$REVIEW_MIGRATION_FILE"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$REVIEW_ACL_MIGRATION_FILE"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$MANIFEST_MIGRATION_FILE"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$SNAPSHOT_MIGRATION_FILE"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ACCEPTED_EVIDENCE_MIGRATION_FILE"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$GATEWAY_SCHEMA_REVOKE_MIGRATION_FILE"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261228192558_agent_report_batch_fk_indexes.sql"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$ROOT_DIR/supabase/migrations/20261228194156_agent_report_batch_payload_lease_generation.sql"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$REGISTRY_TEST_FILE"
