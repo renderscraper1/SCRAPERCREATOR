@@ -50,7 +50,9 @@ The browser can only call the narrow authenticated RPC API. It does not receive 
 - Do not put Supabase secret/service-role keys, provider API keys or admin tokens in any `VITE_*` browser variable. Only the project URL and publishable key are public browser configuration.
 - Use the existing free-tier Supabase project only within its available quota. Do not enable paid compute, upgrade a project or create a paid branch.
 - No hosting provider or production OAuth deployment is configured by this app. A public, no-cost static-hosting path must be validated before launch; do not provision Render or another paid service.
-- Local browser storage only remembers the active task ID and lease generation. Server-side identity, authorization, lease ownership and audit records remain authoritative.
+- Supabase Auth session persistence is enabled with `persistSession: true`; the Supabase client manages its authenticated browser session storage.
+- Separately, the Free Bridge stores only the active `task_id` and `lease_generation` in its own per-agent `localStorage` key so a page reload can attempt to renew the lease. It does not store report text in that recovery key.
+- Neither browser-side item grants authority: the server re-derives the principal, role and capabilities from the authenticated session, and verifies lease ownership and fencing generation on every write.
 
 ## Build
 
