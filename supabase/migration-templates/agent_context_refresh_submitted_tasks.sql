@@ -2,6 +2,10 @@
 -- This is a distinct operation from accepting or returning a report.
 -- Apply only after the exact-head isolated PostgreSQL and preview checks pass.
 
+-- The dedicated function owner is denied CREATE on public outside migrations.
+-- Grant it only for the duration of this migration, then revoke it below.
+GRANT CREATE ON SCHEMA public TO agent_gateway_owner;
+
 SET ROLE agent_gateway_owner;
 
 CREATE OR REPLACE FUNCTION public.agent_refresh_submitted_task_context(
@@ -665,3 +669,14 @@ GRANT EXECUTE ON FUNCTION public.agent_refresh_submitted_task_context(
 ) TO authenticated;
 
 RESET ROLE;
+
+-- Do not leave the dedicated function owner with schema-level CREATE.
+REVOKE CREATE ON SCHEMA public FROM agent_gateway_owner;
+
+DO $schema_acl$
+BEGIN
+  IF has_schema_privilege('agent_gateway_owner', 'public', 'CREATE') THEN
+    RAISE EXCEPTION 'agent_gateway_owner must not retain CREATE on schema public';
+  END IF;
+END;
+$schema_acl$;
