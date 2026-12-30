@@ -1,0 +1,104 @@
+name: Temporary P2 Ed25519 Supabase Edge Runtime POC
+
+on:
+  push:
+    branches:
+      - test/p2-ed25519-edge-runtime-20261230
+    paths:
+      - "p2-edge-runtime-poc/**"
+      - ".github/workflows/p2-ed25519-edge-runtime-poc.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: p2-ed25519-edge-runtime-poc
+  cancel-in-progress: true
+
+jobs:
+  ed25519-user-worker-poc:
+    name: Ed25519 WebCrypto inside Supabase Edge Runtime user worker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout isolated test branch
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+
+      - name: Pull and identify the pinned Supabase Edge Runtime image
+        env:
+          EDGE_RUNTIME_IMAGE: supabase/edge-runtime:v1.85.0
+        run: |
+          set -euo pipefail
+          docker pull --platform linux/amd64 "$EDGE_RUNTIME_IMAGE"
+          docker image inspect "$EDGE_RUNTIME_IMAGE" --format 'Pulled image ID: {{.Id}}'
+          docker image inspect "$EDGE_RUNTIME_IMAGE" --format 'Registry digest(s): {{json .RepoDigests}}'
+          docker run --rm --entrypoint edge-runtime "$EDGE_RUNTIME_IMAGE" --version
+
+      - name: Execute Ed25519 POC inside an isolated user worker
+        env:
+          EDGE_RUNTIME_IMAGE: supabase/edge-runtime:v1.85.0
+        run: |
+          set -euo pipefail
+
+          container_name="sc-p2-ed25519-runtime-poc"
+          cleanup() {
+            docker logs "$container_name" 2>&1 || true
+            docker rm -f "$container_name" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker run --detach \
+            --name "$container_name" \
+            --publish 127.0.0.1:9000:9000 \
+            --volume "$GITHUB_WORKSPACE/p2-edge-runtime-poc:/p2-edge-runtime-poc:ro" \
+            --workdir /p2-edge-runtime-poc \
+            "$EDGE_RUNTIME_IMAGE" \
+            start --ip 0.0.0.0 --port 9000 \
+            --main-service /p2-edge-runtime-poc/main
+
+          ready="false"
+          for attempt in $(seq 1 45); do
+            if curl --silent --show-error --fail http://127.0.0.1:9000/healthz >/dev/null; then
+              ready="true"
+              break
+            fi
+            sleep 1
+          done
+
+          if [[ "$ready" != "true" ]]; then
+            echo "::error::Supabase Edge Runtime did not become healthy."
+            docker logs "$container_name" 2>&1 || true
+            exit 1
+          fi
+
+          response="$(curl --silent --show-error --fail http://127.0.0.1:9000/poc)"
+          echo "User-worker POC response:"
+          printf '%s\n' "$response"
+
+          node --input-type=commonjs -e '
+            const result = JSON.parse(process.argv[1]);
+            const required = [
+              "private_key_imported_non_extractable",
+              "private_key_sign_only",
+              "public_key_imported_non_extractable",
+              "public_key_verify_only",
+              "signature_is_64_bytes",
+              "valid_signature",
+              "tampered_payload_rejected",
+              "wrong_domain_rejected",
+              "wrong_public_key_rejected",
+              "deterministic_signature"
+            ];
+            if (result.status !== "PASS") {
+              throw new Error("Edge Runtime POC status was not PASS");
+            }
+            for (const key of required) {
+              if (result.checks?.[key] !== true) {
+                throw new Error("Required Edge Runtime check failed: " + key);
+              }
+            }
+            if (result.keys_persisted !== false || result.external_network_calls !== 0) {
+              throw new Error("POC must not persist keys or make external network calls");
+            }
+            console.log("PASS: all " + required.length + " Ed25519 checks passed in Deno " + result.runtime.deno);
+          ' "$response"
