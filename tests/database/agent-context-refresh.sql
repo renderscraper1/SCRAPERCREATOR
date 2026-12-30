@@ -409,7 +409,19 @@ BEGIN
      OR v_task.source_refs->>'shared_context_snapshot_event_id' IS DISTINCT FROM current_setting('test.context_refresh.snapshot_event_id')
      OR v_task.metadata->'review' IS DISTINCT FROM current_setting('test.context_refresh.original_metadata')::jsonb
      OR COALESCE(jsonb_array_length(v_task.metadata->'context_refresh_history'),0) <> 1 THEN
-    RAISE EXCEPTION 'task identity, new context pointers or historical review metadata were not preserved: %',v_task;
+    RAISE EXCEPTION 'task preservation assertions failed: %', jsonb_build_object(
+      'status_ok', v_task.status IS NOT DISTINCT FROM 'queued',
+      'assignee_ok', v_task.assigned_agent_key IS NOT DISTINCT FROM current_setting('test.context_refresh.worker_agent_key'),
+      'previous_spec_ok', v_task.source_refs->>'previous_execution_spec_event_id' IS NOT DISTINCT FROM current_setting('test.context_refresh.spec_id'),
+      'new_spec_ok', v_task.source_refs->>'execution_spec_event_id' IS NOT DISTINCT FROM v_result->>'execution_spec_event_id',
+      'new_spec_ref', v_task.source_refs->>'execution_spec_event_id',
+      'result_spec_ref', v_result->>'execution_spec_event_id',
+      'snapshot_ok', v_task.source_refs->>'shared_context_snapshot_event_id' IS NOT DISTINCT FROM current_setting('test.context_refresh.snapshot_event_id'),
+      'review_ok', v_task.metadata->'review' IS NOT DISTINCT FROM current_setting('test.context_refresh.original_metadata')::jsonb,
+      'review_actual', v_task.metadata->'review',
+      'review_expected', current_setting('test.context_refresh.original_metadata')::jsonb,
+      'history_count', COALESCE(jsonb_array_length(v_task.metadata->'context_refresh_history'),0)
+    );
   END IF;
 
   IF v_old_spec.details->>'version' IS DISTINCT FROM '1'
