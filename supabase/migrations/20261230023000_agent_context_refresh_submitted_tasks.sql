@@ -73,6 +73,7 @@ BEGIN
      OR p_report_batch_id IS NULL
      OR p_expected_updated_at IS NULL
      OR p_snapshot_event_id IS NULL
+     OR p_snapshot_sha256 IS NULL
      OR p_snapshot_sha256 !~ '^[0-9a-f]{64}$'
      OR p_coordinator_project_ref IS DISTINCT FROM 'dqbutacrhqqdlvcaheuh'
      OR p_source_checkpoint_no IS NULL
@@ -81,6 +82,7 @@ BEGIN
      OR length(p_artifact_id) > 256
      OR nullif(btrim(p_artifact_version), '') IS NULL
      OR length(p_artifact_version) > 128
+     OR p_artifact_sha256 IS NULL
      OR p_artifact_sha256 !~ '^[0-9a-f]{64}$'
      OR p_artifact_bytes IS NULL
      OR p_artifact_bytes < 1
@@ -281,6 +283,7 @@ BEGIN
      OR v_manifest->'artifact'->>'version' IS DISTINCT FROM p_artifact_version
      OR v_manifest->'artifact'->>'content_sha256' IS DISTINCT FROM p_artifact_sha256
      OR v_manifest->'artifact'->>'content_bytes' IS DISTINCT FROM p_artifact_bytes::text
+     OR v_manifest->'artifact'->>'chunk_count' IS NULL
      OR v_manifest->'artifact'->>'chunk_count' !~ '^[1-9][0-9]{0,2}$' THEN
     RAISE EXCEPTION 'manifest artifact metadata does not match the requested artifact identity and digest'
       USING ERRCODE = '22023';
@@ -299,13 +302,19 @@ BEGIN
   LOOP
     v_expected_index := v_expected_index + 1;
     IF jsonb_typeof(v_chunk_ref) IS DISTINCT FROM 'object'
+       OR v_chunk_ref->>'chunk_index' IS NULL
        OR v_chunk_ref->>'chunk_index' !~ '^[1-9][0-9]{0,2}$'
        OR (v_chunk_ref->>'chunk_index')::integer <> v_expected_index
+       OR v_chunk_ref->>'chunk_count' IS NULL
        OR v_chunk_ref->>'chunk_count' !~ '^[1-9][0-9]{0,2}$'
        OR (v_chunk_ref->>'chunk_count')::integer <> v_chunk_count
+       OR v_chunk_ref->>'event_id' IS NULL
        OR v_chunk_ref->>'event_id' !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+       OR v_chunk_ref->>'snapshot_sha256' IS NULL
        OR v_chunk_ref->>'snapshot_sha256' !~ '^[0-9a-f]{64}$'
+       OR v_chunk_ref->>'payload_sha256' IS NULL
        OR v_chunk_ref->>'payload_sha256' !~ '^[0-9a-f]{64}$'
+       OR v_chunk_ref->>'payload_bytes' IS NULL
        OR v_chunk_ref->>'payload_bytes' !~ '^[1-9][0-9]{0,8}$' THEN
       RAISE EXCEPTION 'manifest contains an invalid, missing or out-of-order chunk reference'
         USING ERRCODE = '22023';
@@ -404,7 +413,8 @@ BEGIN
   END IF;
 
   -- Validate the old immutable task specification before creating its next version.
-  IF v_task.source_refs->>'execution_spec_event_id' !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$' THEN
+  IF v_task.source_refs->>'execution_spec_event_id' IS NULL
+     OR v_task.source_refs->>'execution_spec_event_id' !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$' THEN
     RAISE EXCEPTION 'task does not reference a valid previous execution specification'
       USING ERRCODE = '22023';
   END IF;
@@ -423,6 +433,7 @@ BEGIN
      OR nullif(btrim(v_old_spec.details->>'full_task_prompt'), '') IS NULL
      OR jsonb_typeof(v_old_spec.details->'operator_instructions') IS DISTINCT FROM 'array'
      OR jsonb_array_length(v_old_spec.details->'operator_instructions') = 0
+     OR v_old_spec.details->>'version' IS NULL
      OR v_old_spec.details->>'version' !~ '^[1-9][0-9]{0,5}$' THEN
     RAISE EXCEPTION 'previous immutable execution specification does not match this task and assignee'
       USING ERRCODE = '22023';
