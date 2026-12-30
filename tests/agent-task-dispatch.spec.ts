@@ -151,7 +151,7 @@ test("coordinator dispatch generates snapshot-bound execution specs without call
 
 test("accepted report evidence is coordinator-only, content-free and verifiable after task completion", async () => {
   const migration = await readFile(
-    resolve(process.cwd(), "supabase/migrations/20261230020000_agent_accepted_report_evidence.sql"),
+    resolve(process.cwd(), "supabase/migrations/20261230015059_agent_accepted_report_evidence.sql"),
     "utf8",
   );
   expect(migration).toContain("public.agent_read_accepted_report_evidence(text, uuid)");
@@ -184,7 +184,7 @@ test("accepted report evidence is coordinator-only, content-free and verifiable 
     resolve(process.cwd(), "scripts/test-agent-task-dispatch.sh"),
     "utf8",
   );
-  expect(runner).toContain("20261230020000_agent_accepted_report_evidence.sql");
+  expect(runner).toContain("20261230015059_agent_accepted_report_evidence.sql");
   expect(runner).toContain("agent-report-batch-manifest.sql");
 
   const workflow = await readFile(

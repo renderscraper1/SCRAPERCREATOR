@@ -109,7 +109,7 @@ jobs:
           test -s "$migration_file"
           test -s "$template_file"
           cmp -s "$migration_file" "$template_file"
-          accepted_evidence_migration="supabase/migrations/20261230020000_agent_accepted_report_evidence.sql"
+          accepted_evidence_migration="supabase/migrations/20261230015059_agent_accepted_report_evidence.sql"
           accepted_evidence_template="supabase/migration-templates/agent_accepted_report_evidence.sql"
           test -s "$accepted_evidence_migration"
           test -s "$accepted_evidence_template"
