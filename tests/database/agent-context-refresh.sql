@@ -223,7 +223,7 @@ BEGIN
   INSERT INTO private.agent_continuity_events(
     event_id,project_key,task_id,event_type,importance,summary,details,source_refs,tags
   ) VALUES (
-    v_report_event_id,'scrapercreator',v_task_id,'report_chunk','normal',
+    v_report_event_id,'scrapercreator',v_task_id,'progress','normal',
     'QA report part 1',
     jsonb_build_object(
       'report_batch_id',v_batch_id,'report_part',1,'report_parts_total',1,
