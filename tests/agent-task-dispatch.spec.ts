@@ -226,3 +226,37 @@ test("identity-gateway CI runner installs accepted-report evidence before the sh
   expect(manifestTest).toBeGreaterThan(evidenceMigration);
   expect(runner).toContain(' -f "$ACCEPTED_EVIDENCE_MIGRATION_FILE"');
 });
+
+
+test("P2 gateway RPC migrations restore least-privilege schema CREATE after installation", async () => {
+  const revokeMigration = await readFile(
+    resolve(process.cwd(), "supabase/migrations/20261230022923_agent_gateway_owner_schema_create_revoke.sql"),
+    "utf8",
+  );
+  expect(revokeMigration).toContain("REVOKE CREATE ON SCHEMA private, public FROM agent_gateway_owner");
+  expect(revokeMigration).toContain("has_schema_privilege('agent_gateway_owner','private','CREATE')");
+  expect(revokeMigration).toContain("has_schema_privilege('agent_gateway_owner','public','CREATE')");
+  expect(revokeMigration).toContain("has_schema_privilege('agent_gateway_owner','private','USAGE')");
+  expect(revokeMigration).toContain("has_schema_privilege('agent_gateway_owner','public','USAGE')");
+
+  const dispatchRunner = await readFile(
+    resolve(process.cwd(), "scripts/test-agent-task-dispatch.sh"),
+    "utf8",
+  );
+  const identityRunner = await readFile(
+    resolve(process.cwd(), "scripts/test-agent-identity-gateway.sh"),
+    "utf8",
+  );
+  expect(dispatchRunner).toContain("20261230022923_agent_gateway_owner_schema_create_revoke.sql");
+  expect(identityRunner).toContain("20261230022923_agent_gateway_owner_schema_create_revoke.sql");
+  expect(dispatchRunner.indexOf("GATEWAY_SCHEMA_REVOKE_MIGRATION_FILE"))
+    .toBeGreaterThan(dispatchRunner.indexOf("ACCEPTED_EVIDENCE_MIGRATION_FILE"));
+  expect(identityRunner.indexOf("GATEWAY_SCHEMA_REVOKE_MIGRATION_FILE"))
+    .toBeGreaterThan(identityRunner.indexOf("ACCEPTED_EVIDENCE_MIGRATION_FILE"));
+
+  const workflow = await readFile(
+    resolve(process.cwd(), ".github/workflows/extraction-regression.yml"),
+    "utf8",
+  );
+  expect(workflow).toContain("agent_gateway_owner_schema_create_revoke.sql");
+});

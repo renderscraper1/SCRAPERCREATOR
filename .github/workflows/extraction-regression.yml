@@ -114,6 +114,11 @@ jobs:
           test -s "$accepted_evidence_migration"
           test -s "$accepted_evidence_template"
           cmp -s "$accepted_evidence_migration" "$accepted_evidence_template"
+          gateway_schema_revoke_migration="supabase/migrations/20261230022923_agent_gateway_owner_schema_create_revoke.sql"
+          gateway_schema_revoke_template="supabase/migration-templates/agent_gateway_owner_schema_create_revoke.sql"
+          test -s "$gateway_schema_revoke_migration"
+          test -s "$gateway_schema_revoke_template"
+          cmp -s "$gateway_schema_revoke_migration" "$gateway_schema_revoke_template"
       - name: Generate the category-page claim migration with the Supabase CLI
         shell: bash
         run: |
