@@ -16,6 +16,10 @@ function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
     left.every((value, index) => value === right[index]);
 }
 
+function toHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("");
+}
+
 Deno.serve(async () => {
   try {
     const subtle = crypto.subtle;
@@ -43,8 +47,26 @@ Deno.serve(async () => {
       ["verify"],
     );
 
-    const domainV1 = encoder.encode("SCRAPERCREATOR:BRIDGE-RECEIPT:v1\\0");
-    const domainV2 = encoder.encode("SCRAPERCREATOR:BRIDGE-RECEIPT:v2\\0");
+    // Construct the protocol domain separator as bytes, not as an escaped text suffix.
+    const domainV1Prefix = encoder.encode("SCRAPERCREATOR:BRIDGE_RECEIPT_ENVELOPE_V1");
+    const domainV1 = concatBytes(domainV1Prefix, Uint8Array.of(0));
+    const domainV2 = concatBytes(
+      encoder.encode("SCRAPERCREATOR:BRIDGE_RECEIPT_ENVELOPE_V2"),
+      Uint8Array.of(0),
+    );
+    const literalBackslashZero = encoder.encode(
+      "SCRAPERCREATOR:BRIDGE_RECEIPT_ENVELOPE_V1" +
+      String.fromCharCode(0x5c) + "0",
+    );
+    const domainV1Hex = toHex(domainV1);
+    const domainSeparatorTerminalByteIsNul = domainV1[domainV1.length - 1] === 0;
+    const domainSeparatorHexMatchesContract =
+      domainV1Hex === "5343524150455243524541544f523a4252494447455f524543454950545f454e56454c4f50455f563100";
+    const literalBackslashZeroRejected =
+      !equalBytes(domainV1, literalBackslashZero) &&
+      literalBackslashZero[literalBackslashZero.length - 2] === 0x5c &&
+      literalBackslashZero[literalBackslashZero.length - 1] === 0x30;
+
     const message = encoder.encode(JSON.stringify({
       receipt_id: "poc-only",
       bridge_project_ref: "isolated-runtime-test",
@@ -112,6 +134,9 @@ Deno.serve(async () => {
       wrong_domain_rejected: wrongDomainRejected,
       wrong_public_key_rejected: wrongPublicKeyRejected,
       deterministic_signature: equalBytes(signature, signatureAgain),
+      domain_separator_terminal_byte_is_nul: domainSeparatorTerminalByteIsNul,
+      domain_separator_hex_matches_contract: domainSeparatorHexMatchesContract,
+      literal_backslash_zero_rejected: literalBackslashZeroRejected,
     };
 
     const failedChecks = Object.entries(checks)
@@ -122,6 +147,7 @@ Deno.serve(async () => {
       status: failedChecks.length === 0 ? "PASS" : "FAIL",
       runtime: Deno.version,
       algorithm: "Ed25519",
+      domain_separator_hex: domainV1Hex,
       private_pkcs8_bytes: privatePkcs8.byteLength,
       public_spki_bytes: publicSpki.byteLength,
       signature_bytes: signature.byteLength,
@@ -129,6 +155,9 @@ Deno.serve(async () => {
       failed_checks: failedChecks,
       keys_persisted: false,
       external_network_calls: 0,
+      jcs_tested: false,
+      strict_json_parser_tested: false,
+      cross_project_transport_tested: false,
     }, { status: failedChecks.length === 0 ? 200 : 500 });
   } catch (error) {
     console.error("Ed25519 runtime POC failed:", error);
