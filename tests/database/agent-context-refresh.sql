@@ -329,22 +329,12 @@ BEGIN
 END;
 $invalid_requests$;
 
-DO $refresh$
+DO $refresh_call$
 DECLARE
   v_result jsonb;
   v_replay jsonb;
-  v_task private.agent_continuity_tasks%ROWTYPE;
-  v_old_spec private.agent_continuity_events%ROWTYPE;
-  v_new_spec private.agent_continuity_events%ROWTYPE;
-  v_batch private.agent_report_batches%ROWTYPE;
-  v_batch_parts integer;
-  v_report_events integer;
-  v_activity_count integer;
   v_reason constant text := 'La revisión anterior fue parcial: ahora se comparte el contrato Draft completo con su digest y referencias verificadas.';
 BEGIN
-  SELECT * INTO v_old_spec
-  FROM private.agent_continuity_events
-  WHERE event_id = current_setting('test.context_refresh.spec_id')::uuid;
   v_result := public.agent_refresh_submitted_task_context(
     current_setting('test.context_refresh.task_id'),
     current_setting('test.context_refresh.batch_id')::uuid,
@@ -379,10 +369,32 @@ BEGIN
     RAISE EXCEPTION 'same request ID and payload did not replay the exact original refresh result';
   END IF;
 
+  PERFORM set_config('test.context_refresh.refresh_result',v_result::text,true);
+END;
+$refresh_call$;
+
+-- The RPC itself is exercised as authenticated. Switch back to the disposable
+-- database owner only for assertions against private implementation tables.
+RESET ROLE;
+
+DO $refresh_verify$
+DECLARE
+  v_result jsonb := current_setting('test.context_refresh.refresh_result')::jsonb;
+  v_task private.agent_continuity_tasks%ROWTYPE;
+  v_old_spec private.agent_continuity_events%ROWTYPE;
+  v_new_spec private.agent_continuity_events%ROWTYPE;
+  v_batch private.agent_report_batches%ROWTYPE;
+  v_batch_parts integer;
+  v_report_events integer;
+  v_activity_count integer;
+BEGIN
   SELECT * INTO v_task
   FROM private.agent_continuity_tasks
   WHERE project_key='scrapercreator'
     AND task_id=current_setting('test.context_refresh.task_id');
+  SELECT * INTO v_old_spec
+  FROM private.agent_continuity_events
+  WHERE event_id=current_setting('test.context_refresh.spec_id')::uuid;
   SELECT * INTO v_new_spec
   FROM private.agent_continuity_events
   WHERE event_id=(v_result->>'execution_spec_event_id')::uuid;
@@ -410,6 +422,7 @@ BEGIN
      OR v_new_spec.details->>'supersedes_execution_spec_event_id' IS DISTINCT FROM current_setting('test.context_refresh.spec_id')
      OR v_new_spec.details->>'shared_context_snapshot_event_id' IS DISTINCT FROM current_setting('test.context_refresh.snapshot_event_id')
      OR v_new_spec.details->>'shared_context_snapshot_sha256' IS DISTINCT FROM current_setting('test.context_refresh.snapshot_sha256')
+     OR v_new_spec.details->>'operator_agent_key' IS DISTINCT FROM v_task.assigned_agent_key
      OR v_new_spec.details->'operator_instructions' IS NULL THEN
     RAISE EXCEPTION 'new immutable execution spec was not linked to the refreshed context: %',v_new_spec.details;
   END IF;
@@ -444,7 +457,7 @@ BEGIN
     RAISE EXCEPTION 'context refresh created or altered a task lease';
   END IF;
 END;
-$refresh$;
+$refresh_verify$;
 
 DO $acl$
 BEGIN
