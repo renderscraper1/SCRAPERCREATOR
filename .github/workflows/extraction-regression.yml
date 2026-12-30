@@ -1,7 +1,7 @@
 name: Extraction regression tests
 on:
   pull_request:
-    branches: [main, feat/agent-identity-gateway-rfc-20261228, fix/coordinator-self-review-guard-20261228]
+    branches: [main, feat/agent-identity-gateway-rfc-20261228, fix/coordinator-self-review-guard-20261228, feat/coordinator-task-dispatch-mvp-20261229, feat/p2-shared-memory-contract-20261230-clean]
     paths:
       - "supabase/functions/universal-product-extractor/**"
       - "supabase/functions/ean-reference-shadow-collector/**"
@@ -539,6 +539,25 @@ jobs:
           cp supabase/migration-templates/agent_shared_brain_api.sql "$migration_file"
           cmp -s "$migration_file" supabase/migration-templates/agent_shared_brain_api.sql
           echo "Generated authenticated shared-brain API migration: $migration_file"
+
+      - name: Generate the review RPC least-privilege migration with the Supabase CLI
+        if: hashFiles('supabase/migration-templates/agent_review_rpc_service_role_acl.sql') != ''
+        shell: bash
+        run: |
+          migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_agent_review_rpc_service_role_acl.sql' -print -quit)"
+          if [[ -z "$migration_file" ]]; then
+            supabase migration new agent_review_rpc_service_role_acl
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_agent_review_rpc_service_role_acl.sql' -print -quit)"
+          fi
+          if [[ -z "$migration_file" ]]; then
+            echo "Supabase CLI did not create the review RPC least-privilege migration" >&2
+            exit 1
+          fi
+          cp supabase/migration-templates/agent_review_rpc_service_role_acl.sql "$migration_file"
+          cmp -s "$migration_file" supabase/migration-templates/agent_review_rpc_service_role_acl.sql
+          echo "Generated review RPC least-privilege migration: $migration_file"
+
+
 
       - name: Install PostgreSQL client
         run: |
