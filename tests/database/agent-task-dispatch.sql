@@ -33,6 +33,65 @@ VALUES ('scrapercreator')
 ON CONFLICT (project_key) DO NOTHING;
 
 RESET ROLE;
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '71000000-0000-4000-8000-000000000001', true);
+DO $snapshot_fixture$
+DECLARE
+ v_content text := '{"project_id":"SC-AI-ECOSYSTEM-001","marker":"DISPATCH_QA_SHARED_CONTEXT","checkpoint_no":177}';
+ v_snapshot jsonb; v_published jsonb; v_snapshot_id uuid; v_hash text; v_spec_a jsonb; v_spec_b jsonb;
+BEGIN
+ v_snapshot := jsonb_build_object(
+  'snapshot_version',1,'source_checkpoint_no',177,
+  'sources',jsonb_build_array(
+   jsonb_build_object('provider','supabase','project_ref','dqbutacrhqqdlvcaheuh','schema','private','relation','project_memory','record_key','scrapercreator'),
+   jsonb_build_object('provider','supabase','project_ref','dqbutacrhqqdlvcaheuh','schema','private','relation','agent_continuity_events','record_key','1ddded9b-1fe4-4ea5-82cc-9b3db428491f','source_event_id','1ddded9b-1fe4-4ea5-82cc-9b3db428491f'),
+   jsonb_build_object('provider','supabase','project_ref','dqbutacrhqqdlvcaheuh','schema','private','relation','agent_continuity_checkpoints','record_key','177')
+  ),
+  'content_utf8',v_content
+ );
+ v_published := public.agent_publish_shared_context_snapshot(v_snapshot,'72000000-0000-4000-8000-000000000020');
+ v_snapshot_id := (v_published->>'snapshot_event_id')::uuid;
+ v_hash := v_published->>'content_sha256';
+ PERFORM set_config('test.dispatch.snapshot_id',v_snapshot_id::text,true);
+ PERFORM set_config('test.dispatch.snapshot_sha256',v_hash,true);
+ v_spec_a := public.agent_append_event(
+  'decision','Execution spec for dispatch QA parent',
+  jsonb_build_object(
+   'record_kind','execution_spec','spec_id','DISPATCH-QA-PARENT','version',1,
+   'title','Dispatch QA parent','objective','Parent task',
+   'acceptance_gate',jsonb_build_array('Parent is completed'),
+   'operator_agent_key','dispatch-qa-worker-a',
+   'operator_instructions',jsonb_build_array('Work on parent using the shared snapshot.'),
+   'full_task_prompt','Dispatch QA parent prompt with shared context.',
+   'shared_context_snapshot_event_id',v_snapshot_id,'shared_context_snapshot_sha256',v_hash,
+   'coordinator_project_ref','dqbutacrhqqdlvcaheuh','source_checkpoint_no',177
+  ),
+  NULL,NULL,
+  jsonb_build_object('shared_context_snapshot_event_id',v_snapshot_id,'shared_context_snapshot_sha256',v_hash,'coordinator_project_ref','dqbutacrhqqdlvcaheuh','source_checkpoint_no',177),
+  ARRAY['execution_spec','dispatch-qa'],'72000000-0000-4000-8000-000000000021'
+ );
+ v_spec_b := public.agent_append_event(
+  'decision','Execution spec for dispatch QA child',
+  jsonb_build_object(
+   'record_kind','execution_spec','spec_id','DISPATCH-QA-CHILD','version',1,
+   'title','Dispatch QA child','objective','Child task',
+   'acceptance_gate',jsonb_build_array('Parent must be completed first'),
+   'operator_agent_key','dispatch-qa-worker-b',
+   'operator_instructions',jsonb_build_array('Wait for the parent, then use the shared snapshot.'),
+   'full_task_prompt','Dispatch QA child prompt with shared context.',
+   'shared_context_snapshot_event_id',v_snapshot_id,'shared_context_snapshot_sha256',v_hash,
+   'coordinator_project_ref','dqbutacrhqqdlvcaheuh','source_checkpoint_no',177
+  ),
+  NULL,NULL,
+  jsonb_build_object('shared_context_snapshot_event_id',v_snapshot_id,'shared_context_snapshot_sha256',v_hash,'coordinator_project_ref','dqbutacrhqqdlvcaheuh','source_checkpoint_no',177),
+  ARRAY['execution_spec','dispatch-qa'],'72000000-0000-4000-8000-000000000022'
+ );
+ PERFORM set_config('test.dispatch.spec_a',v_spec_a->>'event_id',true);
+ PERFORM set_config('test.dispatch.spec_b',v_spec_b->>'event_id',true);
+END;
+$snapshot_fixture$;
+
+RESET ROLE;
 
 DO $policy$
 BEGIN
@@ -104,7 +163,9 @@ DECLARE
   invalid_batch jsonb;
 BEGIN
   targets := public.agent_list_dispatch_targets();
-  IF targets->>'count' IS DISTINCT FROM '3'
+  -- Existing Bridge operators may also have task.claim; this test asserts the fixture
+  -- principals are present and the fixture observer is absent, without requiring an empty project.
+  IF (targets->>'count')::integer < 3
      OR NOT (targets->'targets' @> '[{"agent_key":"dispatch-qa-coordinator"}]'::jsonb)
      OR NOT (targets->'targets' @> '[{"agent_key":"dispatch-qa-worker-a"}]'::jsonb)
      OR NOT (targets->'targets' @> '[{"agent_key":"dispatch-qa-worker-b"}]'::jsonb)
@@ -121,7 +182,13 @@ BEGIN
       'acceptance_gate', 'Parent is completed',
       'next_action', 'Work on parent',
       'assigned_agent_key', 'dispatch-qa-worker-a',
-      'dependencies', '[]'::jsonb
+      'dependencies', '[]'::jsonb,
+      'source_refs', jsonb_build_object(
+        'execution_spec_event_id',current_setting('test.dispatch.spec_a'),
+        'shared_context_snapshot_event_id',current_setting('test.dispatch.snapshot_id'),
+        'shared_context_snapshot_sha256',current_setting('test.dispatch.snapshot_sha256'),
+        'coordinator_project_ref','dqbutacrhqqdlvcaheuh','source_checkpoint_no',177
+      )
     ),
     jsonb_build_object(
       'task_id', 'DISPATCH-QA-CHILD',
@@ -131,7 +198,13 @@ BEGIN
       'acceptance_gate', 'Parent must be completed first',
       'next_action', 'Wait for parent',
       'assigned_agent_key', 'dispatch-qa-worker-b',
-      'dependencies', '["DISPATCH-QA-PARENT"]'::jsonb
+      'dependencies', '["DISPATCH-QA-PARENT"]'::jsonb,
+      'source_refs', jsonb_build_object(
+        'execution_spec_event_id',current_setting('test.dispatch.spec_b'),
+        'shared_context_snapshot_event_id',current_setting('test.dispatch.snapshot_id'),
+        'shared_context_snapshot_sha256',current_setting('test.dispatch.snapshot_sha256'),
+        'coordinator_project_ref','dqbutacrhqqdlvcaheuh','source_checkpoint_no',177
+      )
     )
   );
 

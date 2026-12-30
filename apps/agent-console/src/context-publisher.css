@@ -1,0 +1,66 @@
+.context-panel { width: min(100%, 980px); }
+.context-identity {
+  display: grid;
+  gap: 5px;
+  margin: 18px 0 22px;
+  padding: 13px 15px;
+  border: 1px solid #dce5ef;
+  border-radius: 11px;
+  background: #f8fafc;
+}
+.context-identity strong { color: #26374d; font-size: 13px; }
+.context-identity span, .context-hint {
+  color: #6b7890;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.context-form { display: grid; gap: 14px; }
+.context-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 18px;
+}
+.context-grid label, .context-full {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  color: #41526a;
+  font-size: 13px;
+  font-weight: 650;
+}
+.context-grid input, .context-grid textarea,
+.context-full textarea {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid #cfd9e5;
+  border-radius: 9px;
+  padding: 11px 12px;
+  color: #26364c;
+  background: #fff;
+  font: inherit;
+  line-height: 1.5;
+}
+.context-grid input { min-height: 44px; }
+.context-grid textarea, .context-full textarea { resize: vertical; }
+.context-grid textarea { min-height: 110px; }
+.context-full { grid-column: 1 / -1; }
+.context-full textarea { min-height: 220px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-weight: 400; font-size: 12px; }
+.context-grid input:focus, .context-grid textarea:focus, .context-full textarea:focus {
+  outline: none; border-color: #42689e; box-shadow: 0 0 0 3px rgba(66, 104, 158, .12);
+}
+.context-hint { font-weight: 400; }
+.context-metrics {
+  display: flex; flex-wrap: wrap; gap: 8px 18px;
+  padding: 11px 13px; border: 1px solid #e1e7ef; border-radius: 10px;
+  color: #68778e; font-size: 11px;
+}
+.context-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 16px; }
+.context-progress {
+  color: #345a87; font-size: 13px; font-weight: 650;
+}
+@media (max-width: 720px) {
+  .context-grid { grid-template-columns: 1fr; }
+  .context-full { grid-column: auto; }
+  .context-actions { display: grid; }
+  .context-actions button { width: 100%; }
+}
