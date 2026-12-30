@@ -83,3 +83,67 @@ test("coordinator console exposes dispatch only through its authenticated route 
   expect(dispatchPage).toContain('hasCapability(identity, "task.dispatch")');
   expect(reviewPage).toContain('href="/dispatch"');
 });
+
+test("shared context snapshots are coordinator-published, immutable and bound to dispatched tasks", async () => {
+  const migration = await readFile(
+    resolve(process.cwd(), "supabase/migrations/20261230010000_agent_context_snapshots.sql"),
+    "utf8",
+  );
+  expect(migration).toContain("public.agent_publish_shared_context_snapshot");
+  expect(migration).toContain("private.agent_require_capability('memory.snapshot.publish')");
+  expect(migration).toContain("extensions.digest(convert_to(v_content_utf8");
+  expect(migration).toContain("private.agent_begin_write_request");
+  expect(migration).toContain("private.agent_complete_write_request");
+  expect(migration).toContain("agent_validate_shared_context_snapshot_insert");
+  expect(migration).toContain("agent_validate_dispatched_context_snapshot");
+  expect(migration).toContain("agent_context_snapshot_immutable");
+  expect(migration).toContain("agent_task_snapshot_binding");
+  expect(migration).toContain("provenance_kind', 'operator_attested'");
+  expect(migration).toContain("v_spec.details->>'operator_agent_key' IS DISTINCT FROM NEW.assigned_agent_key");
+  expect(migration).toContain("REVOKE ALL ON FUNCTION public.agent_publish_shared_context_snapshot(jsonb, uuid)");
+  expect(migration).toContain("GRANT EXECUTE ON FUNCTION public.agent_publish_shared_context_snapshot(jsonb, uuid) TO authenticated");
+
+  const snapshotTest = await readFile(
+    resolve(process.cwd(), "tests/database/agent-context-snapshot.sql"),
+    "utf8",
+  );
+  for (const phrase of [
+    "identical request replay did not return the original snapshot response",
+    "same request ID accepted a different snapshot payload",
+    "worker published a shared context snapshot",
+    "new snapshot publication succeeded after memory.snapshot.publish was revoked",
+    "Restore the shared role capability inside this test transaction",
+    "dispatch accepted a snapshot digest mismatch",
+    "dispatch accepted a missing snapshot pointer",
+    "dispatch accepted a wrong Coordinator project reference",
+    "dispatch accepted a spec assigned to a different operator/task",
+    "snapshot event was mutable",
+    "snapshot event was deletable",
+    "ROLLBACK;",
+  ]) {
+    expect(snapshotTest).toContain(phrase);
+  }
+});
+
+test("coordinator dispatch generates snapshot-bound execution specs without caller-supplied event UUIDs", async () => {
+  const dispatchPage = await readFile(
+    resolve(process.cwd(), "apps/agent-console/src/CoordinatorDispatch.jsx"),
+    "utf8",
+  );
+  expect(dispatchPage).toContain('"agent_publish_shared_context_snapshot"');
+  expect(dispatchPage).toContain("p_snapshot: snapshotPayload");
+  expect(dispatchPage).toContain('supabase.rpc("agent_append_event"');
+  expect(dispatchPage).toContain("shared_context_snapshot_event_id: snapshot.snapshot_event_id");
+  expect(dispatchPage).toContain("shared_context_snapshot_sha256: snapshot.content_sha256");
+  expect(dispatchPage).toContain("operator_attested");
+  expect(dispatchPage).not.toContain("row.execution_spec_event_id");
+
+  const bridge = await readFile(
+    resolve(process.cwd(), "apps/agent-console/src/FreeBridge.jsx"),
+    "utf8",
+  );
+  expect(bridge).toContain("crypto.subtle.digest");
+  expect(bridge).toContain("shared_context_snapshot");
+  expect(bridge).toContain("No se copiará el prompt");
+  expect(bridge).toContain("snapshot.content_sha256");
+});

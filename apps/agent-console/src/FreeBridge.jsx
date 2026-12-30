@@ -42,8 +42,22 @@ function formatError(error) {
 }
 
 async function readTaskSpecification(task) {
-  const eventId = task?.source_refs?.execution_spec_event_id;
-  if (!eventId) return { data: null, error: null };
+  const refs = task?.source_refs ?? {};
+  const eventId = refs.execution_spec_event_id;
+  const snapshotEventId = refs.shared_context_snapshot_event_id;
+  const snapshotSha = refs.shared_context_snapshot_sha256;
+  const coordinatorRef = refs.coordinator_project_ref;
+  const checkpointNo = refs.source_checkpoint_no;
+  const hasAnySnapshotPointer = Boolean(
+    snapshotEventId || snapshotSha || coordinatorRef || checkpointNo !== undefined,
+  );
+
+  if (!eventId) {
+    if (hasAnySnapshotPointer) {
+      return { data: null, error: new Error("La tarea contiene referencias de snapshot incompletas; no se copiará un prompt.") };
+    }
+    return { data: null, error: null };
+  }
 
   const { data, error } = await supabase.rpc("agent_read_event", {
     p_event_id: eventId,
@@ -65,9 +79,6 @@ async function readTaskSpecification(task) {
     Array.isArray(details?.acceptance_gate) &&
     structuredInstructions;
 
-  // Specs may be stored as global, immutable Bridge events. In that format
-  // task_id is null, so bind the event through its explicit spec_id and
-  // operator_agent_key, while the task itself carries the exact event UUID.
   const eventMatchesTask =
     data?.task_id === task?.task_id ||
     (data?.task_id == null && structuredSpecMatches);
@@ -81,7 +92,9 @@ async function readTaskSpecification(task) {
 
   if (
     data?.event_id !== eventId ||
+    data?.event_type !== "decision" ||
     !eventMatchesTask ||
+    !structuredSpecMatches ||
     !completePrompt.trim()
   ) {
     return {
@@ -90,10 +103,135 @@ async function readTaskSpecification(task) {
     };
   }
 
+  let sharedContextSnapshot = null;
+  if (hasAnySnapshotPointer) {
+    if (
+      !snapshotEventId ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(snapshotEventId) ||
+      !/^[0-9a-f]{64}$/.test(snapshotSha ?? "") ||
+      coordinatorRef !== "dqbutacrhqqdlvcaheuh" ||
+      !Number.isInteger(Number(checkpointNo)) ||
+      Number(checkpointNo) < 1
+    ) {
+      return {
+        data: null,
+        error: new Error("Las referencias del snapshot compartido están incompletas o no son válidas."),
+      };
+    }
+
+    const { data: snapshotEvent, error: snapshotError } = await supabase.rpc("agent_read_event", {
+      p_event_id: snapshotEventId,
+    });
+    if (snapshotError) return { data: null, error: snapshotError };
+
+    const snapshot = snapshotEvent?.details;
+    const contentUtf8 = snapshot?.content_utf8;
+    if (
+      snapshotEvent?.event_id !== snapshotEventId ||
+      snapshotEvent?.task_id != null ||
+      snapshotEvent?.event_type !== "decision" ||
+      snapshot?.record_kind !== "shared_context_snapshot" ||
+      snapshot?.snapshot_id !== snapshotEventId ||
+      Number(snapshot?.snapshot_version) !== 1 ||
+      snapshot?.provenance_kind !== "operator_attested" ||
+      snapshot?.coordinator_project_ref !== coordinatorRef ||
+      String(snapshot?.source_checkpoint_no) !== String(checkpointNo) ||
+      snapshotEvent?.source_refs?.coordinator_project_ref !== coordinatorRef ||
+      String(snapshotEvent?.source_refs?.source_checkpoint_no) !== String(checkpointNo) ||
+      snapshot?.content_sha256 !== snapshotSha ||
+      typeof contentUtf8 !== "string" ||
+      !contentUtf8.trim() ||
+      !Array.isArray(snapshot?.sources) ||
+      snapshot.sources.length < 3
+    ) {
+      return {
+        data: null,
+        error: new Error("El snapshot no coincide con las referencias de la tarea o su procedencia no es válida."),
+      };
+    }
+
+    let snapshotContent;
+    try {
+      snapshotContent = JSON.parse(contentUtf8);
+    } catch {
+      return {
+        data: null,
+        error: new Error("El contenido UTF-8 del snapshot no es JSON válido."),
+      };
+    }
+    if (!snapshotContent || typeof snapshotContent !== "object" || Array.isArray(snapshotContent)) {
+      return {
+        data: null,
+        error: new Error("El contenido UTF-8 del snapshot debe ser un objeto JSON."),
+      };
+    }
+
+    const actualSha = await sha256Hex(contentUtf8);
+    if (actualSha !== snapshotSha) {
+      return {
+        data: null,
+        error: new Error("Falló la verificación SHA-256 del snapshot compartido. No se copiará el prompt."),
+      };
+    }
+
+    const validRelations = new Set([
+      "project_memory",
+      "agent_continuity_events",
+      "agent_continuity_checkpoints",
+      "agent_continuity_tasks",
+    ]);
+    const sourcesValid = snapshot.sources.every((source) =>
+      source?.provider === "supabase" &&
+      source?.project_ref === coordinatorRef &&
+      source?.schema === "private" &&
+      validRelations.has(source?.relation) &&
+      typeof source?.record_key === "string" &&
+      source.record_key.trim()
+    );
+    const requiredRelations = new Set(snapshot.sources.map((source) => source?.relation));
+    if (
+      !sourcesValid ||
+      !["project_memory", "agent_continuity_events", "agent_continuity_checkpoints"]
+        .every((relation) => requiredRelations.has(relation))
+    ) {
+      return {
+        data: null,
+        error: new Error("El snapshot no contiene referencias canónicas completas al Coordinator."),
+      };
+    }
+
+    if (
+      details?.shared_context_snapshot_event_id !== snapshotEventId ||
+      details?.shared_context_snapshot_sha256 !== snapshotSha ||
+      details?.coordinator_project_ref !== coordinatorRef ||
+      String(details?.source_checkpoint_no) !== String(checkpointNo)
+    ) {
+      return {
+        data: null,
+        error: new Error("La especificación de ejecución no está vinculada al mismo snapshot de la tarea."),
+      };
+    }
+
+    sharedContextSnapshot = {
+      event_id: snapshotEventId,
+      content_sha256: actualSha,
+      source_checkpoint_no: Number(checkpointNo),
+      coordinator_project_ref: coordinatorRef,
+      provenance_kind: snapshot.provenance_kind,
+      content_utf8: contentUtf8,
+      sources: snapshot.sources,
+    };
+  }
+
   return {
-    data: storedPrompt
-      ? data
-      : { ...data, details: { ...details, full_task_prompt: completePrompt } },
+    data: {
+      ...data,
+      details: {
+        ...details,
+        full_task_prompt: completePrompt,
+        ...(sharedContextSnapshot ? { shared_context_snapshot: sharedContextSnapshot } : {}),
+      },
+    },
     error: null,
   };
 }
@@ -102,6 +240,35 @@ function buildAgentPrompt(actor, task, packet, taskSpec) {
   const identity = actor?.principal ?? {};
   const taskData = packet?.task ?? task ?? {};
   const fullTaskPrompt = taskSpec?.details?.full_task_prompt;
+  const specDetails = taskSpec?.details ?? {};
+  const structuredSpec = {
+    record_kind: specDetails.record_kind,
+    spec_id: specDetails.spec_id,
+    version: specDetails.version,
+    title: specDetails.title,
+    objective: specDetails.objective,
+    context: specDetails.context,
+    acceptance_gate: specDetails.acceptance_gate,
+    operator_agent_key: specDetails.operator_agent_key,
+    operator_instructions: specDetails.operator_instructions,
+    shared_context_snapshot_event_id: specDetails.shared_context_snapshot_event_id,
+    shared_context_snapshot_sha256: specDetails.shared_context_snapshot_sha256,
+    coordinator_project_ref: specDetails.coordinator_project_ref,
+    source_checkpoint_no: specDetails.source_checkpoint_no,
+  };
+  const snapshot = taskSpec?.details?.shared_context_snapshot;
+  const snapshotSection = snapshot
+    ? [
+      "SNAPSHOT DE CONTEXTO COMPARTIDO VERIFICADO:",
+      `Evento Bridge: ${snapshot.event_id}`,
+      `SHA-256 UTF-8: ${snapshot.content_sha256}`,
+      `Checkpoint Coordinator: ${snapshot.source_checkpoint_no}`,
+      `Proyecto Coordinator: ${snapshot.coordinator_project_ref}`,
+      "Proveniencia: operator_attested. Bridge verificó identidad del publicador, referencias y bytes; no existe todavía atestación criptográfica servidor-a-servidor del origen Coordinator.",
+      "Contenido UTF-8 exacto:",
+      snapshot.content_utf8,
+    ].join("\n")
+    : "Esta tarea es histórica y no referencia un snapshot compartido versionado.";
   return [
     "Actuás como un agente independiente dentro de SCRAPERCREATOR.",
     `Identidad operativa: ${identity.display_name ?? identity.agent_key ?? "Agente"} (${identity.agent_key ?? "sin clave"}).`,
@@ -119,6 +286,11 @@ function buildAgentPrompt(actor, task, packet, taskSpec) {
     "",
     "PAQUETE DE INICIO COMPARTIDO (fuente de verdad para esta tarea):",
     JSON.stringify(packet, null, 2),
+    "",
+    "ESPECIFICACIÓN ESTRUCTURADA COMPLETA RECUPERADA DEL BRIDGE:",
+    JSON.stringify(structuredSpec, null, 2),
+    "",
+    snapshotSection,
     "",
     "ESPECIFICACIÓN COMPLETA DE LA TAREA:",
     typeof fullTaskPrompt === "string" && fullTaskPrompt.trim()
@@ -397,6 +569,13 @@ export default function FreeBridgePage() {
       !active.taskSpec?.details?.full_task_prompt
     ) {
       setError(active.specError || "La especificación completa todavía no está disponible. No copies un prompt incompleto.");
+      return;
+    }
+    if (
+      active.task?.source_refs?.shared_context_snapshot_event_id &&
+      !active.taskSpec?.details?.shared_context_snapshot?.content_utf8
+    ) {
+      setError(active.specError || "El snapshot compartido no fue verificado. No copies el prompt.");
       return;
     }
     const prompt = buildAgentPrompt(actor, active.task, active.packet, active.taskSpec);
@@ -833,7 +1012,10 @@ export default function FreeBridgePage() {
               <button
                 type="button"
                 onClick={() => void copyPrompt()}
-                disabled={Boolean(active.task?.source_refs?.execution_spec_event_id && !active.taskSpec?.details?.full_task_prompt)}
+                disabled={Boolean(
+                  (active.task?.source_refs?.execution_spec_event_id && !active.taskSpec?.details?.full_task_prompt) ||
+                  (active.task?.source_refs?.shared_context_snapshot_event_id && !active.taskSpec?.details?.shared_context_snapshot?.content_utf8)
+                )}
               >Copiar prompt</button>
             </div>
             <textarea readOnly value={promptText} rows={12} aria-label="Prompt de tarea" />

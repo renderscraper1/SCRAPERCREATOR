@@ -1,6 +1,6 @@
 # Shared-memory context snapshot contract
 
-**Status:** P2 design contract v1.0. The specification is recorded; runtime publication and consumption are not yet implemented.
+**Status:** P2 runtime implementation candidate, version 1.0. Bridge publication, immutable event enforcement, task binding and Free Bridge digest verification are implemented in the stacked P2 branch. Required CI and Bridge-sandbox migration/readback remain release gates; no production deployment or PR merge is authorized.
 
 ## Authority boundaries
 
@@ -24,10 +24,13 @@ The task `source_refs` binds `shared_context_snapshot_event_id`, `shared_context
 ## Publication and consumption
 
 1. REY reads the current coordinator checkpoint and only the charter, methodology and decisions needed for the assigned work.
-2. REY publishes an immutable Bridge snapshot. Publication must be authenticated as coordinator, require a dedicated `memory.snapshot.publish` capability, use request-ID idempotency, compute the digest server-side and append an activity record. Workers and observers cannot publish.
-3. Dispatch binds task and execution specification to the exact snapshot UUID and digest. The database validates snapshot kind, existence, digest and allowed source project reference.
-4. Free Bridge reads the task, execution specification and snapshot through authenticated RPCs. Before copying the prompt it verifies the UTF-8 digest and fails closed on missing or mismatched references. Both operators receive the same snapshot.
-5. Reports and review decisions remain authoritative in Bridge. After review, REY appends a concise, attributed summary to coordinator memory with Bridge task/event/report-batch IDs, digest and decision. Coordinator history is never overwritten.
+2. The coordinator console accepts a structured snapshot envelope containing the checkpoint number, canonical source references and content object. It serializes the content to exact UTF-8 JSON and calls `agent_publish_shared_context_snapshot` through the authenticated coordinator session.
+3. Bridge requires the dedicated `memory.snapshot.publish` capability, derives actor/connection from Auth, validates allowed source records, computes SHA-256 server-side, uses connection/request-ID idempotency, appends an attributed activity row and stores one immutable event. An INSERT guard independently verifies publisher identity, provenance and content hash. Workers and observers cannot publish.
+4. Dispatch creates immutable task-bound `execution_spec` events and binds each new task to the exact snapshot UUID, digest, coordinator project ref and source checkpoint. A database BEFORE INSERT validator checks the snapshot and execution spec before a dispatched row can persist. Legacy task rows without snapshot pointers remain readable.
+5. Free Bridge reads the task, execution specification and snapshot through authenticated RPCs. Before copying the prompt it validates UUIDs, source refs, checkpoint, allowed source relations and SHA-256 over exact UTF-8 bytes. Missing, malformed, tampered or mismatched snapshot references fail closed. Two operators receive the same stored bytes.
+6. Reports and review decisions remain authoritative in Bridge. After review, REY appends a concise, attributed summary to coordinator memory with Bridge task/event/report-batch IDs, digest and decision. Coordinator history is never overwritten.
+
+**Provenance limitation:** the current browser/operator handoff is recorded as `operator_attested`. Bridge proves which authenticated Bridge principal published the bytes and that the stored bytes match the server-computed digest. It does not cryptographically prove that those bytes were fetched from the Coordinator Supabase project. No cross-project key, service-role credential or automatic replication is introduced.
 
 A new dispatch or explicit refresh creates a new snapshot event. Existing tasks retain the exact snapshot assigned to them. Retention must not delete referenced snapshots or report evidence.
 
@@ -52,4 +55,4 @@ A new dispatch or explicit refresh creates a new snapshot event. Existing tasks 
 7. Report/review records link task and snapshot without overwriting coordinator history.
 8. Revoked connections cannot publish; anon and workers cannot invoke coordinator-only publication/review APIs.
 
-This contract does not claim that cross-project snapshots already exist. It defines the next P2 implementation gate.
+This implementation remains a P2 candidate until the branch CI, disposable PostgreSQL contract suite, Bridge sandbox migration and post-apply readback pass. It does not claim cross-project cryptographic origin verification.

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID, randomBytes } from "node:crypto";
+import { randomUUID, randomBytes, createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
@@ -10,6 +10,15 @@ for (const [name, value] of Object.entries({ API_URL, DB_URL, PUBLISHABLE_KEY, S
 }
 const root = resolve(new URL("..", import.meta.url).pathname);
 const { chromium } = createRequire(resolve(root, "package.json"))("@playwright/test");
+const snapshotContent = JSON.stringify({
+  project_id: "SC-AI-ECOSYSTEM-001",
+  marker: "SHARED_CONTEXT_E2E_SENTINEL",
+  charter: { version: "1.0.0" },
+  methodology: { module: "snapshot-e2e" },
+  checkpoint: { checkpoint_no: 177 },
+});
+const snapshotHash = createHash("sha256").update(snapshotContent, "utf8").digest("hex");
+const tamperedHash = "0".repeat(64);
 
 async function readJson(response, label) {
   const text = await response.text();
@@ -54,6 +63,26 @@ function seed(a, b, reviewer) {
     INSERT INTO private.agent_continuity_events
       (event_id,project_key,task_id,event_type,importance,summary,details,source_refs,tags)
     VALUES
+      ('b7a30000-0000-4000-8000-000000000002','scrapercreator',NULL,'decision','high',
+       'Shared context snapshot for Free Bridge E2E',
+       jsonb_build_object(
+         'record_kind','shared_context_snapshot',
+         'snapshot_version',1,
+         'snapshot_id','b7a30000-0000-4000-8000-000000000002',
+         'captured_at',clock_timestamp(),
+         'source_checkpoint_no',177,
+         'coordinator_project_ref','dqbutacrhqqdlvcaheuh',
+         'provenance_kind','operator_attested',
+         'sources',jsonb_build_array(
+           jsonb_build_object('provider','supabase','project_ref','dqbutacrhqqdlvcaheuh','schema','private','relation','project_memory','record_key','scrapercreator'),
+           jsonb_build_object('provider','supabase','project_ref','dqbutacrhqqdlvcaheuh','schema','private','relation','agent_continuity_events','record_key','1ddded9b-1fe4-4ea5-82cc-9b3db428491f','source_event_id','1ddded9b-1fe4-4ea5-82cc-9b3db428491f'),
+           jsonb_build_object('provider','supabase','project_ref','dqbutacrhqqdlvcaheuh','schema','private','relation','agent_continuity_checkpoints','record_key','177')
+         ),
+         'content_utf8','${snapshotContent.replaceAll("'","''")}',
+         'content_sha256','${snapshotHash}'
+       ),
+       jsonb_build_object('coordinator_project_ref','dqbutacrhqqdlvcaheuh','source_checkpoint_no',177,'provenance_kind','operator_attested'),
+       ARRAY['shared_context_snapshot','free-bridge-e2e']),
       ('b7a30000-0000-4000-8000-000000000001','scrapercreator',NULL,'decision','high',
        'Especificación estructurada para FREE-BRIDGE-E2E-A',
        jsonb_build_object(
@@ -61,16 +90,71 @@ function seed(a, b, reviewer) {
          'spec_id','FREE-BRIDGE-E2E-A',
          'version',1,
          'title','Validar handoff Free Bridge con especificación estructurada',
-         'objective','Comprobar que la consola carga la especificación completa desde un evento Bridge global vinculado por UUID.',
+         'objective','Comprobar que la consola carga la especificación completa y el snapshot exacto del Bridge.',
          'context',jsonb_build_object('fixture','free-bridge-e2e'),
-         'acceptance_gate',jsonb_build_array('El prompt contiene las instrucciones completas del evento.'),
+         'acceptance_gate',jsonb_build_array('El prompt contiene las instrucciones completas del evento y el snapshot compartido.'),
          'operator_agent_key','free-bridge-a',
          'operator_instructions',jsonb_build_array(
            'STRUCTURED_SPEC_SENTINEL: incluir las instrucciones completas de esta especificación en el prompt copiado.',
            'No simular escrituras ni atribuir acciones que no se hayan realizado.'
-         )
+         ),
+         'full_task_prompt','Validá el handoff Free Bridge A e incluí el SHARED_CONTEXT_E2E_SENTINEL exacto.',
+         'shared_context_snapshot_event_id','b7a30000-0000-4000-8000-000000000002',
+         'shared_context_snapshot_sha256','${snapshotHash}',
+         'coordinator_project_ref','dqbutacrhqqdlvcaheuh',
+         'source_checkpoint_no',177
        ),
-       '{}'::jsonb,ARRAY['execution_spec','free-bridge-e2e']);
+       jsonb_build_object(
+         'shared_context_snapshot_event_id','b7a30000-0000-4000-8000-000000000002',
+         'shared_context_snapshot_sha256','${snapshotHash}',
+         'coordinator_project_ref','dqbutacrhqqdlvcaheuh',
+         'source_checkpoint_no',177
+       ),
+       ARRAY['execution_spec','free-bridge-e2e']),
+      ('b7a30000-0000-4000-8000-000000000003','scrapercreator',NULL,'decision','high',
+       'Especificación estructurada para FREE-BRIDGE-E2E-B',
+       jsonb_build_object(
+         'record_kind','execution_spec','spec_id','FREE-BRIDGE-E2E-B','version',1,
+         'title','Validar lectura compartida del snapshot',
+         'objective','Comprobar que el segundo operador ve los mismos bytes y digest.',
+         'acceptance_gate',jsonb_build_array('B verifica el mismo marker, digest y checkpoint.'),
+         'operator_agent_key','free-bridge-b',
+         'operator_instructions',jsonb_build_array('Confirmá el marker y digest compartidos.'),
+         'full_task_prompt','Validá FREE-BRIDGE-E2E-B con el snapshot compartido exacto.',
+         'shared_context_snapshot_event_id','b7a30000-0000-4000-8000-000000000002',
+         'shared_context_snapshot_sha256','${snapshotHash}',
+         'coordinator_project_ref','dqbutacrhqqdlvcaheuh',
+         'source_checkpoint_no',177
+       ),
+       jsonb_build_object(
+         'shared_context_snapshot_event_id','b7a30000-0000-4000-8000-000000000002',
+         'shared_context_snapshot_sha256','${snapshotHash}',
+         'coordinator_project_ref','dqbutacrhqqdlvcaheuh',
+         'source_checkpoint_no',177
+       ),
+       ARRAY['execution_spec','free-bridge-e2e']),
+      ('b7a30000-0000-4000-8000-000000000004','scrapercreator',NULL,'decision','high',
+       'Tampered pointer execution spec for Free Bridge E2E',
+       jsonb_build_object(
+         'record_kind','execution_spec','spec_id','FREE-BRIDGE-E2E-TAMPERED','version',1,
+         'title','Tampered snapshot task',
+         'objective','This task must fail closed before prompt copy.',
+         'acceptance_gate',jsonb_build_array('No prompt may be copied.'),
+         'operator_agent_key','free-bridge-b',
+         'operator_instructions',jsonb_build_array('Do not execute this invalid task.'),
+         'full_task_prompt','This invalid prompt must never be shown to the operator.',
+         'shared_context_snapshot_event_id','b7a30000-0000-4000-8000-000000000002',
+         'shared_context_snapshot_sha256','${tamperedHash}',
+         'coordinator_project_ref','dqbutacrhqqdlvcaheuh',
+         'source_checkpoint_no',177
+       ),
+       jsonb_build_object(
+         'shared_context_snapshot_event_id','b7a30000-0000-4000-8000-000000000002',
+         'shared_context_snapshot_sha256','${tamperedHash}',
+         'coordinator_project_ref','dqbutacrhqqdlvcaheuh',
+         'source_checkpoint_no',177
+       ),
+       ARRAY['execution_spec','free-bridge-e2e']);
 
     INSERT INTO private.agent_continuity_tasks
       (project_key,task_id,title,status,priority,objective,acceptance_gate,next_action,dependencies,source_refs,assigned_agent_key)
@@ -79,12 +163,38 @@ function seed(a, b, reviewer) {
        'Validar identidad y flujo de handoff de la primera cuenta gratuita.',
        'A copia un prompt con su identidad y guarda un informe atribuido.',
        'Copiar el prompt, probarlo en ChatGPT Free y devolver el resultado.',
-       ARRAY[]::text[],jsonb_build_object('fixture','free-bridge-e2e','execution_spec_event_id','b7a30000-0000-4000-8000-000000000001'),'free-bridge-a'),
+       ARRAY[]::text[],jsonb_build_object(
+         'fixture','free-bridge-e2e',
+         'execution_spec_event_id','b7a30000-0000-4000-8000-000000000001',
+         'shared_context_snapshot_event_id','b7a30000-0000-4000-8000-000000000002',
+         'shared_context_snapshot_sha256','${snapshotHash}',
+         'coordinator_project_ref','dqbutacrhqqdlvcaheuh',
+         'source_checkpoint_no',177
+       ),'free-bridge-a'),
       ('scrapercreator','FREE-BRIDGE-E2E-B','Tarea B dedicada','queued',1,
-       'Validar que la segunda identidad conserva su propio contexto y lease.',
-       'B reclama una tarea distinta sin acceder al lease de A.',
+       'Validar que la segunda identidad lee el mismo snapshot y conserva su propio lease.',
+       'B lee exactamente el mismo contenido y digest que A.',
        'Realizar el handoff independiente de B.',
-       ARRAY[]::text[],jsonb_build_object('fixture','free-bridge-e2e'),'free-bridge-b'),
+       ARRAY[]::text[],jsonb_build_object(
+         'fixture','free-bridge-e2e',
+         'execution_spec_event_id','b7a30000-0000-4000-8000-000000000003',
+         'shared_context_snapshot_event_id','b7a30000-0000-4000-8000-000000000002',
+         'shared_context_snapshot_sha256','${snapshotHash}',
+         'coordinator_project_ref','dqbutacrhqqdlvcaheuh',
+         'source_checkpoint_no',177
+       ),'free-bridge-b'),
+      ('scrapercreator','FREE-BRIDGE-E2E-TAMPERED','Tarea con snapshot alterado','queued',3,
+       'Verificar que la consola rechaza un digest del snapshot incorrecto.',
+       'No debe aparecer un prompt listo para copiar.',
+       'Intentar reclamar para verificar el rechazo fail-closed.',
+       ARRAY[]::text[],jsonb_build_object(
+         'fixture','free-bridge-e2e',
+         'execution_spec_event_id','b7a30000-0000-4000-8000-000000000004',
+         'shared_context_snapshot_event_id','b7a30000-0000-4000-8000-000000000002',
+         'shared_context_snapshot_sha256','${tamperedHash}',
+         'coordinator_project_ref','dqbutacrhqqdlvcaheuh',
+         'source_checkpoint_no',177
+       ),'free-bridge-b'),
       ('scrapercreator','FREE-BRIDGE-E2E-SHARED','Tarea compartida de lease','queued',2,
        'Probar conflicto de lease entre identidades en una tarea no asignada.',
        'Solo una conexión puede mantener el lease activo.',
@@ -248,6 +358,9 @@ async function main() {
     assert.ok(prompt.includes("No intentes simular escrituras"),"The prompt must prohibit pretending to write into shared memory");
     assert.ok(prompt.includes("ChatGPT Free"),"The prompt must explicitly direct the operator to the Free chat");
     assert.ok(prompt.includes("peg"),"The prompt must explain the manual report handoff");
+    assert.ok(prompt.includes("SHARED_CONTEXT_E2E_SENTINEL"),"A's prompt must include the exact verified snapshot bytes");
+    assert.ok(prompt.includes(snapshotHash),"A's prompt must include the verified snapshot SHA-256");
+    assert.ok(prompt.includes("operator_attested"),"The prompt must state the accepted provenance level");
 
     bSession = await signIn(browser,b,"Free Bridge B");
     const bPage = bSession.page;
@@ -295,6 +408,11 @@ async function main() {
       .getByRole("button",{name:"Tomar tarea"}).click();
     await bPage.getByRole("heading",{name:"Tarea B dedicada"}).waitFor({timeout:15000});
     assert.ok((await bPage.locator(".identity-card").innerText()).includes("free-bridge-b"));
+    await bPage.getByRole("button",{name:"Copiar prompt"}).click();
+    const promptB = await bPage.evaluate(() => navigator.clipboard.readText());
+    assert.ok(promptB.includes("SHARED_CONTEXT_E2E_SENTINEL"),"B must receive the exact same shared snapshot content");
+    assert.ok(promptB.includes(snapshotHash),"B must receive the same server digest as A");
+    assert.ok(promptB.includes("free-bridge-b"),"B's task prompt must retain B's independent identity");
 
     await aPage.locator("#report-summary").fill("Informe A guardado bajo la identidad autenticada.");
     const reportBody = "ChatGPT Free devolvió un resultado de prueba. La transferencia manual quedó registrada en SCRAPERCREATOR.\\n"
@@ -520,6 +638,20 @@ async function main() {
     `);
     assert.equal(reviewAuditCount,"1","the accept decision must be attributed to the authenticated coordinator identity");
 
+    // A task with a forged snapshot digest must fail closed before a prompt becomes available.
+    await bPage.getByRole("button",{name:"Liberar tarea"}).click();
+    await bPage.locator(".task-row").filter({hasText:"FREE-BRIDGE-E2E-TAMPERED"})
+      .getByRole("button",{name:"Tomar tarea"}).click();
+    await bPage.locator(".bridge-error").filter({hasText:"snapshot"}).waitFor({timeout:15000});
+    assert.equal(await bPage.locator(".prompt-panel").count(),0,
+      "a task whose expected digest differs from the immutable snapshot must never expose a copyable prompt");
+    const tamperedLeaseState = scalar(`
+      SELECT count(*)::text FROM private.agent_task_leases
+      WHERE project_key='scrapercreator' AND task_id='FREE-BRIDGE-E2E-TAMPERED'
+        AND released_at IS NULL AND expires_at>now();
+    `);
+    assert.equal(tamperedLeaseState,"0","the failed snapshot validation must release the task lease");
+
     const secondTab = await aSession.context.newPage();
     await secondTab.goto(`${APP_URL}/bridge`,{waitUntil:"domcontentloaded"});
     await secondTab.locator(".identity-card").filter({hasText:"free-bridge-a"}).waitFor({state:"visible",timeout:15000});
@@ -536,6 +668,8 @@ async function main() {
       worker_review_access_denial:"passed",
       report_acceptance_audit_attribution:"passed",
       manual_free_prompt_handoff:"passed",
+      shared_context_snapshot_read_parity:"passed",
+      tampered_snapshot_fail_closed:"passed",
       identity_isolation:"passed",
       separate_task_leases:"passed",
       assigned_task_claim_denial_from_browser:"passed",

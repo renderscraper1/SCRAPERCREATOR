@@ -13,12 +13,14 @@ LIFECYCLE_MIGRATION_FILE="$ROOT_DIR/supabase/migrations/20261228102532_agent_tas
 REVIEW_MIGRATION_FILE="$ROOT_DIR/supabase/migrations/20261228114448_agent_coordinator_review_queue.sql"
 MANIFEST_MIGRATION_FILE="$ROOT_DIR/supabase/migrations/20261228191716_agent_report_batch_manifest.sql"
 DISPATCH_MIGRATION_FILE="$ROOT_DIR/supabase/migrations/20261229101500_agent_task_dispatch.sql"
+SNAPSHOT_MIGRATION_FILE="$ROOT_DIR/supabase/migrations/20261230010000_agent_context_snapshots.sql"
 TEST_FILE="$ROOT_DIR/tests/database/agent-task-dispatch.sql"
+SNAPSHOT_TEST_FILE="$ROOT_DIR/tests/database/agent-context-snapshot.sql"
 TEST_DATABASE="scrapercreator_task_dispatch_test"
 TEST_DATABASE_URL="${DATABASE_URL%/*}/$TEST_DATABASE"
 
-if [[ -z "$BASE_MIGRATION_FILE" || ! -f "$STARTUP_MIGRATION_FILE" || ! -f "$IDENTITY_MIGRATION_FILE" || ! -f "$API_MIGRATION_FILE" || ! -f "$ASSIGNMENT_MIGRATION_FILE" || ! -f "$AUTHORITY_MIGRATION_FILE" || ! -f "$LIFECYCLE_MIGRATION_FILE" || ! -f "$REVIEW_MIGRATION_FILE" || ! -f "$MANIFEST_MIGRATION_FILE" || ! -f "$DISPATCH_MIGRATION_FILE" || ! -f "$TEST_FILE" ]]; then
-  echo "FAIL: dispatch test requires continuity, identity, lifecycle, manifest and dispatch migrations plus the SQL regression file" >&2
+if [[ -z "$BASE_MIGRATION_FILE" || ! -f "$STARTUP_MIGRATION_FILE" || ! -f "$IDENTITY_MIGRATION_FILE" || ! -f "$API_MIGRATION_FILE" || ! -f "$ASSIGNMENT_MIGRATION_FILE" || ! -f "$AUTHORITY_MIGRATION_FILE" || ! -f "$LIFECYCLE_MIGRATION_FILE" || ! -f "$REVIEW_MIGRATION_FILE" || ! -f "$MANIFEST_MIGRATION_FILE" || ! -f "$DISPATCH_MIGRATION_FILE" || ! -f "$SNAPSHOT_MIGRATION_FILE" || ! -f "$TEST_FILE" || ! -f "$SNAPSHOT_TEST_FILE" ]]; then
+  echo "FAIL: task dispatch and shared context snapshot migrations plus both SQL regression files are required" >&2
   exit 1
 fi
 
@@ -73,6 +75,8 @@ psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 --single-transaction -f "$MANIFE
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 --single-transaction -f "$ROOT_DIR/supabase/migrations/20261228192558_agent_report_batch_fk_indexes.sql"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 --single-transaction -f "$ROOT_DIR/supabase/migrations/20261228194156_agent_report_batch_payload_lease_generation.sql"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 --single-transaction -f "$DISPATCH_MIGRATION_FILE"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 --single-transaction -f "$SNAPSHOT_MIGRATION_FILE"
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$SNAPSHOT_TEST_FILE"
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$TEST_FILE"
 
-echo "PASS: isolated PostgreSQL coordinator task-dispatch regression suite"
+echo "PASS: isolated PostgreSQL atomic task dispatch and authenticated shared context snapshot regressions"

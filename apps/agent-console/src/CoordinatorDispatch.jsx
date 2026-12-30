@@ -17,7 +17,7 @@ function newDraftTask() {
     acceptance_gate: "",
     next_action: "",
     assigned_agent_key: "",
-    execution_spec_event_id: "",
+    instructionsText: "Revisá el objetivo, usá el snapshot compartido como contexto de esta tarea y devolvé evidencia verificable.",
     dependenciesText: "",
   };
 }
@@ -45,6 +45,7 @@ export default function CoordinatorDispatchPage() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [lastDispatch, setLastDispatch] = useState(null);
+  const [snapshotDraft, setSnapshotDraft] = useState("");
   const pendingRequest = useRef(null);
 
   useEffect(() => {
@@ -122,11 +123,52 @@ export default function CoordinatorDispatchPage() {
     setLastDispatch(null);
   }
 
+  function updateSnapshotDraft(value) {
+    setSnapshotDraft(value);
+    pendingRequest.current = null;
+    setLastDispatch(null);
+  }
+
   async function dispatchTasks(event) {
     event.preventDefault();
     if (working || !actor) return;
 
+    let snapshotEnvelope;
+    try {
+      snapshotEnvelope = JSON.parse(snapshotDraft);
+    } catch {
+      setError("El snapshot debe ser un JSON válido con source_checkpoint_no, sources y content.");
+      return;
+    }
+    if (
+      !snapshotEnvelope ||
+      typeof snapshotEnvelope !== "object" ||
+      Array.isArray(snapshotEnvelope) ||
+      !Number.isInteger(snapshotEnvelope.source_checkpoint_no) ||
+      snapshotEnvelope.source_checkpoint_no < 1 ||
+      !Array.isArray(snapshotEnvelope.sources) ||
+      snapshotEnvelope.sources.length < 3 ||
+      !snapshotEnvelope.content ||
+      typeof snapshotEnvelope.content !== "object" ||
+      Array.isArray(snapshotEnvelope.content)
+    ) {
+      setError("El snapshot requiere un checkpoint positivo, al menos tres referencias canónicas y content como objeto JSON.");
+      return;
+    }
+
+    const snapshotPayload = {
+      snapshot_version: 1,
+      source_checkpoint_no: snapshotEnvelope.source_checkpoint_no,
+      sources: snapshotEnvelope.sources,
+      content_utf8: JSON.stringify(snapshotEnvelope.content),
+    };
+    if (new TextEncoder().encode(snapshotPayload.content_utf8).length > 65536) {
+      setError("El contenido del snapshot supera el límite de 65.536 bytes.");
+      return;
+    }
+
     const tasks = rows.map((row) => ({
+      draftKey: row.draftKey,
       task_id: row.task_id.trim(),
       title: row.title.trim(),
       priority: Number(row.priority),
@@ -134,16 +176,27 @@ export default function CoordinatorDispatchPage() {
       acceptance_gate: row.acceptance_gate.trim(),
       next_action: row.next_action.trim(),
       assigned_agent_key: row.assigned_agent_key,
-      source_refs: { execution_spec_event_id: row.execution_spec_event_id.trim() },
+      operator_instructions: row.instructionsText
+        .split(/\n/)
+        .map((instruction) => instruction.trim())
+        .filter(Boolean),
       dependencies: parseDependencies(row.dependenciesText),
     }));
 
     if (tasks.some((task) =>
-      !task.task_id || !task.title || !task.assigned_agent_key ||
-      !UUID_PATTERN.test(task.source_refs.execution_spec_event_id) ||
-      !Number.isInteger(task.priority) || task.priority < 1 || task.priority > 5
+      !task.task_id ||
+      !task.title ||
+      !task.assigned_agent_key ||
+      !task.objective ||
+      !task.acceptance_gate ||
+      task.operator_instructions.length === 0 ||
+      task.operator_instructions.length > 20 ||
+      task.operator_instructions.some((instruction) => instruction.length > 2000) ||
+      !Number.isInteger(task.priority) ||
+      task.priority < 1 ||
+      task.priority > 5
     )) {
-      setError("Completá ID, título, prioridad, agente asignado y un UUID válido del evento de ejecución almacenado en Bridge.");
+      setError("Completá ID, título, objetivo, aceptación, agente, prioridad e instrucciones válidas para cada tarea.");
       return;
     }
 
@@ -153,35 +206,172 @@ export default function CoordinatorDispatchPage() {
       return;
     }
 
-    const payloadKey = JSON.stringify(tasks);
+    const payloadKey = JSON.stringify({ snapshotPayload, tasks });
     if (!pendingRequest.current || pendingRequest.current.payloadKey !== payloadKey) {
       pendingRequest.current = {
         payloadKey,
-        requestId: crypto.randomUUID(),
+        snapshotRequestId: crypto.randomUUID(),
+        dispatchRequestId: crypto.randomUUID(),
+        specRequestIds: {},
+        specEventIds: {},
+        snapshot: null,
       };
     }
 
     setWorking(true);
     setError("");
     setNotice("");
-    const { data, error: rpcError } = await supabase.rpc("agent_dispatch_tasks", {
-      p_tasks: tasks,
-      p_request_id: pendingRequest.current.requestId,
-    });
-    setWorking(false);
 
-    if (rpcError) {
-      setError(formatError(rpcError));
-      return;
+    try {
+      if (!pendingRequest.current.snapshot) {
+        const { data: snapshot, error: snapshotError } = await supabase.rpc(
+          "agent_publish_shared_context_snapshot",
+          {
+            p_snapshot: snapshotPayload,
+            p_request_id: pendingRequest.current.snapshotRequestId,
+          },
+        );
+        if (snapshotError) {
+          setError(formatError(snapshotError));
+          setWorking(false);
+          return;
+        }
+        if (
+          !snapshot?.published ||
+          !UUID_PATTERN.test(snapshot.snapshot_event_id ?? "") ||
+          !/^[0-9a-f]{64}$/.test(snapshot.content_sha256 ?? "")
+        ) {
+          setError("Bridge no devolvió una referencia verificable para el snapshot publicado.");
+          setWorking(false);
+          return;
+        }
+        pendingRequest.current.snapshot = snapshot;
+      }
+
+      const snapshot = pendingRequest.current.snapshot;
+      const preparedTasks = [];
+
+      for (const task of tasks) {
+        let specEventId = pendingRequest.current.specEventIds[task.draftKey];
+        if (!specEventId) {
+          const fullTaskPrompt = [
+            `Tarea: ${task.task_id} — ${task.title}`,
+            `Agente asignado: ${task.assigned_agent_key}`,
+            `Objetivo: ${task.objective}`,
+            `Criterio de aceptación: ${task.acceptance_gate}`,
+            `Próxima acción: ${task.next_action || "Comenzar por el objetivo y la evidencia requerida."}`,
+            "Instrucciones específicas:",
+            ...task.operator_instructions.map((instruction, index) => `${index + 1}. ${instruction}`),
+            "",
+            `Contexto compartido: snapshot ${snapshot.snapshot_event_id}, SHA-256 ${snapshot.content_sha256}, checkpoint ${snapshot.source_checkpoint_no}.`,
+            "El prompt solo debe ser ejecutado por el operador autenticado al que Bridge asignó la tarea.",
+          ].join("\n");
+          const specDetails = {
+            record_kind: "execution_spec",
+            spec_id: task.task_id,
+            version: 1,
+            title: task.title,
+            objective: task.objective,
+            context: {
+              snapshot_event_id: snapshot.snapshot_event_id,
+              snapshot_sha256: snapshot.content_sha256,
+              coordinator_project_ref: "dqbutacrhqqdlvcaheuh",
+              source_checkpoint_no: snapshot.source_checkpoint_no,
+              provenance_kind: "operator_attested",
+            },
+            acceptance_gate: [task.acceptance_gate],
+            operator_agent_key: task.assigned_agent_key,
+            operator_instructions: task.operator_instructions,
+            full_task_prompt: fullTaskPrompt,
+            shared_context_snapshot_event_id: snapshot.snapshot_event_id,
+            shared_context_snapshot_sha256: snapshot.content_sha256,
+            coordinator_project_ref: "dqbutacrhqqdlvcaheuh",
+            source_checkpoint_no: snapshot.source_checkpoint_no,
+          };
+          if (new TextEncoder().encode(JSON.stringify(specDetails)).length > 15000) {
+            setError(`La especificación de ${task.task_id} supera el límite seguro de 15.000 bytes.`);
+            setWorking(false);
+            return;
+          }
+          if (!pendingRequest.current.specRequestIds[task.draftKey]) {
+            pendingRequest.current.specRequestIds[task.draftKey] = crypto.randomUUID();
+          }
+          const { data: spec, error: specError } = await supabase.rpc("agent_append_event", {
+            p_event_type: "decision",
+            p_summary: `Execution spec for ${task.task_id}`,
+            p_details: specDetails,
+            p_task_id: null,
+            p_lease_generation: null,
+            p_source_refs: {
+              shared_context_snapshot_event_id: snapshot.snapshot_event_id,
+              shared_context_snapshot_sha256: snapshot.content_sha256,
+              coordinator_project_ref: "dqbutacrhqqdlvcaheuh",
+              source_checkpoint_no: snapshot.source_checkpoint_no,
+            },
+            p_tags: ["execution_spec", "coordinator_dispatch"],
+            p_request_id: pendingRequest.current.specRequestIds[task.draftKey],
+          });
+          if (specError) {
+            setError(`No se pudo guardar la especificación de ${task.task_id}: ${formatError(specError)}`);
+            setWorking(false);
+            return;
+          }
+          specEventId = spec?.event_id;
+          if (!UUID_PATTERN.test(specEventId ?? "")) {
+            setError(`Bridge no devolvió un evento válido para la especificación de ${task.task_id}.`);
+            setWorking(false);
+            return;
+          }
+          pendingRequest.current.specEventIds[task.draftKey] = specEventId;
+        }
+
+        preparedTasks.push({
+          task_id: task.task_id,
+          title: task.title,
+          priority: task.priority,
+          objective: task.objective,
+          acceptance_gate: task.acceptance_gate,
+          next_action: task.next_action,
+          assigned_agent_key: task.assigned_agent_key,
+          dependencies: task.dependencies,
+          source_refs: {
+            execution_spec_event_id: specEventId,
+            shared_context_snapshot_event_id: snapshot.snapshot_event_id,
+            shared_context_snapshot_sha256: snapshot.content_sha256,
+            coordinator_project_ref: "dqbutacrhqqdlvcaheuh",
+            source_checkpoint_no: snapshot.source_checkpoint_no,
+          },
+        });
+      }
+
+      const { data, error: rpcError } = await supabase.rpc("agent_dispatch_tasks", {
+        p_tasks: preparedTasks,
+        p_request_id: pendingRequest.current.dispatchRequestId,
+      });
+      if (rpcError) {
+        setError(formatError(rpcError));
+        setWorking(false);
+        return;
+      }
+
+      setLastDispatch({
+        ...data,
+        snapshot_event_id: snapshot.snapshot_event_id,
+        snapshot_sha256: snapshot.content_sha256,
+        source_checkpoint_no: snapshot.source_checkpoint_no,
+      });
+      setNotice(
+        (data?.task_count ?? preparedTasks.length) +
+        " tarea(s) despachada(s) en una sola operación, vinculadas al mismo snapshot inmutable. Proveniencia: operator_attested.",
+      );
+      pendingRequest.current = null;
+      setRows([newDraftTask()]);
+      setSnapshotDraft("");
+    } catch (dispatchError) {
+      setError(formatError(dispatchError));
+    } finally {
+      setWorking(false);
     }
-
-    setLastDispatch(data);
-    setNotice(
-      (data?.task_count ?? tasks.length) +
-      " tarea(s) despachada(s) en una sola transacción. Las dependencias se respetarán al reclamar.",
-    );
-    pendingRequest.current = null;
-    setRows([newDraftTask()]);
   }
 
   async function signOut() {
@@ -282,6 +472,32 @@ export default function CoordinatorDispatchPage() {
       </section>
 
       <form className="dispatch-form" onSubmit={dispatchTasks}>
+        <section className="review-card dispatch-task-card">
+          <div className="review-section-heading">
+            <div>
+              <p className="eyebrow">CONTEXTO AUTORITATIVO</p>
+              <h2>Snapshot del Coordinator</h2>
+            </div>
+            <span className="dispatch-limit">Inmutable · compartido por lote</span>
+          </div>
+          <div className="dispatch-grid">
+          <label className="dispatch-full">
+            Snapshot JSON con source_checkpoint_no, sources y content
+            <textarea
+              value={snapshotDraft}
+              onChange={(event) => updateSnapshotDraft(event.target.value)}
+              maxLength={100000}
+              rows={9}
+              required
+              disabled={working}
+              placeholder={'{\n  "source_checkpoint_no": 177,\n  "sources": [\n    {"provider":"supabase","project_ref":"dqbutacrhqqdlvcaheuh","schema":"private","relation":"project_memory","record_key":"scrapercreator"},\n    {"provider":"supabase","project_ref":"dqbutacrhqqdlvcaheuh","schema":"private","relation":"agent_continuity_events","record_key":"EVENT_UUID","source_event_id":"EVENT_UUID"},\n    {"provider":"supabase","project_ref":"dqbutacrhqqdlvcaheuh","schema":"private","relation":"agent_continuity_checkpoints","record_key":"177"}\n  ],\n  "content": {"project_id":"SC-AI-ECOSYSTEM-001","charter":{},"methodology":{},"checkpoint":{}}\n}'}
+            />
+            <span className="dispatch-hint">
+              Pegá únicamente contexto canónico ya leído del Coordinator. Bridge fija el SHA-256 de los bytes y registra el publicador; la procedencia queda operator_attested, no certificada criptográficamente entre bases.
+            </span>
+          </label>
+          </div>
+        </section>
         {rows.map((row, index) => (
           <section className="review-card dispatch-task-card" key={row.draftKey}>
             <div className="review-section-heading">
@@ -364,17 +580,18 @@ export default function CoordinatorDispatchPage() {
                 />
               </label>
               <label className="dispatch-full">
-                ID del evento de ejecución (execution_spec_event_id)
-                <input
-                  value={row.execution_spec_event_id}
-                  onChange={(event) => updateRow(row.draftKey, "execution_spec_event_id", event.target.value)}
-                  maxLength={36}
-                  placeholder="UUID del evento completo guardado en Bridge"
+                Instrucciones concretas para el agente (una por línea)
+                <textarea
+                  value={row.instructionsText}
+                  onChange={(event) => updateRow(row.draftKey, "instructionsText", event.target.value)}
+                  maxLength={12000}
+                  rows={3}
+                  placeholder="Qué debe hacer, qué debe verificar y qué no debe asumir..."
                   required
                   disabled={working}
                 />
                 <span className="dispatch-hint">
-                  Este vínculo permite que ATLAS recupere el prompt íntegro desde el mismo Bridge al iniciar la tarea.
+                  Bridge guardará la especificación completa como evento inmutable y la vinculará al snapshot y a esta identidad.
                 </span>
               </label>
               <label className="dispatch-full">
@@ -436,6 +653,7 @@ export default function CoordinatorDispatchPage() {
         <section className="review-card">
           <p className="eyebrow">DESPACHO REGISTRADO</p>
           <h2>{lastDispatch.task_count} tarea(s) creadas</h2>
+          <p className="muted">Snapshot {lastDispatch.snapshot_event_id} · SHA-256 {lastDispatch.snapshot_sha256} · checkpoint {lastDispatch.source_checkpoint_no} · operator_attested</p>
           <div className="dispatch-result-list">
             {(lastDispatch.tasks ?? []).map((task) => (
               <div className="dispatch-result" key={task.task_id}>
