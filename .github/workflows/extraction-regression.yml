@@ -1,7 +1,7 @@
 name: Extraction regression tests
 on:
   pull_request:
-    branches: [main, feat/agent-identity-gateway-rfc-20261228, fix/coordinator-self-review-guard-20261228, feat/coordinator-task-dispatch-mvp-20261229]
+    branches: [main, feat/agent-identity-gateway-rfc-20261228, fix/coordinator-self-review-guard-20261228, feat/coordinator-task-dispatch-mvp-20261229, feat/p2-shared-memory-contract-20261230-clean]
     paths:
       - "supabase/functions/universal-product-extractor/**"
       - "supabase/functions/ean-reference-shadow-collector/**"
