@@ -339,10 +339,9 @@ DECLARE
   v_activity_count integer;
   v_reason constant text := 'La revisión anterior fue parcial: ahora se comparte el contrato Draft completo con su digest y referencias verificadas.';
 BEGIN
-  v_old_spec := (
-    SELECT event FROM private.agent_continuity_events AS event
-    WHERE event.event_id = current_setting('test.context_refresh.spec_id')::uuid
-  );
+  SELECT * INTO v_old_spec
+  FROM private.agent_continuity_events
+  WHERE event_id = current_setting('test.context_refresh.spec_id')::uuid;
   v_result := public.agent_refresh_submitted_task_context(
     current_setting('test.context_refresh.task_id'),
     current_setting('test.context_refresh.batch_id')::uuid,
@@ -394,8 +393,13 @@ BEGIN
      OR v_task.source_refs->>'execution_spec_event_id' IS DISTINCT FROM v_result->>'execution_spec_event_id'
      OR v_task.source_refs->>'shared_context_snapshot_event_id' IS DISTINCT FROM current_setting('test.context_refresh.snapshot_event_id')
      OR v_task.metadata->'review' IS DISTINCT FROM current_setting('test.context_refresh.original_metadata')::jsonb
-     OR jsonb_array_length(v_task.metadata->'context_refresh_history') <> 1 THEN
+     OR COALESCE(jsonb_array_length(v_task.metadata->'context_refresh_history'),0) <> 1 THEN
     RAISE EXCEPTION 'task identity, new context pointers or historical review metadata were not preserved: %',v_task;
+  END IF;
+
+  IF v_old_spec.details->>'version' IS DISTINCT FROM '1'
+     OR v_old_spec.details->>'full_task_prompt' IS DISTINCT FROM 'Original QA execution prompt.' THEN
+    RAISE EXCEPTION 'previous immutable execution specification was changed';
   END IF;
 
   IF v_new_spec.details->>'record_kind' IS DISTINCT FROM 'execution_spec'
