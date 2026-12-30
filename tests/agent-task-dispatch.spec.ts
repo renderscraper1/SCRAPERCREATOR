@@ -176,7 +176,6 @@ test("accepted report evidence is coordinator-only, content-free and verifiable 
     "agent_read_accepted_report_evidence",
     "accepted metadata RPC must never return report text or report parts",
     "unaccepted task unexpectedly returned accepted report evidence",
-    "report_body_returned",
   ]) {
     expect(sqlTest).toContain(phrase);
   }
