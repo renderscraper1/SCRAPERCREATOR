@@ -115,7 +115,8 @@ jobs:
             if (result.status !== "PASS") {
               throw new Error("Edge Runtime POC status was not PASS");
             }
-            if (result.runtime?.deno !== "2.1.4") {
+            if (typeof result.runtime?.deno !== "string" ||
+                !result.runtime.deno.includes("Deno v2.1.4")) {
               throw new Error("Unexpected Deno version: " + result.runtime?.deno);
             }
             for (const key of required) {
@@ -130,5 +131,5 @@ jobs:
                 result.cross_project_transport_tested !== false) {
               throw new Error("POC scope flags are inconsistent");
             }
-            console.log("PASS: all " + required.length + " exact-domain Ed25519 checks passed in Deno " + result.runtime.deno);
+            console.log("PASS: all " + required.length + " exact-domain Ed25519 checks passed in " + result.runtime.deno);
           ' "$response"
