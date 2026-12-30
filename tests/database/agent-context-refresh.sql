@@ -6,8 +6,8 @@ INSERT INTO auth.users(id) VALUES
   ('73000000-0000-4000-8000-000000000001'),
   ('73000000-0000-4000-8000-000000000002');
 
-GRANT USAGE ON SCHEMA extensions TO authenticated;
-GRANT EXECUTE ON FUNCTION extensions.digest(bytea, text) TO authenticated;
+GRANT USAGE ON SCHEMA extensions TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION extensions.digest(bytea, text) TO authenticated, service_role;
 
 SET LOCAL ROLE service_role;
 INSERT INTO private.agent_principals(agent_key, display_name, role_key)
