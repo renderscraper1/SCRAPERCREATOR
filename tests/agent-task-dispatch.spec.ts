@@ -212,3 +212,17 @@ test("accepted-report receipt readback UI requires a real coordinator session an
   expect(page).toContain("coordinator_receipt_written: false");
   expect(page).not.toContain('supabase.rpc("agent_read_report_batch"');
 });
+
+
+test("identity-gateway CI runner installs accepted-report evidence before the shared manifest regression", async () => {
+  const runner = await readFile(
+    resolve(process.cwd(), "scripts/test-agent-identity-gateway.sh"),
+    "utf8",
+  );
+  const evidenceMigration = runner.indexOf("ACCEPTED_EVIDENCE_MIGRATION_FILE");
+  const manifestTest = runner.indexOf(' -f "$MANIFEST_TEST_FILE"');
+  expect(evidenceMigration).toBeGreaterThanOrEqual(0);
+  expect(runner).toContain("20261230015059_agent_accepted_report_evidence.sql");
+  expect(manifestTest).toBeGreaterThan(evidenceMigration);
+  expect(runner).toContain(' -f "$ACCEPTED_EVIDENCE_MIGRATION_FILE"');
+});
