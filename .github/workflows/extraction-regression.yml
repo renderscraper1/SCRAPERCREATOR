@@ -1,7 +1,7 @@
 name: Extraction regression tests
 on:
   pull_request:
-    branches: [main, feat/agent-identity-gateway-rfc-20261228, fix/coordinator-self-review-guard-20261228, feat/coordinator-task-dispatch-mvp-20261229, feat/p2-shared-memory-contract-20261230-clean]
+    branches: [main, feat/agent-identity-gateway-rfc-20261228, fix/coordinator-self-review-guard-20261228, feat/coordinator-task-dispatch-mvp-20261229, feat/p2-shared-memory-contract-20261230-clean, fix/p2-chunked-context-publisher-20261230]
     paths:
       - "supabase/functions/universal-product-extractor/**"
       - "supabase/functions/ean-reference-shadow-collector/**"
@@ -106,6 +106,14 @@ jobs:
         run: |
           migration_file="supabase/migrations/20261230010000_agent_context_snapshots.sql"
           template_file="supabase/migration-templates/agent_context_snapshots.sql"
+          test -s "$migration_file"
+          test -s "$template_file"
+          cmp -s "$migration_file" "$template_file"
+      - name: Verify the P2 submitted-task context refresh migration matches its template
+        shell: bash
+        run: |
+          migration_file="supabase/migrations/20261230023000_agent_context_refresh_submitted_tasks.sql"
+          template_file="supabase/migration-templates/agent_context_refresh_submitted_tasks.sql"
           test -s "$migration_file"
           test -s "$template_file"
           cmp -s "$migration_file" "$template_file"
