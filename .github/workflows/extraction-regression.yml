@@ -20,7 +20,7 @@ on:
       - ".github/workflows/extraction-regression.yml"
       - "urls_con_ean_verificado (1).json"
   push:
-    branches: [main, fix/coordinator-self-review-guard-20261228]
+    branches: [main, fix/coordinator-self-review-guard-20261228, feat/p2-accepted-report-evidence-20261230]
     paths:
       - "supabase/migrations/**"
       - "supabase/functions/universal-product-extractor/**"
