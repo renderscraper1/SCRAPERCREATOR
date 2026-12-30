@@ -1,7 +1,7 @@
 name: Extraction regression tests
 on:
   pull_request:
-    branches: [main, feat/agent-identity-gateway-rfc-20261228, fix/coordinator-self-review-guard-20261228, feat/coordinator-task-dispatch-mvp-20261229, feat/p2-shared-memory-contract-20261230-clean]
+    branches: [main, feat/agent-identity-gateway-rfc-20261228, fix/coordinator-self-review-guard-20261228, feat/coordinator-task-dispatch-mvp-20261229, feat/p2-shared-memory-contract-20261230-clean, feat/p2-context-snapshot-runtime-20261230]
     paths:
       - "supabase/functions/universal-product-extractor/**"
       - "supabase/functions/ean-reference-shadow-collector/**"
@@ -109,6 +109,11 @@ jobs:
           test -s "$migration_file"
           test -s "$template_file"
           cmp -s "$migration_file" "$template_file"
+          accepted_evidence_migration="supabase/migrations/20261230020000_agent_accepted_report_evidence.sql"
+          accepted_evidence_template="supabase/migration-templates/agent_accepted_report_evidence.sql"
+          test -s "$accepted_evidence_migration"
+          test -s "$accepted_evidence_template"
+          cmp -s "$accepted_evidence_migration" "$accepted_evidence_template"
       - name: Generate the category-page claim migration with the Supabase CLI
         shell: bash
         run: |

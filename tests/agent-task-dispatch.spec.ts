@@ -147,3 +147,69 @@ test("coordinator dispatch generates snapshot-bound execution specs without call
   expect(bridge).toContain("No se copiará el prompt");
   expect(bridge).toContain("snapshot.content_sha256");
 });
+
+
+test("accepted report evidence is coordinator-only, content-free and verifiable after task completion", async () => {
+  const migration = await readFile(
+    resolve(process.cwd(), "supabase/migrations/20261230020000_agent_accepted_report_evidence.sql"),
+    "utf8",
+  );
+  expect(migration).toContain("public.agent_read_accepted_report_evidence(text, uuid)");
+  expect(migration).toContain("private.agent_require_capability('task.review.read')");
+  expect(migration).toContain("v_actor->>'role_key' IS DISTINCT FROM 'coordinator'");
+  expect(migration).toContain("v_task.status IS DISTINCT FROM 'completed'");
+  expect(migration).toContain("extensions.digest(convert_to(v_report, 'UTF8'), 'sha256')");
+  expect(migration).toContain("review_event_count");
+  expect(migration).toContain("activity_count");
+  expect(migration).toContain("GRANT EXECUTE ON FUNCTION public.agent_read_accepted_report_evidence(text, uuid)");
+  expect(migration).toContain("TO authenticated");
+  expect(migration).toContain("FROM PUBLIC, anon, authenticated, service_role");
+  expect(migration).not.toContain("'report', v_report");
+  expect(migration).not.toContain("'parts', v_manifest_parts");
+
+  const sqlTest = await readFile(
+    resolve(process.cwd(), "tests/database/agent-report-batch-manifest.sql"),
+    "utf8",
+  );
+  for (const phrase of [
+    "manifest_accepted_evidence",
+    "agent_read_accepted_report_evidence",
+    "accepted metadata RPC must never return report text or report parts",
+    "unaccepted task unexpectedly returned accepted report evidence",
+    "report_body_returned",
+  ]) {
+    expect(sqlTest).toContain(phrase);
+  }
+
+  const runner = await readFile(
+    resolve(process.cwd(), "scripts/test-agent-task-dispatch.sh"),
+    "utf8",
+  );
+  expect(runner).toContain("20261230020000_agent_accepted_report_evidence.sql");
+  expect(runner).toContain("agent-report-batch-manifest.sql");
+
+  const workflow = await readFile(
+    resolve(process.cwd(), ".github/workflows/extraction-regression.yml"),
+    "utf8",
+  );
+  expect(workflow).toContain("feat/p2-context-snapshot-runtime-20261230");
+  expect(workflow).toContain("agent_accepted_report_evidence.sql");
+});
+
+test("accepted-report receipt readback UI requires a real coordinator session and never loads report text", async () => {
+  const app = await readFile(resolve(process.cwd(), "apps/agent-console/src/App.jsx"), "utf8");
+  const page = await readFile(
+    resolve(process.cwd(), "apps/agent-console/src/ReceiptReadback.jsx"),
+    "utf8",
+  );
+  expect(app).toContain('if (path === "/receipt-readback") return <ReceiptReadbackPage />;');
+  expect(page).toContain('supabase.auth.getUser()');
+  expect(page).toContain('supabase.rpc("agent_whoami")');
+  expect(page).toContain('actor.principal.role_key === "coordinator"');
+  expect(page).toContain('supabase.rpc("agent_read_task"');
+  expect(page).toContain('supabase.rpc("agent_read_accepted_report_evidence"');
+  expect(page).toContain('supabase.rpc("agent_read_event"');
+  expect(page).toContain("report_body_returned: false");
+  expect(page).toContain("coordinator_receipt_written: false");
+  expect(page).not.toContain('supabase.rpc("agent_read_report_batch"');
+});

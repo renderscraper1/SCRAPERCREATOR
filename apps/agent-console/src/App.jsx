@@ -3,6 +3,7 @@ import { supabase, supabaseConfigReady } from "./supabase.js";
 import FreeBridgePage from "./FreeBridge.jsx";
 import CoordinatorReviewPage from "./CoordinatorReview.jsx";
 import CoordinatorDispatchPage from "./CoordinatorDispatch.jsx";
+import ReceiptReadbackPage from "./ReceiptReadback.jsx";
 
 function safeNextPath(value, fallback = "/") {
   if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//")) {
@@ -419,6 +420,7 @@ export default function App() {
   if (path === "/bridge" || path === "/workspace") return <FreeBridgePage />;
   if (path === "/review") return <CoordinatorReviewPage />;
   if (path === "/dispatch") return <CoordinatorDispatchPage />;
+  if (path === "/receipt-readback") return <ReceiptReadbackPage />;
   if (path === "/oauth/consent") return <ConsentPage />;
 
   return (

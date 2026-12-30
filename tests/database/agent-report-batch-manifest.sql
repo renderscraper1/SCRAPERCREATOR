@@ -67,6 +67,16 @@ BEGIN
 END;
 $manifest_acl$;
 
+DO $accepted_evidence_acl$
+BEGIN
+  IF NOT has_function_privilege('authenticated','public.agent_read_accepted_report_evidence(text,uuid)','EXECUTE')
+     OR has_function_privilege('anon','public.agent_read_accepted_report_evidence(text,uuid)','EXECUTE')
+     OR has_function_privilege('service_role','public.agent_read_accepted_report_evidence(text,uuid)','EXECUTE') THEN
+    RAISE EXCEPTION 'accepted evidence RPC must be executable only by authenticated clients with the required coordinator capability';
+  END IF;
+END;
+$accepted_evidence_acl$;
+
 SET LOCAL ROLE authenticated;
 SELECT set_config('request.jwt.claim.sub','70000000-0000-4000-8000-000000000001',true);
 
@@ -337,6 +347,59 @@ BEGIN
   END IF;
 END;
 $manifest_review_readback$;
+
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub','70000000-0000-4000-8000-000000000002',true);
+
+DO $manifest_accepted_evidence$
+DECLARE
+  task_readback jsonb;
+  evidence jsonb;
+  review_event jsonb;
+BEGIN
+  task_readback := public.agent_read_task('REPORT-MANIFEST-QA-SUBMIT');
+  evidence := public.agent_read_accepted_report_evidence(
+    'REPORT-MANIFEST-QA-SUBMIT','71000000-0000-4000-8000-000000000001'
+  );
+  IF task_readback->>'status' IS DISTINCT FROM 'completed'
+     OR evidence->>'found' IS DISTINCT FROM 'true'
+     OR evidence->>'accepted' IS DISTINCT FROM 'true'
+     OR evidence->>'decision' IS DISTINCT FROM 'accept'
+     OR evidence->>'task_status' IS DISTINCT FROM 'completed'
+     OR evidence->>'batch_status' IS DISTINCT FROM 'submitted'
+     OR evidence->>'integrity_level' IS DISTINCT FROM 'sha256_verified'
+     OR evidence->>'sha256' IS DISTINCT FROM evidence->>'expected_sha256'
+     OR evidence->>'sha256' IS DISTINCT FROM '0b06b73651d7bff51e22f55da069a6a303166a7f53c700cfd3e22f78d7e68c84' THEN
+    RAISE EXCEPTION 'accepted metadata RPC did not verify task, manifest and exact digest: %', evidence;
+  END IF;
+  IF evidence ? 'report' OR evidence ? 'parts' THEN
+    RAISE EXCEPTION 'accepted metadata RPC must never return report text or report parts';
+  END IF;
+
+  review_event := public.agent_read_event((evidence->>'review_event_id')::uuid);
+  IF review_event->>'event_type' IS DISTINCT FROM 'decision'
+     OR review_event->>'task_id' IS DISTINCT FROM 'REPORT-MANIFEST-QA-SUBMIT'
+     OR review_event->'details'->>'decision' IS DISTINCT FROM 'accept'
+     OR review_event->'details'->>'report_batch_id' IS DISTINCT FROM '71000000-0000-4000-8000-000000000001'
+     OR review_event->'details'->>'report_sha256' IS DISTINCT FROM evidence->>'sha256'
+     OR review_event->'details'->>'reviewer_principal_id' IS DISTINCT FROM evidence->>'reviewer_principal_id'
+     OR review_event->'details'->>'reviewer_connection_id' IS DISTINCT FROM evidence->>'reviewer_connection_id'
+     OR review_event->'details'->>'reviewed_at' IS DISTINCT FROM evidence->>'reviewed_at' THEN
+    RAISE EXCEPTION 'accepted report evidence does not match its authenticated review event';
+  END IF;
+
+  BEGIN
+    PERFORM public.agent_read_accepted_report_evidence(
+      'REPORT-MANIFEST-QA-ABANDON','71000000-0000-4000-8000-000000000001'
+    );
+    RAISE EXCEPTION 'unaccepted task unexpectedly returned accepted report evidence';
+  EXCEPTION WHEN SQLSTATE '55000' THEN
+    NULL;
+  END;
+END;
+$manifest_accepted_evidence$;
+
+RESET ROLE;
 
 SET LOCAL ROLE authenticated;
 SELECT set_config('request.jwt.claim.sub','70000000-0000-4000-8000-000000000001',true);

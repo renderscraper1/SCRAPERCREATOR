@@ -20,7 +20,7 @@ TEST_DATABASE="scrapercreator_task_dispatch_test"
 TEST_DATABASE_URL="${DATABASE_URL%/*}/$TEST_DATABASE"
 
 if [[ -z "$BASE_MIGRATION_FILE" || ! -f "$STARTUP_MIGRATION_FILE" || ! -f "$IDENTITY_MIGRATION_FILE" || ! -f "$API_MIGRATION_FILE" || ! -f "$ASSIGNMENT_MIGRATION_FILE" || ! -f "$AUTHORITY_MIGRATION_FILE" || ! -f "$LIFECYCLE_MIGRATION_FILE" || ! -f "$REVIEW_MIGRATION_FILE" || ! -f "$MANIFEST_MIGRATION_FILE" || ! -f "$DISPATCH_MIGRATION_FILE" || ! -f "$SNAPSHOT_MIGRATION_FILE" || ! -f "$TEST_FILE" || ! -f "$SNAPSHOT_TEST_FILE" ]]; then
-  echo "FAIL: task dispatch and shared context snapshot migrations plus both SQL regression files are required" >&2
+  echo "FAIL: dispatch, snapshot and accepted-report evidence migrations plus SQL regression files are required" >&2
   exit 1
 fi
 
