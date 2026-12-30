@@ -486,6 +486,9 @@ BEGIN
     'EXECUTE') IS NOT TRUE THEN
     RAISE EXCEPTION 'authenticated coordinator must be able to execute the context refresh RPC';
   END IF;
+  IF has_schema_privilege('agent_gateway_owner', 'public', 'CREATE') THEN
+    RAISE EXCEPTION 'agent_gateway_owner must not retain CREATE on schema public';
+  END IF;
 END;
 $acl$;
 
