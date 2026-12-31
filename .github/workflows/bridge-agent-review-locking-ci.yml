@@ -1,0 +1,74 @@
+# Draft only: this workflow tests candidate function bodies from the synthetic fixture.
+# It does NOT apply a candidate repository migration; integrate migration application before any PR run is treated as migration validation.
+name: Bridge review and lease-locking tests
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "supabase/migrations/*agent_review_exact_binding*.sql"
+      - "supabase/migrations/*agent_task_lease_lock_order*.sql"
+      - "tests/bridge-agent-review-locking.sql"
+      - "tests/bridge-agent-lock-concurrency.sh"
+      - "tests/bridge-agent-evidence-lock-concurrency.sh"
+      - "tests/POST-MIGRATION-ASSERTIONS.sql"
+      - ".github/workflows/bridge-agent-review-locking-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bridge-review-locking:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: bridge_review_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d bridge_review_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+      - name: Build synthetic Bridge fixture and run SQL acceptance tests
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h localhost -p 5432 -U postgres -d bridge_review_test \
+            -v ON_ERROR_STOP=1 \
+            -f tests/bridge-agent-review-locking.sql
+      - name: Test task-before-lease locking with two sessions
+        env:
+          PGHOST: localhost
+          PGPORT: 5432
+          PGUSER: postgres
+          PGDATABASE: bridge_review_test
+          PGPASSWORD: postgres
+        run: bash tests/bridge-agent-lock-concurrency.sh
+      - name: Test reviewer/submitter identity and report-evidence locks
+        env:
+          PGHOST: localhost
+          PGPORT: 5432
+          PGUSER: postgres
+          PGDATABASE: bridge_review_test
+          PGPASSWORD: postgres
+        run: bash tests/bridge-agent-evidence-lock-concurrency.sh
+      - name: Run catalog assertions for candidate function metadata and ACLs
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h localhost -p 5432 -U postgres -d bridge_review_test \
+            -v ON_ERROR_STOP=1 \
+            -f tests/POST-MIGRATION-ASSERTIONS.sql
