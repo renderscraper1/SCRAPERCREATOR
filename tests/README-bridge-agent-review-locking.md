@@ -2,11 +2,13 @@
 
 ## What CI actually runs
 
-The dedicated workflow starts a disposable PostgreSQL 17 service with synthetic identities and report data. It uses the Supabase CLI to create a timestamped migration with `supabase migration new agent_review_exact_report_binding`, copies `supabase/migration-templates/agent_review_exact_report_binding.sql` into that generated file, and byte-compares the two files.
+The dedicated workflow starts a disposable PostgreSQL 17 service with synthetic identities and report data. It uses the Supabase CLI to create a fresh migration with `supabase migration new agent_review_exact_report_binding_ci`, copies the checked-in source template into it, and byte-compares the generated file, the committed timestamped migration and the template.
 
-The SQL fixture creates the synthetic tables, dependency doubles and candidate function definitions, then runs the WP-01 exact-evidence cases and WP-02 helper checks. CI subsequently applies the CLI-generated migration atomically to the same disposable PostgreSQL instance, runs the two-session task/lease test, the five concurrent identity/evidence mutation checks, and the post-migration catalog/ACL assertions.
+The SQL fixture creates the synthetic tables and dependency doubles, then creates three minimal pre-existing function stubs with the live function signatures, owner, security mode, search_path, volatility and production-like EXECUTE ACLs. It applies the committed versioned migration from inside the fixture's transaction **before** inserting test data or running behavior tests. The migration replaces those existing functions under `agent_gateway_owner`, and the later assertions confirm that the owner/ACL/search_path contract survived and temporary schema CREATE was revoked.
 
-**Important test boundary:** the fixture currently defines the same candidate function bodies as the migration template before applying the generated migration. This confirms the versioned migration syntax, role switch, replacement, temporary schema CREATE grant/revoke, ACL preservation, catalog shape and post-apply concurrency behavior. It is not yet a full upgrade test starting from byte-for-byte copies of the old live production function bodies. That remaining fixture refinement is required before the migration is considered fully validated for rollout.
+After migration application, the fixture runs WP-01 exact-evidence cases and WP-02 helper checks. CI then runs two-session task/lease concurrency, five concurrent identity/evidence mutation checks, and post-migration catalog/ACL assertions. The migration is applied only to the ephemeral PostgreSQL 17 service.
+
+**Important test boundary:** the pre-existing function objects are minimal stubs with production signatures and metadata, not full byte-for-byte copies of the old live Bridge function bodies. This tests replacement against existing objects and exact metadata/ACL preservation, but a final upgrade rehearsal against a disposable clone of the old live schema and dependencies is still required before rollout.
 
 ## WP-01 evidence binding
 
@@ -27,4 +29,4 @@ The task-before-lease test uses two independent PostgreSQL sessions. Session A h
 - No permanent immutability of report events after commit.
 - No authorization to apply this migration to the shared Bridge sandbox, deploy, merge, or freeze Draft.8.
 
-WP-01/WP-02 remain candidate work until the fixture is upgraded to the old live function baseline, wrapper-level race coverage passes, and an independent review approves the exact migration. Draft.8 remains `NO_GO_FREEZE`.
+WP-01/WP-02 remain candidate work until a disposable old-schema upgrade rehearsal, wrapper-level race coverage and independent review pass. Draft.8 remains `NO_GO_FREEZE`.
