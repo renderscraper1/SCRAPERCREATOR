@@ -71,9 +71,11 @@ jobs:
         env:
           PGPASSWORD: postgres
         run: |
-          psql -h localhost -p 5432 -U postgres -d bridge_review_test \
-            -v ON_ERROR_STOP=1 \
-            -f "$WP01_WP02_MIGRATION_FILE"
+          {
+            printf 'BEGIN;\\n'
+            cat "$WP01_WP02_MIGRATION_FILE"
+            printf '\\nCOMMIT;\\n'
+          } | psql -h localhost -p 5432 -U postgres -d bridge_review_test -v ON_ERROR_STOP=1
       - name: Test task-before-lease locking with two sessions
         env:
           PGHOST: localhost
@@ -97,3 +99,11 @@ jobs:
           psql -h localhost -p 5432 -U postgres -d bridge_review_test \
             -v ON_ERROR_STOP=1 \
             -f tests/POST-MIGRATION-ASSERTIONS.sql
+      - name: Upload CLI-generated WP-01/WP-02 migration
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: wp01-wp02-versioned-migration
+          path: supabase/migrations/*_agent_review_exact_report_binding.sql
+          if-no-files-found: warn
+          retention-days: 14
