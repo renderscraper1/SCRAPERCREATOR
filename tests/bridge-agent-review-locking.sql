@@ -326,7 +326,7 @@ BEGIN
       USING ERRCODE = '55000';
   END IF;
 END;
-$function$
+$function$;
 
 CREATE OR REPLACE FUNCTION public.agent_list_submitted_tasks(p_limit integer DEFAULT 25)
  RETURNS jsonb
@@ -434,7 +434,7 @@ BEGIN
 
   RETURN jsonb_build_object('tasks', v_items, 'count', jsonb_array_length(v_items));
 END;
-$function$
+$function$;
 
 CREATE OR REPLACE FUNCTION public.agent_review_submitted_task(p_task_id text, p_report_batch_id uuid, p_decision text, p_reason text, p_request_id uuid)
  RETURNS jsonb
@@ -740,7 +740,7 @@ BEGIN
   PERFORM private.agent_complete_write_request(v_connection_id, p_request_id, v_response);
   RETURN v_response;
 END;
-$function$
+$function$;
 
 RESET ROLE;
 REVOKE CREATE ON SCHEMA public, private FROM agent_gateway_owner;
