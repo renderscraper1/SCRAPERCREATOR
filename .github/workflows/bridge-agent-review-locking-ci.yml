@@ -1,13 +1,12 @@
-# Draft only: this workflow tests candidate function bodies from the synthetic fixture.
-# It does NOT apply a candidate repository migration; integrate migration application before any PR run is treated as migration validation.
+# Draft only: this workflow generates the candidate migration through the Supabase CLI and applies it only to disposable PostgreSQL 17.
 name: Bridge review and lease-locking tests
 
 on:
   pull_request:
     branches: [main]
     paths:
-      - "supabase/migrations/*agent_review_exact_binding*.sql"
-      - "supabase/migrations/*agent_task_lease_lock_order*.sql"
+      - "supabase/migration-templates/agent_review_exact_report_binding.sql"
+      - "supabase/migrations/*agent_review_exact_report_binding.sql"
       - "tests/bridge-agent-review-locking.sql"
       - "tests/bridge-agent-lock-concurrency.sh"
       - "tests/bridge-agent-evidence-lock-concurrency.sh"
@@ -42,6 +41,25 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y postgresql-client
+      - uses: supabase/setup-cli@v3
+        with:
+          version: latest
+      - name: Generate WP-01/WP-02 migration with Supabase CLI
+        shell: bash
+        run: |
+          migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_agent_review_exact_report_binding.sql' -print -quit)"
+          if [[ -z "$migration_file" ]]; then
+            supabase migration new agent_review_exact_report_binding
+            migration_file="$(find supabase/migrations -maxdepth 1 -type f -name '*_agent_review_exact_report_binding.sql' -print -quit)"
+          fi
+          if [[ -z "$migration_file" ]]; then
+            echo "Supabase CLI did not create the WP-01/WP-02 migration" >&2
+            exit 1
+          fi
+          cp supabase/migration-templates/agent_review_exact_report_binding.sql "$migration_file"
+          cmp -s "$migration_file" supabase/migration-templates/agent_review_exact_report_binding.sql
+          echo "WP01_WP02_MIGRATION_FILE=$migration_file" >> "$GITHUB_ENV"
+          echo "Generated and byte-verified migration: $migration_file"
       - name: Build synthetic Bridge fixture and run SQL acceptance tests
         env:
           PGPASSWORD: postgres
@@ -49,6 +67,13 @@ jobs:
           psql -h localhost -p 5432 -U postgres -d bridge_review_test \
             -v ON_ERROR_STOP=1 \
             -f tests/bridge-agent-review-locking.sql
+      - name: Apply generated WP-01/WP-02 migration to disposable PostgreSQL 17
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h localhost -p 5432 -U postgres -d bridge_review_test \
+            -v ON_ERROR_STOP=1 \
+            -f "$WP01_WP02_MIGRATION_FILE"
       - name: Test task-before-lease locking with two sessions
         env:
           PGHOST: localhost
