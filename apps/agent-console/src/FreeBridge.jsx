@@ -496,6 +496,43 @@ export default function FreeBridgePage() {
     await loadTasks();
   }
 
+  async function downloadVerifiedContext() {
+    const snapshot = active?.taskSpec?.details?.shared_context_snapshot;
+    const artifact = snapshot?.artifact;
+    const documentText = snapshot?.content_utf8;
+    if (!artifact || typeof documentText !== "string" || !documentText.length) {
+      setError("No hay un documento compartido completo y verificado para descargar.");
+      return;
+    }
+
+    try {
+      const actualBytes = new TextEncoder().encode(documentText).byteLength;
+      const actualSha = await sha256Hex(documentText);
+      if (
+        actualBytes !== artifact.content_bytes ||
+        actualSha !== artifact.content_sha256
+      ) {
+        throw new Error("El documento reconstruido no coincide con el tamaño y SHA-256 declarados.");
+      }
+
+      const blob = new Blob([documentText], { type: "text/markdown;charset=utf-8" });
+      const objectUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = objectUrl;
+      anchor.download = `${artifact.id}-${artifact.version}.md`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      setNotice(
+        `Markdown completo descargado y verificado: ${actualBytes.toLocaleString("es-AR")} bytes · SHA-256 ${actualSha}.`,
+      );
+      setError("");
+    } catch (downloadError) {
+      setError(formatError(downloadError));
+    }
+  }
+
   async function copyPrompt() {
     if (!active) return;
     if (
@@ -513,6 +550,21 @@ export default function FreeBridgePage() {
       return;
     }
     const prompt = buildAgentPrompt(actor, active.task, active.packet, active.taskSpec);
+    const verifiedSnapshot = active.taskSpec?.details?.shared_context_snapshot;
+    if (verifiedSnapshot?.artifact) {
+      const documentText = verifiedSnapshot.content_utf8;
+      const actualBytes = new TextEncoder().encode(documentText ?? "").byteLength;
+      const actualSha = typeof documentText === "string" ? await sha256Hex(documentText) : "";
+      if (
+        typeof documentText !== "string" ||
+        actualBytes !== verifiedSnapshot.artifact.content_bytes ||
+        actualSha !== verifiedSnapshot.artifact.content_sha256 ||
+        !prompt.includes(documentText)
+      ) {
+        setError("El prompt no contiene el documento completo o no coincide con su SHA-256 global. No se copió.");
+        return;
+      }
+    }
     try {
       await navigator.clipboard.writeText(prompt);
       setNotice("Prompt copiado. Pegalo en la conversación de la cuenta ChatGPT Free asignada a esta identidad.");
@@ -952,6 +1004,25 @@ export default function FreeBridgePage() {
                 )}
               >Copiar prompt</button>
             </div>
+            {active.taskSpec?.details?.shared_context_snapshot?.artifact && (
+              <div className="prompt-context-download">
+                <div>
+                  <strong>Contrato Markdown íntegro verificado</strong>
+                  <span>
+                    {Number(active.taskSpec.details.shared_context_snapshot.artifact.content_bytes).toLocaleString("es-AR")} bytes ·
+                    {active.taskSpec.details.shared_context_snapshot.artifact.chunk_count} partes · SHA-256 global validado.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={working || !active.taskSpec.details.shared_context_snapshot.content_utf8}
+                  onClick={() => void downloadVerifiedContext()}
+                >
+                  Descargar contrato verificado
+                </button>
+              </div>
+            )}
             <textarea readOnly value={promptText} rows={12} aria-label="Prompt de tarea" />
           </div>
 
