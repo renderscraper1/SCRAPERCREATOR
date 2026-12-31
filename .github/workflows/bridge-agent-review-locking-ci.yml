@@ -72,9 +72,9 @@ jobs:
           PGPASSWORD: postgres
         run: |
           {
-            printf 'BEGIN;\\n'
+            printf '%s\n' 'BEGIN;'
             cat "$WP01_WP02_MIGRATION_FILE"
-            printf '\\nCOMMIT;\\n'
+            printf '%s\n' 'COMMIT;'
           } | psql -h localhost -p 5432 -U postgres -d bridge_review_test -v ON_ERROR_STOP=1
       - name: Test task-before-lease locking with two sessions
         env:
