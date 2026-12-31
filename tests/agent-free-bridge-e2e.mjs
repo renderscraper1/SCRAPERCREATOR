@@ -27,10 +27,21 @@ const snapshotDocument = snapshotDocumentPrefix
 const snapshotArtifactBytes = Buffer.byteLength(snapshotDocument, "utf8");
 assert.equal(snapshotArtifactBytes, 74599, "the E2E contract fixture must have the exact Draft.8 UTF-8 size");
 const snapshotArtifactHash = createHash("sha256").update(snapshotDocument, "utf8").digest("hex");
-const snapshotPayloads = [
-  snapshotDocument.slice(0, 40000),
-  snapshotDocument.slice(40000),
-];
+const snapshotPayloads = [];
+let currentSnapshotChunk = "";
+let currentSnapshotChunkBytes = 0;
+for (const character of snapshotDocument) {
+  const characterBytes = Buffer.byteLength(character, "utf8");
+  if (currentSnapshotChunk && currentSnapshotChunkBytes + characterBytes > 40000) {
+    snapshotPayloads.push(currentSnapshotChunk);
+    currentSnapshotChunk = "";
+    currentSnapshotChunkBytes = 0;
+  }
+  currentSnapshotChunk += character;
+  currentSnapshotChunkBytes += characterBytes;
+}
+if (currentSnapshotChunk) snapshotPayloads.push(currentSnapshotChunk);
+assert.equal(snapshotPayloads.length, 2);
 assert.deepEqual(snapshotPayloads.map((part) => Buffer.byteLength(part, "utf8")), [40000, 34599]);
 const snapshotChunkEventIds = [
   "b7a30000-0000-4000-8000-000000000042",
@@ -454,7 +465,7 @@ async function main() {
     assert.ok(prompt.includes("peg"),"The prompt must explain the manual report handoff");
     assert.ok(prompt.includes(snapshotDocument),"A's prompt must contain the exact, complete reconstructed Draft.8 Markdown document");
     assert.ok(prompt.includes(snapshotArtifactHash),"A's prompt must include the verified global artifact SHA-256");
-    assert.ok(prompt.includes("74.599 bytes") || prompt.includes("74.599"),"A's prompt must state the reconstructed UTF-8 document size");
+    assert.ok(prompt.includes(String(snapshotArtifactBytes)),"A's prompt must state the reconstructed UTF-8 document byte count");
     assert.ok(prompt.includes(snapshotHash),"A's prompt must include the verified root manifest SHA-256");
     assert.ok(prompt.includes("operator_attested"),"The prompt must state the accepted provenance level");
 
