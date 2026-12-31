@@ -1,4 +1,5 @@
 name: Extraction regression tests
+# Keep stacked P2 preview branches eligible for the same end-to-end regression gate.
 on:
   pull_request:
     branches: [main, feat/agent-identity-gateway-rfc-20261228, fix/coordinator-self-review-guard-20261228, feat/coordinator-task-dispatch-mvp-20261229, feat/p2-shared-memory-contract-20261230-clean, fix/p2-chunked-context-publisher-20261230, fix/p2-context-refresh-submitted-tasks-20261230]
