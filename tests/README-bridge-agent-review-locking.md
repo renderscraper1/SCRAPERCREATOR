@@ -1,13 +1,30 @@
-# Test harness notes
+# WP-01 / WP-02 test harness
 
-`bridge-agent-review-locking.sql` creates a synthetic PostgreSQL 17 schema and installs candidate WP-01/WP-02 function bodies. It never connects to Supabase and uses only invented UUIDs and report contents.
+## What CI actually runs
 
-The three target functions under test are the candidate `agent_review_submitted_task`, `agent_list_submitted_tasks`, and `agent_assert_task_lease` bodies. Only `agent_require_capability`, idempotency, and report reconstruction are test doubles. The reconstruction double reads real fixture manifest/part/event rows and recomputes SHA-256, but it does not exercise every defensive branch of the production reconstruction helper. The test actor is a transaction-local GUC populated only with synthetic data. Valid seed rows deliberately assign the `task_updated` event a different timestamp from the submission activity; the exact activity `event_id`, not timestamp equality, is the binding.
+The dedicated workflow starts a disposable PostgreSQL 17 service with synthetic identities and report data. It uses the Supabase CLI to create a timestamped migration with `supabase migration new agent_review_exact_report_binding`, copies `supabase/migration-templates/agent_review_exact_report_binding.sql` into that generated file, and byte-compares the two files.
 
-WP-01 coverage includes exact submission activity ID/event ID/manifest/batch/hash binding (timestamps may differ), reviewer and submitter principal/connection row locks, identity mismatch rejection, older batch rejection, legacy queue disassociation, tampered report rejection, valid accept and return transitions, and invalid return-reason rejection. Catalog assertions check the live function owner, `SECURITY DEFINER`, `search_path`, relevant EXECUTE ACLs, temporary schema CREATE revocation, and the separately tracked `service_role` event-mutation privilege gap while confirming it has no direct SELECT/INSERT/UPDATE/DELETE privileges on report batch or part tables.
+The SQL fixture creates the synthetic tables, dependency doubles and candidate function definitions, then runs the WP-01 exact-evidence cases and WP-02 helper checks. CI subsequently applies the CLI-generated migration atomically to the same disposable PostgreSQL instance, runs the two-session task/lease test, the five concurrent identity/evidence mutation checks, and the post-migration catalog/ACL assertions.
 
-`bridge-agent-lock-concurrency.sh` uses two independent `psql` sessions against the disposable PostgreSQL service. Session A holds the task row; session B invokes the candidate helper. The test fails if the helper completes before the task lock is released. This verifies the helper's first lock is the task row. Live source inspection found ten callers (six already task-first and four without a prior task lock) and no lease-first caller, but this test does not yet prove all ten wrapper RPCs are race-free.
+**Important test boundary:** the fixture currently defines the same candidate function bodies as the migration template before applying the generated migration. This confirms the versioned migration syntax, role switch, replacement, temporary schema CREATE grant/revoke, ACL preservation, catalog shape and post-apply concurrency behavior. It is not yet a full upgrade test starting from byte-for-byte copies of the old live production function bodies. That remaining fixture refinement is required before the migration is considered fully validated for rollout.
 
-`bridge-agent-evidence-lock-concurrency.sh` performs a review, holds the transaction open, and verifies five independent service-role updates (reviewer principal, reviewer connection, submitter principal, submitter connection, and report event) wait until commit. It then alters the report payload to demonstrate the separate post-commit P1; it does not claim permanent evidence immutability.
+## WP-01 evidence binding
 
-This harness remains **unexecuted** because this working environment has no PostgreSQL server/client, Docker/Podman runtime, or SQL parser. `bash -n` and static package checks can be run here, but only PostgreSQL 17 CI can confirm SQL syntax and runtime behavior. Do not treat a passing harness as authorization to apply a Bridge migration or freeze Draft.8.
+The tests cover exact submission activity ID → exact task-updated event ID → exact report manifest/batch → report parts and report-chunk events → reconstructed SHA-256. They include differing activity/event timestamps, older or mismatched batches, wrong principal/connection attribution, invalid event linkage/digest, tampered report payload, self-review denial, successful accept/return, and legacy queue disassociation. The reconstruction helper is a test double that reads real fixture rows and recomputes SHA-256; it does not reproduce every defensive branch of the production helper.
+
+The concurrency test reviews a report while holding the transaction open and verifies that five independent service-role mutations (reviewer principal/connection, submitter principal/connection, and report event) wait until commit. It then deliberately verifies that those mutations can complete after commit. That reproduces the separate post-commit report-event immutability P1; WP-01 does not solve permanent evidence retention.
+
+## WP-02 lock order
+
+The task-before-lease test uses two independent PostgreSQL sessions. Session A holds the task row; session B invokes the helper and must wait before it can acquire/finish the lease lock. Live source inventory shows ten helper callers: six already lock the task first, four rely on the helper, and no caller was found to lock the lease first. The wrapper-level renew/release/reclaim/status/report races for all ten callers are still required before rollout.
+
+## What this does not prove
+
+- No connection to Supabase, Bridge or Coordinator; no secrets and no live task/report mutation.
+- No Auth/PostgREST/Vault integration test.
+- No full copy of the live Bridge schema or every production dependency.
+- No proof that all ten caller wrappers are deadlock-free under every interleaving.
+- No permanent immutability of report events after commit.
+- No authorization to apply this migration to the shared Bridge sandbox, deploy, merge, or freeze Draft.8.
+
+WP-01/WP-02 remain candidate work until the fixture is upgraded to the old live function baseline, wrapper-level race coverage passes, and an independent review approves the exact migration. Draft.8 remains `NO_GO_FREEZE`.
