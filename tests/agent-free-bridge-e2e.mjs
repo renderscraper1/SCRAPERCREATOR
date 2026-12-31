@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID, randomBytes, createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 const { API_URL, DB_URL, PUBLISHABLE_KEY, SERVICE_ROLE_KEY, APP_URL } = process.env;
@@ -10,13 +11,88 @@ for (const [name, value] of Object.entries({ API_URL, DB_URL, PUBLISHABLE_KEY, S
 }
 const root = resolve(new URL("..", import.meta.url).pathname);
 const { chromium } = createRequire(resolve(root, "package.json"))("@playwright/test");
-const snapshotContent = JSON.stringify({
-  project_id: "SC-AI-ECOSYSTEM-001",
-  marker: "SHARED_CONTEXT_E2E_SENTINEL",
-  charter: { version: "1.0.0" },
-  methodology: { module: "snapshot-e2e" },
-  checkpoint: { checkpoint_no: 177 },
-});
+const snapshotArtifactId = "SC-BRIDGE-RECEIPT-PROTOCOL-V1";
+const snapshotArtifactVersion = "1.0.0-draft.8";
+const snapshotDocumentPrefix = [
+  "# SC-BRIDGE-RECEIPT-PROTOCOL-V1 — Draft.8 E2E",
+  "",
+  "SHARED_CONTEXT_E2E_SENTINEL",
+  "",
+  "Este fixture reproduce el contrato completo de 74.599 bytes en dos partes.",
+  "",
+].join("\n");
+const snapshotDocument = snapshotDocumentPrefix
+  + "DRAFT8-CONTENT-".repeat(Math.floor((74599 - Buffer.byteLength(snapshotDocumentPrefix)) / 15))
+  + "x".repeat((74599 - Buffer.byteLength(snapshotDocumentPrefix)) % 15);
+const snapshotArtifactBytes = Buffer.byteLength(snapshotDocument, "utf8");
+assert.equal(snapshotArtifactBytes, 74599, "the E2E contract fixture must have the exact Draft.8 UTF-8 size");
+const snapshotArtifactHash = createHash("sha256").update(snapshotDocument, "utf8").digest("hex");
+const snapshotPayloads = [];
+let currentSnapshotChunk = "";
+let currentSnapshotChunkBytes = 0;
+for (const character of snapshotDocument) {
+  const characterBytes = Buffer.byteLength(character, "utf8");
+  if (currentSnapshotChunk && currentSnapshotChunkBytes + characterBytes > 40000) {
+    snapshotPayloads.push(currentSnapshotChunk);
+    currentSnapshotChunk = "";
+    currentSnapshotChunkBytes = 0;
+  }
+  currentSnapshotChunk += character;
+  currentSnapshotChunkBytes += characterBytes;
+}
+if (currentSnapshotChunk) snapshotPayloads.push(currentSnapshotChunk);
+assert.equal(snapshotPayloads.length, 2);
+assert.deepEqual(snapshotPayloads.map((part) => Buffer.byteLength(part, "utf8")), [40000, 34599]);
+const snapshotChunkEventIds = [
+  "b7a30000-0000-4000-8000-000000000042",
+  "b7a30000-0000-4000-8000-000000000043",
+];
+const snapshotChunks = snapshotPayloads.map((payloadUtf8, index) => ({
+  record_kind: "shared_context_chunk",
+  chunk_schema_version: 1,
+  artifact_id: snapshotArtifactId,
+  artifact_version: snapshotArtifactVersion,
+  artifact_sha256: snapshotArtifactHash,
+  artifact_bytes: snapshotArtifactBytes,
+  chunk_index: index + 1,
+  chunk_count: 2,
+  payload_sha256: createHash("sha256").update(payloadUtf8, "utf8").digest("hex"),
+  payload_bytes: Buffer.byteLength(payloadUtf8, "utf8"),
+  payload_utf8: payloadUtf8,
+}));
+const snapshotChunkEventContents = snapshotChunks.map((chunk) => JSON.stringify(chunk));
+const snapshotChunkEventHashes = snapshotChunkEventContents.map((chunk) =>
+  createHash("sha256").update(chunk, "utf8").digest("hex")
+);
+const snapshotSources = [
+  { provider: "supabase", project_ref: "dqbutacrhqqdlvcaheuh", schema: "private", relation: "project_memory", record_key: "scrapercreator" },
+  { provider: "supabase", project_ref: "dqbutacrhqqdlvcaheuh", schema: "private", relation: "agent_continuity_events", record_key: "1ddded9b-1fe4-4ea5-82cc-9b3db428491f", source_event_id: "1ddded9b-1fe4-4ea5-82cc-9b3db428491f" },
+  { provider: "supabase", project_ref: "dqbutacrhqqdlvcaheuh", schema: "private", relation: "agent_continuity_checkpoints", record_key: "177" },
+];
+const snapshotSourcesJson = JSON.stringify(snapshotSources);
+const snapshotManifest = {
+  record_kind: "shared_context_manifest",
+  manifest_version: 1,
+  artifact: {
+    id: snapshotArtifactId,
+    version: snapshotArtifactVersion,
+    title: "Bridge-to-Coordinator Receipt Protocol",
+    mime_type: "text/markdown",
+    content_sha256: snapshotArtifactHash,
+    content_bytes: snapshotArtifactBytes,
+    chunk_count: 2,
+  },
+  chunks: snapshotChunks.map((chunk, index) => ({
+    chunk_index: index + 1,
+    chunk_count: 2,
+    event_id: snapshotChunkEventIds[index],
+    snapshot_sha256: snapshotChunkEventHashes[index],
+    snapshot_bytes: Buffer.byteLength(snapshotChunkEventContents[index], "utf8"),
+    payload_sha256: chunk.payload_sha256,
+    payload_bytes: chunk.payload_bytes,
+  })),
+};
+const snapshotContent = JSON.stringify(snapshotManifest);
 const snapshotHash = createHash("sha256").update(snapshotContent, "utf8").digest("hex");
 const tamperedHash = "0".repeat(64);
 
@@ -64,7 +140,7 @@ function seed(a, b, reviewer) {
       (event_id,project_key,task_id,event_type,importance,summary,details,source_refs,tags)
     VALUES
       ('b7a30000-0000-4000-8000-000000000002','scrapercreator',NULL,'decision','high',
-       'Shared context snapshot for Free Bridge E2E',
+       'Shared context manifest for full Draft.8 Free Bridge E2E',
        jsonb_build_object(
          'record_kind','shared_context_snapshot',
          'snapshot_version',1,
@@ -73,16 +149,45 @@ function seed(a, b, reviewer) {
          'source_checkpoint_no',177,
          'coordinator_project_ref','dqbutacrhqqdlvcaheuh',
          'provenance_kind','operator_attested',
-         'sources',jsonb_build_array(
-           jsonb_build_object('provider','supabase','project_ref','dqbutacrhqqdlvcaheuh','schema','private','relation','project_memory','record_key','scrapercreator'),
-           jsonb_build_object('provider','supabase','project_ref','dqbutacrhqqdlvcaheuh','schema','private','relation','agent_continuity_events','record_key','1ddded9b-1fe4-4ea5-82cc-9b3db428491f','source_event_id','1ddded9b-1fe4-4ea5-82cc-9b3db428491f'),
-           jsonb_build_object('provider','supabase','project_ref','dqbutacrhqqdlvcaheuh','schema','private','relation','agent_continuity_checkpoints','record_key','177')
-         ),
+         'publisher_agent_key','rey',
+         'publisher_principal_id','b7a30000-0000-4000-8000-000000000052',
+         'publisher_connection_id','b7a30000-0000-4000-8000-000000000053',
+         'sources','${snapshotSourcesJson.replaceAll("'","''")}'::jsonb,
          'content_utf8','${snapshotContent.replaceAll("'","''")}',
          'content_sha256','${snapshotHash}'
        ),
        jsonb_build_object('coordinator_project_ref','dqbutacrhqqdlvcaheuh','source_checkpoint_no',177,'provenance_kind','operator_attested'),
        ARRAY['shared_context_snapshot','free-bridge-e2e']),
+      ('${snapshotChunkEventIds[0]}','scrapercreator',NULL,'decision','high',
+       'Draft.8 context payload chunk 1',
+       jsonb_build_object(
+         'record_kind','shared_context_snapshot','snapshot_version',1,
+         'snapshot_id','${snapshotChunkEventIds[0]}','source_checkpoint_no',177,
+         'coordinator_project_ref','dqbutacrhqqdlvcaheuh','provenance_kind','operator_attested',
+         'publisher_agent_key','rey',
+         'publisher_principal_id','b7a30000-0000-4000-8000-000000000052',
+         'publisher_connection_id','b7a30000-0000-4000-8000-000000000053',
+         'sources','${snapshotSourcesJson.replaceAll("'","''")}'::jsonb,
+         'content_utf8','${snapshotChunkEventContents[0].replaceAll("'","''")}',
+         'content_sha256','${snapshotChunkEventHashes[0]}'
+       ),
+       jsonb_build_object('coordinator_project_ref','dqbutacrhqqdlvcaheuh','source_checkpoint_no',177),
+       ARRAY['shared_context_snapshot','free-bridge-e2e','context-chunk']),
+      ('${snapshotChunkEventIds[1]}','scrapercreator',NULL,'decision','high',
+       'Draft.8 context payload chunk 2',
+       jsonb_build_object(
+         'record_kind','shared_context_snapshot','snapshot_version',1,
+         'snapshot_id','${snapshotChunkEventIds[1]}','source_checkpoint_no',177,
+         'coordinator_project_ref','dqbutacrhqqdlvcaheuh','provenance_kind','operator_attested',
+         'publisher_agent_key','rey',
+         'publisher_principal_id','b7a30000-0000-4000-8000-000000000052',
+         'publisher_connection_id','b7a30000-0000-4000-8000-000000000053',
+         'sources','${snapshotSourcesJson.replaceAll("'","''")}'::jsonb,
+         'content_utf8','${snapshotChunkEventContents[1].replaceAll("'","''")}',
+         'content_sha256','${snapshotChunkEventHashes[1]}'
+       ),
+       jsonb_build_object('coordinator_project_ref','dqbutacrhqqdlvcaheuh','source_checkpoint_no',177),
+       ARRAY['shared_context_snapshot','free-bridge-e2e','context-chunk']),
       ('b7a30000-0000-4000-8000-000000000001','scrapercreator',NULL,'decision','high',
        'Especificación estructurada para FREE-BRIDGE-E2E-A',
        jsonb_build_object(
@@ -358,9 +463,22 @@ async function main() {
     assert.ok(prompt.includes("No intentes simular escrituras"),"The prompt must prohibit pretending to write into shared memory");
     assert.ok(prompt.includes("ChatGPT Free"),"The prompt must explicitly direct the operator to the Free chat");
     assert.ok(prompt.includes("peg"),"The prompt must explain the manual report handoff");
-    assert.ok(prompt.includes("SHARED_CONTEXT_E2E_SENTINEL"),"A's prompt must include the exact verified snapshot bytes");
-    assert.ok(prompt.includes(snapshotHash),"A's prompt must include the verified snapshot SHA-256");
+    assert.ok(prompt.includes(snapshotDocument),"A's prompt must contain the exact, complete reconstructed Draft.8 Markdown document");
+    assert.ok(prompt.includes(snapshotArtifactHash),"A's prompt must include the verified global artifact SHA-256");
+    assert.ok(prompt.includes(String(snapshotArtifactBytes)),"A's prompt must state the reconstructed UTF-8 document byte count");
+    assert.ok(prompt.includes(snapshotHash),"A's prompt must include the verified root manifest SHA-256");
     assert.ok(prompt.includes("operator_attested"),"The prompt must state the accepted provenance level");
+
+    const downloadPromise = aPage.waitForEvent("download");
+    await aPage.getByRole("button",{name:"Descargar contrato verificado"}).click();
+    const markdownDownload = await downloadPromise;
+    assert.equal(markdownDownload.suggestedFilename(), `${snapshotArtifactId}-${snapshotArtifactVersion}.md`);
+    const downloadedPath = await markdownDownload.path();
+    const downloadedDocument = await readFile(downloadedPath,"utf8");
+    assert.equal(Buffer.byteLength(downloadedDocument,"utf8"),74599,"the downloaded Markdown must preserve the declared UTF-8 byte count");
+    assert.equal(createHash("sha256").update(downloadedDocument,"utf8").digest("hex"),snapshotArtifactHash,
+      "the downloaded Markdown must match the declared global artifact SHA-256");
+    assert.equal(downloadedDocument,snapshotDocument,"the downloaded Markdown must be byte-for-byte identical to the reconstructed source");
 
     bSession = await signIn(browser,b,"Free Bridge B");
     const bPage = bSession.page;
@@ -410,8 +528,9 @@ async function main() {
     assert.ok((await bPage.locator(".identity-card").innerText()).includes("free-bridge-b"));
     await bPage.getByRole("button",{name:"Copiar prompt"}).click();
     const promptB = await bPage.evaluate(() => navigator.clipboard.readText());
-    assert.ok(promptB.includes("SHARED_CONTEXT_E2E_SENTINEL"),"B must receive the exact same shared snapshot content");
-    assert.ok(promptB.includes(snapshotHash),"B must receive the same server digest as A");
+    assert.ok(promptB.includes(snapshotDocument),"B must receive the exact same complete reconstructed Markdown document");
+    assert.ok(promptB.includes(snapshotArtifactHash),"B must receive the same global artifact SHA-256");
+    assert.ok(promptB.includes(snapshotHash),"B must receive the same root manifest digest as A");
     assert.ok(promptB.includes("free-bridge-b"),"B's task prompt must retain B's independent identity");
 
     await aPage.locator("#report-summary").fill("Informe A guardado bajo la identidad autenticada.");

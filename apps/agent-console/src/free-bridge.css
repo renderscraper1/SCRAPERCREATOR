@@ -245,3 +245,36 @@
     flex-direction: column;
   }
 }
+
+.prompt-context-download {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  padding: 0.9rem 1rem;
+  margin: 0.75rem 0;
+  border: 1px solid var(--border, #d6dbe3);
+  border-radius: 0.75rem;
+  background: var(--surface-muted, rgba(127, 127, 127, 0.06));
+}
+
+.prompt-context-download > div {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.prompt-context-download span {
+  color: var(--muted, #667085);
+  font-size: 0.875rem;
+}
+
+@media (max-width: 640px) {
+  .prompt-context-download {
+    align-items: stretch;
+  }
+
+  .prompt-context-download button {
+    width: 100%;
+  }
+}

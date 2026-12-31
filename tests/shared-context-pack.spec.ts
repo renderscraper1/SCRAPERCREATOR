@@ -247,4 +247,8 @@ test("dispatcher and Free Bridge consume a root manifest reference without losin
   expect(bridge).toContain("readSharedContextSnapshot(supabase");
   expect(bridge).toContain("snapshot.artifact.content_sha256");
   expect(bridge).toContain("snapshot.content_utf8");
+  expect(bridge).toContain("!prompt.includes(documentText)");
+  expect(bridge).toContain("async function downloadVerifiedContext()");
+  expect(bridge).toContain("new Blob([documentText]");
+  expect(bridge).toContain("Descargar contrato verificado");
 });
